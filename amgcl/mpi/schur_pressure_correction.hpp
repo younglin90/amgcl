@@ -207,6 +207,9 @@ class schur_pressure_correction {
             using std::shared_ptr;
             using std::make_shared;
 
+            amgcl::precondition(prm.type == 1 || prm.type == 2,
+                    "Unsupported type of mpi::schur_pressure_correction");
+
             auto _K_loc = K->local();
             auto _K_rem = K->remote();
 

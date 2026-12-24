@@ -403,6 +403,25 @@ Schur Pressure Correction
               A u &= b_u - B_1^T p
               \end{aligned}
 
+         - When ``type = 3``:
+
+           .. math::
+
+              \begin{aligned}
+              A u &= b_u \\
+              -S p &= b_p
+              \end{aligned}
+
+           This block-diagonal variant is symmetric positive definite when the
+           system matrix is symmetric, :math:`A` is positive definite, and both
+           nested solvers are fixed symmetric operators (for example, a single
+           application of AMG with
+           :cpp:class:`amgcl::solver::preonly`). It is intended for
+           :cpp:class:`amgcl::solver::minres`. Use ``adjust_p = 1`` for
+           steady-state Stokes problems, and ``adjust_p = 2`` when :math:`A` is
+           dominated by the mass matrix (small time steps). The variant is not
+           available in the MPI version of the preconditioner.
+
       .. cpp:member:: bool approx_schur = false
 
          When set, approximate :math:`A^{-1}` as :math:`\mathrm{diag}(A)^{-1}`
