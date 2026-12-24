@@ -1,0 +1,151 @@
+# CPU build and test checks.
+#
+# GitHub's standard runners have no GPU, so the CUDA, HIP, VexCL and ViennaCL
+# backends are neither built nor run here. gpu-sim.yml covers some CUDA
+# examples on a simulated device; anything else needs real hardware.
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  OMP_NUM_THREADS: 4
+
+jobs:
+  linux:
+    name: Linux / ${{ matrix.name }}
+    # Images are pinned so that a change of the -latest labels cannot break CI.
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Ubuntu 24.04, GCC (tests, examples, MPI)
+            os: ubuntu-24.04
+            cc: gcc
+            cxx: g++
+            packages: libopenmpi-dev openmpi-bin
+            examples: 'ON'
+          - name: Ubuntu 26.04, GCC (tests, examples, MPI)
+            os: ubuntu-26.04
+            cc: gcc
+            cxx: g++
+            packages: libopenmpi-dev openmpi-bin
+            examples: 'ON'
+          - name: Ubuntu 24.04, Clang (tests)
+            os: ubuntu-24.04
+            cc: clang
+            cxx: clang++
+            packages: libomp-dev
+            examples: 'OFF'
+    env:
+      CC: ${{ matrix.cc }}
+      CXX: ${{ matrix.cxx }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libboost-program-options-dev \
+            libboost-serialization-dev \
+            libboost-test-dev \
+            libeigen3-dev \
+            ${{ matrix.packages }}
+
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DAMGCL_BUILD_TESTS=ON
+          -DAMGCL_BUILD_EXAMPLES=${{ matrix.examples }}
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure --no-tests=error --timeout 600
+
+      - name: MPI smoke test
+        if: matrix.examples == 'ON'
+        env:
+          OMP_NUM_THREADS: 1
+        run: mpirun -np 2 --oversubscribe build/examples/mpi/mpi_solver -n 32
+
+  windows:
+    name: Windows / ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Server 2022, MSVC 2022 (tests)
+            os: windows-2022
+          - name: Server 2025, MSVC 2026 (tests)
+            os: windows-2025
+    defaults:
+      run:
+        shell: bash
+    env:
+      VCPKG_TRIPLET: x64-windows-static-md-release
+      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}\.vcpkg-cache
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Prepare vcpkg
+        id: vcpkg
+        run: |
+          mkdir -p .vcpkg-cache
+          echo "commit=$(git -C "$VCPKG_INSTALLATION_ROOT" rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@v6
+        with:
+          path: .vcpkg-cache
+          key: vcpkg-${{ matrix.os }}-${{ env.VCPKG_TRIPLET }}-${{ steps.vcpkg.outputs.commit }}-${{ hashFiles('.github/workflows/ci.yml') }}
+          restore-keys: vcpkg-${{ matrix.os }}-${{ env.VCPKG_TRIPLET }}-
+
+      - name: Install dependencies
+        run: >
+          "$VCPKG_INSTALLATION_ROOT/vcpkg" install
+          --triplet "$VCPKG_TRIPLET"
+          boost-assign
+          boost-geometry
+          boost-multi-array
+          boost-program-options
+          boost-property-tree
+          boost-range
+          boost-scope-exit
+          boost-serialization
+          boost-test
+          boost-ublas
+          eigen3
+
+      - name: Configure
+        run: >
+          cmake -S . -B build -A x64
+          -DCMAKE_TOOLCHAIN_FILE="$(cygpath -m "$VCPKG_INSTALLATION_ROOT")/scripts/buildsystems/vcpkg.cmake"
+          -DVCPKG_TARGET_TRIPLET="$VCPKG_TRIPLET"
+          -DAMGCL_BUILD_TESTS=ON
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Test
+        run: ctest --test-dir build --build-config Release --output-on-failure --no-tests=error --timeout 600
