@@ -72,7 +72,7 @@ class eigen_splu : public solver_base< value_type, eigen_splu<value_type> > {
         }
 
         static size_t coarse_enough() {
-            return Base::coarse_enough();
+            return 3000 / math::static_rows<value_type>::value;
         }
 
         int comm_size(int /*n*/) const {
