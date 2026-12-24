@@ -31,9 +31,10 @@ THE SOFTWARE.
  * \brief  Distributed Schur complement pressure correction preconditioner.
  */
 
-#include <vector>
-
+#include <algorithm>
 #include <memory>
+#include <utility>
+#include <vector>
 
 #include <amgcl/util.hpp>
 #include <amgcl/backend/builtin.hpp>
@@ -88,6 +89,12 @@ class schur_pressure_correction {
             // 2: Block triangular:
             //      S p = fp
             //      Kuu u = fu - Kup p
+            // 3: Block diagonal:
+            //      Kuu u = fu
+            //      -S p = fp
+            //    Symmetric positive definite for a symmetric saddle point
+            //    system with positive definite Kuu and symmetric positive
+            //    definite nested solvers. Intended for use with MINRES.
             int type;
 
             // Approximate Kuu^-1 with inverted diagonal of Kuu during
@@ -95,13 +102,20 @@ class schur_pressure_correction {
             // When false, USolver is used instead.
             bool approx_schur;
 
+            // Adjust preconditioner matrix for the Schur complement system.
+            // That is, use
+            //   Kpp                                 when adjust_p == 0,
+            //   Kpp - dia(Kpu * dia(Kuu)^-1 * Kup)  when adjust_p == 1,
+            //   Kpp - Kpu * dia(Kuu)^-1 * Kup       when adjust_p == 2
+            int adjust_p;
+
             // Use 1/sum_j(abs(Kuu_{i,j})) instead of dia(Kuu)^-1
             // as approximation for the Kuu^-1 (as in SIMPLEC algorithm)
             bool simplec_dia;
 
             int verbose;
 
-            params() : type(1), approx_schur(false), simplec_dia(true), verbose(0) {}
+            params() : type(1), approx_schur(false), adjust_p(0), simplec_dia(true), verbose(0) {}
 
 #ifndef AMGCL_NO_BOOST
             params(const boost::property_tree::ptree &p)
@@ -109,6 +123,7 @@ class schur_pressure_correction {
                   AMGCL_PARAMS_IMPORT_CHILD(p, psolver),
                   AMGCL_PARAMS_IMPORT_VALUE(p, type),
                   AMGCL_PARAMS_IMPORT_VALUE(p, approx_schur),
+                  AMGCL_PARAMS_IMPORT_VALUE(p, adjust_p),
                   AMGCL_PARAMS_IMPORT_VALUE(p, simplec_dia),
                   AMGCL_PARAMS_IMPORT_VALUE(p, verbose)
             {
@@ -160,7 +175,7 @@ class schur_pressure_correction {
 
                 check_params(p, {
                         "usolver", "psolver", "type", "approx_schur",
-                        "simplec_dia", "pmask_size", "verbose"
+                        "adjust_p", "simplec_dia", "pmask_size", "verbose"
                         },
                         {"pmask", "pmask_pattern"});
             }
@@ -171,6 +186,7 @@ class schur_pressure_correction {
                 AMGCL_PARAMS_EXPORT_CHILD(p, path, psolver);
                 AMGCL_PARAMS_EXPORT_VALUE(p, path, type);
                 AMGCL_PARAMS_EXPORT_VALUE(p, path, approx_schur);
+                AMGCL_PARAMS_EXPORT_VALUE(p, path, adjust_p);
                 AMGCL_PARAMS_EXPORT_VALUE(p, path, simplec_dia);
                 AMGCL_PARAMS_EXPORT_VALUE(p, path, verbose);
             }
@@ -207,8 +223,10 @@ class schur_pressure_correction {
             using std::shared_ptr;
             using std::make_shared;
 
-            amgcl::precondition(prm.type == 1 || prm.type == 2,
+            amgcl::precondition(prm.type >= 1 && prm.type <= 3,
                     "Unsupported type of mpi::schur_pressure_correction");
+            amgcl::precondition(prm.adjust_p >= 0 && prm.adjust_p <= 2,
+                    "Unsupported adjust_p in mpi::schur_pressure_correction");
 
             auto _K_loc = K->local();
             auto _K_rem = K->remote();
@@ -247,8 +265,8 @@ class schur_pressure_correction {
                 s_idx[i] = idx[c] + (smask[i] ? p_beg : u_beg);
             }
 
-            C.exchange(&smask[0], &rmask[0]);
-            C.exchange(&s_idx[0], &r_idx[0]);
+            C.exchange(smask.data(), rmask.data());
+            C.exchange(s_idx.data(), r_idx.data());
             AMGCL_TOC("setup communication");
 
             // Fill the subblocks of the system matrix.
@@ -420,9 +438,53 @@ class schur_pressure_correction {
             Kpu = make_shared<matrix>(comm, Kpu_loc, Kpu_rem);
             Kup = make_shared<matrix>(comm, Kup_loc, Kup_rem);
 
+            AMGCL_TOC("schur blocks");
+
+            std::shared_ptr<backend::numa_vector<value_type>> Kuu_dia;
+            if (prm.approx_schur || prm.adjust_p) {
+                AMGCL_TIC("Kuu diagonal");
+                if (prm.simplec_dia) {
+                    Kuu_dia = std::make_shared<backend::numa_vector<value_type>>(nu, false);
+#pragma omp parallel for
+                    for(ptrdiff_t i = 0; i < nu; ++i) {
+                        value_type s = math::zero<value_type>();
+                        for(ptrdiff_t j = Kuu_loc->ptr[i], e = Kuu_loc->ptr[i+1]; j < e; ++j) {
+                            s += math::norm(Kuu_loc->val[j]);
+                        }
+                        for(ptrdiff_t j = Kuu_rem->ptr[i], e = Kuu_rem->ptr[i+1]; j < e; ++j) {
+                            s += math::norm(Kuu_rem->val[j]);
+                        }
+                        (*Kuu_dia)[i] = math::inverse(s);
+                    }
+                } else {
+                    Kuu_dia = diagonal(*Kuu_loc, /*invert = */true);
+                }
+                AMGCL_TOC("Kuu diagonal");
+            }
+
+            if (prm.adjust_p) {
+                AMGCL_TIC("adjust P");
+                // dia(Kuu)^-1 * Kup
+                auto Kup_hat = make_shared<matrix>(comm,
+                        scaled_rows(*Kuu_dia, *Kup_loc), scaled_rows(*Kuu_dia, *Kup_rem));
+
+                if (prm.adjust_p == 1) {
+                    auto L = schur_diagonal(*Kpu, *Kup_hat);
+                    Kpp = make_shared<matrix>(comm, subtract(*Kpp_loc, *as_matrix(*L)), Kpp_rem);
+                    Ld = backend_type::copy_vector(L, bprm);
+                } else {
+                    auto S = product(*Kpu, *Kup_hat);
+                    Lm = Kpp;
+                    Kpp = make_shared<matrix>(comm,
+                            subtract(*Kpp_loc, *S->local()),
+                            subtract(*Kpp_rem, *S->remote()));
+                    Lm->move_to_backend(bprm);
+                }
+                AMGCL_TOC("adjust P");
+            }
+
             Kpu->move_to_backend(bprm);
             Kup->move_to_backend(bprm);
-            AMGCL_TOC("schur blocks");
 
             AMGCL_TIC("usolver")
             U = make_shared<USolver>(comm, Kuu, prm.usolver, bprm);
@@ -440,29 +502,8 @@ class schur_pressure_correction {
 
             tmp = backend_type::create_vector(nu, bprm);
 
-            if (prm.approx_schur) {
-                std::shared_ptr<backend::numa_vector<value_type>> Kuu_dia;
-                AMGCL_TIC("Kuu diagonal");
-                if (prm.simplec_dia) {
-                    Kuu_dia = std::make_shared<backend::numa_vector<value_type>>(nu, false);
-#pragma omp parallel
-                    for(ptrdiff_t i = 0; i < nu; ++i) {
-                        value_type s = math::zero<value_type>();
-                        for(ptrdiff_t j = Kuu_loc->ptr[i], e = Kuu_loc->ptr[i+1]; j < e; ++j) {
-                            s += math::norm(Kuu_loc->val[j]);
-                        }
-                        for(ptrdiff_t j = Kuu_rem->ptr[i], e = Kuu_rem->ptr[i+1]; j < e; ++j) {
-                            s += math::norm(Kuu_rem->val[j]);
-                        }
-                        (*Kuu_dia)[i] = math::inverse(s);
-                    }
-                } else {
-                    Kuu_dia = diagonal(*Kuu_loc, /*invert = */true);
-                }
-
+            if (prm.approx_schur)
                 M = backend_type::copy_vector(Kuu_dia, bprm);
-                AMGCL_TOC("Kuu diagonal");
-            }
 
             // Scatter/Gather matrices
             AMGCL_TIC("scatter/gather");
@@ -592,11 +633,23 @@ class schur_pressure_correction {
                 backend::clear(*u);
                 report("U", (*U)(*rhs_u, *u));
                 AMGCL_TOC("solve U");
+            } else if (prm.type == 3) {
+                // Kuu u = rhs_u
+                AMGCL_TIC("solve U");
+                backend::clear(*u);
+                report("U", (*U)(*rhs_u, *u));
+                AMGCL_TOC("solve U");
+
+                // -S p = rhs_p
+                AMGCL_TIC("solve P");
+                backend::clear(*p);
+                report("P", (*P)(*this, *rhs_p, *p));
+                AMGCL_TOC("solve P");
             }
 
             AMGCL_TIC("merge variables");
             backend::spmv(one, *u2x, *u, zero, x);
-            backend::spmv(one, *p2x, *p, one, x);
+            backend::spmv(prm.type == 3 ? -one : one, *p2x, *p, one, x);
             AMGCL_TOC("merge variables");
         }
 
@@ -607,7 +660,14 @@ class schur_pressure_correction {
 
             // y = beta y + alpha S x, where S = Kpp - Kpu Kuu^-1 Kup
             AMGCL_TIC("matrix-free spmv");
-            backend::spmv(alpha, P->system_matrix(), x, beta, y);
+            if (prm.adjust_p == 1) {
+                backend::spmv(alpha, P->system_matrix(), x, beta, y);
+                backend::vmul(alpha, *Ld, x, one, y);
+            } else if (prm.adjust_p == 2) {
+                backend::spmv(alpha, *Lm, x, beta, y);
+            } else {
+                backend::spmv(alpha, P->system_matrix(), x, beta, y);
+            }
 
             backend::spmv(one, *Kup, x, zero, *tmp);
 
@@ -625,12 +685,138 @@ class schur_pressure_correction {
         communicator comm;
 
         std::shared_ptr<bmatrix>  x2p, x2u, p2x, u2x;
-        std::shared_ptr<matrix> K, Kpu, Kup;
+        std::shared_ptr<matrix> K, Kpu, Kup, Lm;
         std::shared_ptr<vector>  rhs_u, rhs_p, u, p, tmp;
-        std::shared_ptr<typename backend_type::matrix_diagonal> M;
+        std::shared_ptr<typename backend_type::matrix_diagonal> M, Ld;
 
         std::shared_ptr<USolver> U;
         std::shared_ptr<PSolver> P;
+
+        // dia(D) * A
+        static std::shared_ptr<build_matrix> scaled_rows(
+                const backend::numa_vector<value_type> &D, const build_matrix &A)
+        {
+            auto B = std::make_shared<build_matrix>(A);
+#pragma omp parallel for
+            for(ptrdiff_t i = 0; i < static_cast<ptrdiff_t>(B->nrows); ++i)
+                for(ptrdiff_t j = B->ptr[i], e = B->ptr[i+1]; j < e; ++j)
+                    B->val[j] = D[i] * B->val[j];
+            return B;
+        }
+
+        // Diagonal of the product A * B
+        static std::shared_ptr<backend::numa_vector<value_type>> schur_diagonal(
+                const matrix &A, const matrix &B)
+        {
+            const build_matrix &A_loc = *A.local();
+            const build_matrix &A_rem = *A.remote();
+            const build_matrix &B_loc = *B.local();
+
+            auto b_nbr = remote_rows(A.cpat(), B);
+            const build_matrix &B_nbr = *b_nbr;
+
+            const ptrdiff_t n    = A.loc_rows();
+            const ptrdiff_t beg  = B.loc_col_shift();
+
+            auto D = std::make_shared<backend::numa_vector<value_type>>(n, false);
+
+#pragma omp parallel for
+            for(ptrdiff_t i = 0; i < n; ++i) {
+                value_type s = math::zero<value_type>();
+
+                for(ptrdiff_t j = A_loc.ptr[i], e = A_loc.ptr[i+1]; j < e; ++j) {
+                    ptrdiff_t k = A_loc.col[j];
+                    for(ptrdiff_t jj = B_loc.ptr[k], ee = B_loc.ptr[k+1]; jj < ee; ++jj)
+                        if (B_loc.col[jj] == i) s += A_loc.val[j] * B_loc.val[jj];
+                }
+
+                for(ptrdiff_t j = A_rem.ptr[i], e = A_rem.ptr[i+1]; j < e; ++j) {
+                    ptrdiff_t k = A.cpat().local_index(A_rem.col[j]);
+                    // These have global column numbers
+                    for(ptrdiff_t jj = B_nbr.ptr[k], ee = B_nbr.ptr[k+1]; jj < ee; ++jj)
+                        if (B_nbr.col[jj] == beg + i) s += A_rem.val[j] * B_nbr.val[jj];
+                }
+
+                (*D)[i] = s;
+            }
+
+            return D;
+        }
+
+        static std::shared_ptr<build_matrix> as_matrix(const backend::numa_vector<value_type> &D) {
+            const ptrdiff_t n = D.size();
+            auto A = std::make_shared<build_matrix>();
+            A->set_size(n, n, false);
+            A->ptr[0] = 0;
+#pragma omp parallel for
+            for(ptrdiff_t i = 0; i < n; ++i) A->ptr[i+1] = i + 1;
+            A->set_nonzeros(n);
+#pragma omp parallel for
+            for(ptrdiff_t i = 0; i < n; ++i) {
+                A->col[i] = i;
+                A->val[i] = D[i];
+            }
+            return A;
+        }
+
+        // A - B, with sorted rows. Does not depend on the number of columns, so
+        // is suitable for remote blocks with global column numbers.
+        static std::shared_ptr<build_matrix> subtract(const build_matrix &A, const build_matrix &B) {
+            const ptrdiff_t n = A.nrows;
+
+            auto c = std::make_shared<build_matrix>();
+            build_matrix &C = *c;
+            C.set_size(n, A.ncols, true);
+
+            typedef std::pair<ptrdiff_t, value_type> entry;
+
+            // Combines the rows of A and B, returns the row width.
+            auto merge = [&](ptrdiff_t i, std::vector<entry> &row) -> ptrdiff_t {
+                row.clear();
+                for(ptrdiff_t j = A.ptr[i], e = A.ptr[i+1]; j < e; ++j)
+                    row.push_back(entry(A.col[j], A.val[j]));
+                for(ptrdiff_t j = B.ptr[i], e = B.ptr[i+1]; j < e; ++j)
+                    row.push_back(entry(B.col[j], -B.val[j]));
+
+                std::sort(row.begin(), row.end(), [](const entry &a, const entry &b) {
+                        return a.first < b.first;
+                        });
+
+                ptrdiff_t w = 0;
+                for(size_t j = 0; j < row.size(); ++j) {
+                    if (w && row[w-1].first == row[j].first)
+                        row[w-1].second += row[j].second;
+                    else
+                        row[w++] = row[j];
+                }
+                return w;
+            };
+
+#pragma omp parallel
+            {
+                std::vector<entry> row;
+#pragma omp for
+                for(ptrdiff_t i = 0; i < n; ++i)
+                    C.ptr[i+1] = merge(i, row);
+            }
+
+            C.set_nonzeros(C.scan_row_sizes());
+
+#pragma omp parallel
+            {
+                std::vector<entry> row;
+#pragma omp for
+                for(ptrdiff_t i = 0; i < n; ++i) {
+                    ptrdiff_t w = merge(i, row);
+                    for(ptrdiff_t j = 0, head = C.ptr[i]; j < w; ++j, ++head) {
+                        C.col[head] = row[j].first;
+                        C.val[head] = row[j].second;
+                    }
+                }
+            }
+
+            return c;
+        }
 
 #ifdef AMGCL_DEBUG
         template <typename I, typename E>

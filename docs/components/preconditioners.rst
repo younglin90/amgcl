@@ -419,8 +419,7 @@ Schur Pressure Correction
            :cpp:class:`amgcl::solver::preonly`). It is intended for
            :cpp:class:`amgcl::solver::minres`. Use ``adjust_p = 1`` for
            steady-state Stokes problems, and ``adjust_p = 2`` when :math:`A` is
-           dominated by the mass matrix (small time steps). The variant is not
-           available in the MPI version of the preconditioner.
+           dominated by the mass matrix ((small time steps).
 
       .. cpp:member:: bool approx_schur = false
 
@@ -437,6 +436,8 @@ Schur Pressure Correction
          - When ``adjust_p = 0``, use the unmodified :math:`C` matrix;
          - When ``adjust_p = 1``, use :math:`C - \mathrm{diag}(B_2 \mathrm{diag}(A)^{-1} B_1^T)`;
          - When ``adjust_p = 2``, use :math:`C - B_2 \mathrm{diag}(A)^{-1} B_1^T`.
+
+         The default value is 0 in the MPI version of the preconditioner.
 
       .. cpp:member:: bool simplec_dia = true
 
