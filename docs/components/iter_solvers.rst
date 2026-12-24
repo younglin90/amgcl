@@ -514,6 +514,63 @@ IDR(s)
          Output the current iteration number and relative residual during
          solution.
 
+MINRES
+------
+
+.. cpp:class:: template <class Backend, class InnerProduct = amgcl::detail::default_inner_product> \
+               amgcl::solver::minres
+
+   .. rubric:: Include ``<amgcl/solver/minres.hpp>``
+
+   The Minimal Residual method [PaSa75]_ solves symmetric (Hermitian) systems,
+   which are allowed to be indefinite. It minimizes the same residual as GMRES
+   does, but uses short recurrences, so that the memory requirements and the
+   cost of an iteration do not grow with the number of iterations.
+
+   The preconditioner has to be a fixed symmetric (Hermitian) positive definite
+   operator, even when the system matrix is indefinite. The solver throws an
+   exception when it finds that the preconditioner is not positive definite.
+   For the saddle point problems, use
+   :cpp:class:`amgcl::preconditioner::schur_pressure_correction` with ``type =
+   3``. MINRES is not applicable to nonsymmetric systems, such as linearized
+   Navier-Stokes equations with implicit convection.
+
+   .. cpp:type:: typename Backend::value_type value_type
+
+      The value type of the system matrix
+
+   .. cpp:type:: typename amgcl::math::scalar_of<value_type>::type scalar_type
+
+      The scalar type corresponding to the value type. For example, when the
+      value type is ``std::complex<double>``, then the scalar type is
+      ``double``.
+
+   .. cpp:class:: params
+
+      The solver parameters.
+
+      .. cpp:member:: size_t maxiter = 100
+
+         The maximum number of iterations
+
+      .. cpp:member:: scalar_type tol = 1e-8
+
+         Target relative residual error :math:`\varepsilon = \frac{||f - Ax||}{|| f ||}`
+
+      .. cpp:member:: scalar_type abstol = std::numeric_limits<scalar_type>::min()
+
+         Target absolute residual error :math:`\varepsilon = ||f - Ax||`
+
+      .. cpp:member:: bool ns_search = false
+
+         Ignore the trivial solution ``x=0`` when the RHS is zero.
+         Useful when searching for the null-space vectors of the system.
+
+      .. cpp:member:: bool verbose = false
+
+         Output the current iteration number and relative residual during
+         solution.
+
 Richardson iteration
 --------------------
 
