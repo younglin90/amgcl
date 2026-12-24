@@ -99,6 +99,14 @@ Chebyshev
 
          Scale the system matrix
 
+      .. cpp:member:: int kind = 1
+
+         The kind of the Chebyshev polynomials (1 or 4). The fourth-kind
+         polynomials only need the upper bound for the spectrum, and the
+         ``lower`` parameter is ignored in this case. See `J. Lottes, Optimal
+         polynomial smoothers for multigrid V-cycles
+         <https://arxiv.org/abs/2202.08830>`_.
+
 
 Incomplete LU relaxation
 ------------------------
