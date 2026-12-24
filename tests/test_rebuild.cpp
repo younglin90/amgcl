@@ -127,7 +127,7 @@ BOOST_AUTO_TEST_CASE(scalar)
 {
     typedef amgcl::backend::builtin<double> Backend;
 
-    for(auto c : {"aggregation", "smoothed_aggregation", "smoothed_aggr_emin", "ruge_stuben"})
+    for(auto c : {"aggregation", "smoothed_aggregation", "smoothed_aggr_emin", "ruge_stuben", "lair"})
         for(auto r : {"spai0", "ilu0"})
             test_rebuild<Backend>(c, r);
 }
