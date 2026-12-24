@@ -42,6 +42,7 @@ THE SOFTWARE.
 
 #include <type_traits>
 #include <memory>
+#include <vector>
 
 #include <amgcl/backend/builtin.hpp>
 #include <amgcl/backend/detail/thrust_ops.hpp>
@@ -428,6 +429,14 @@ struct hip {
     copy_matrix(std::shared_ptr< typename builtin<real>::matrix > A, const params &prm)
     {
         return copy_matrix(*A, prm, std::integral_constant<bool, math::static_rows<real>::value == 1>());
+    }
+
+    /// Copy vector from the host memory.
+    template <class T>
+    static std::shared_ptr<typename detail::host_to_device<T>::type>
+    copy_vector(const std::vector<T> &x, const params&)
+    {
+        return detail::host_to_device<T>::get(x.data(), x.size());
     }
 
     /// Copy vector from builtin backend.
