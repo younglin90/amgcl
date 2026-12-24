@@ -70,6 +70,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include <amgcl/backend/interface.hpp>
 #include <amgcl/solver/detail/default_inner_product.hpp>
+#include <amgcl/solver/detail/inner_products.hpp>
 #include <amgcl/solver/precond_side.hpp>
 #include <amgcl/detail/qr.hpp>
 #include <amgcl/util.hpp>
@@ -185,7 +186,7 @@ class bicgstabl {
               R(prm.L + 1), U(prm.L + 1),
               MZa(prm.L + 1, prm.L + 1),
               MZb(prm.L + 1, prm.L + 1),
-              Y0(prm.L + 1), YL(prm.L + 1),
+              Y0(prm.L + 1), YL(prm.L + 1), MZl((prm.L + 1) * (prm.L + 2) / 2),
               inner_product(inner_product)
         {
             precondition(prm.L > 0, "L in BiCGStab(L) should be >=1");
@@ -247,6 +248,11 @@ class bicgstabl {
             coef_type rho0  = one;
             coef_type omega = one;
 
+            // The products of the residual are computed together with the next
+            // values that need a global reduction: dot[0] = (R[0], R[0]), and
+            // dot[1] = (R[j], Rt).
+            coef_type dot[2];
+
             // Go
             backend::copy(*B, *R[0]);
             backend::copy(*B, *Rt);
@@ -257,13 +263,15 @@ class bicgstabl {
             scalar_type rnmax_computed = zeta0;
             scalar_type rnmax_true     = zeta0;
 
+            dot[1] = inner_product(*R[0], *Rt);
+
             size_t iter = 0;
             for(; iter < prm.maxiter && zeta >= eps; iter += L) {
                 // BiCG part
                 rho0 = -omega * rho0;
 
                 for(int j = 0; j < L; ++j) {
-                    coef_type rho1 = inner_product(*R[j], *Rt);
+                    coef_type rho1 = dot[1];
                     precondition(!math::is_zero(rho1),
                             "BiCGStab(L) breakdown: diverged (zero rho)");
 
@@ -287,7 +295,16 @@ class bicgstabl {
 
                     preconditioner::spmv(prm.pside, P, A, *R[j], *R[j+1], *T);
 
-                    zeta = norm(*R[0]);
+                    if (j + 1 < L) {
+                        detail::inner_products(inner_product, dot, *R[0], *R[0], *R[j+1], *Rt);
+                    } else {
+                        // Matrix of the minimization problem below. Its first
+                        // element is the squared norm of the residual.
+                        gram_matrix(L);
+                        dot[0] = MZa(0, 0);
+                    }
+
+                    zeta = sqrt(math::norm(dot[0]));
 
                     rnmax_computed = std::max(zeta, rnmax_computed);
                     rnmax_true     = std::max(zeta, rnmax_true);
@@ -300,35 +317,22 @@ class bicgstabl {
                 }
 
                 // Polynomial part
-                for(int i = 0; i <= L; ++i) {
-                    for(int j = 0; j <= i; ++j) {
-                        MZa(i, j) = inner_product(*R[i], *R[j]);
-                    }
-                }
-
-                // Symmetrize MZa
-                for (int i = 0; i <= L; ++i) {
-                    for (int j = i+1; j <= L; ++j) {
-                        MZa(i, j) = MZa(j, i) = math::adjoint(MZa(j, i));
-                    }
-                }
-
                 std::copy(MZa.data(), MZa.data() + MZa.size(), MZb.data());
 
                 if (prm.convex || L == 1) {
                     Y0[0] = -one;
 
-                    qr.solve(L, L, MZa.stride(0), MZa.stride(1),
+                    qr.solve(L, L, MZa.stride(1), MZa.stride(0),
                             &MZa(1, 1), &MZb(0, 1), &Y0[1]);
                 } else {
                     Y0[0] = -one;
                     Y0[L] = zero;
-                    qr.solve(L-1, L-1, MZa.stride(0), MZa.stride(1),
+                    qr.solve(L-1, L-1, MZa.stride(1), MZa.stride(0),
                             &MZa(1, 1), &MZb(0, 1), &Y0[1]);
 
                     YL[0] = zero;
                     YL[L] = -one;
-                    qr.solve(L-1, L-1, MZa.stride(0), MZa.stride(1),
+                    qr.solve(L-1, L-1, MZa.stride(1), MZa.stride(0),
                             &MZa(1, 1), &MZb(L, 1), &YL[1], /*computed=*/true);
 
                     coef_type dot0 = zero;
@@ -339,14 +343,14 @@ class bicgstabl {
                         coef_type sL = zero;
 
                         for(int j = 0; j <= L; ++j) {
-                            coef_type M = MZb(i, j);
+                            coef_type M = MZb(j, i);
                             s0 += M * Y0[j];
                             sL += M * YL[j];
                         }
 
-                        dot0 += Y0[i] * s0;
-                        dotA += YL[i] * s0;
-                        dot1 += YL[i] * sL;
+                        dot0 += math::adjoint(Y0[i]) * s0;
+                        dotA += math::adjoint(YL[i]) * s0;
+                        dot1 += math::adjoint(YL[i]) * sL;
                     }
 
                     scalar_type kappa0 = sqrt(std::abs(std::real(dot0)));
@@ -381,7 +385,8 @@ class bicgstabl {
 
                 for(int i = 1; i <= L; ++i) Y0[i] = -one * Y0[i];
 
-                zeta = norm(*R[0]);
+                detail::inner_products(inner_product, dot, *R[0], *R[0], *R[0], *Rt);
+                zeta = sqrt(math::norm(dot[0]));
 
                 // Accurate update
                 if (prm.delta > 0) {
@@ -393,6 +398,7 @@ class bicgstabl {
                     if ((zeta < prm.delta * rnmax_true && zeta <= rnmax_true) || update_x) {
                         preconditioner::spmv(prm.pside, P, A, *X, *R[0], *T);
                         backend::axpby(one, *B, -one, *R[0]);
+                        dot[1] = inner_product(*R[0], *Rt);
                         rnmax_true = zeta;
 
                         if (update_x) {
@@ -453,6 +459,7 @@ done:
 
             b += backend::bytes(Y0);
             b += backend::bytes(YL);
+            b += backend::bytes(MZl);
 
             b += qr.bytes();
 
@@ -481,10 +488,29 @@ done:
         mutable std::vector< std::shared_ptr< vector > > U;
 
         mutable multi_array<coef_type, 2> MZa, MZb;
-        mutable std::vector<coef_type> Y0, YL;
+        mutable std::vector<coef_type> Y0, YL, MZl;
         mutable amgcl::detail::QR<coef_type> qr;
 
         InnerProduct inner_product;
+
+        // MZa(i, j) = (R[i], R[j]), so that the matrix of the normal equations is
+        // the transpose of MZa.
+        void gram_matrix(int L) const {
+            int m = 0;
+            for(int i = 0; i <= L; ++i)
+                for(int j = 0; j <= i; ++j)
+                    MZl[m++] = detail::local_product<coef_type>(inner_product, *R[i], *R[j]);
+
+            detail::sum_products(inner_product, MZl.data(), m);
+
+            m = 0;
+            for(int i = 0; i <= L; ++i) {
+                for(int j = 0; j <= i; ++j, ++m) {
+                    MZa(i, j) = MZl[m];
+                    if (i != j) MZa(j, i) = math::adjoint(MZl[m]);
+                }
+            }
+        }
 
         template <class Vec>
         scalar_type norm(const Vec &x) const {

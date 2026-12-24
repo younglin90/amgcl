@@ -26,7 +26,7 @@ THE SOFTWARE.
 */
 
 /**
- * \file   amgcl/amgcl/mpi/detail/cpr_base.hpp
+ * \file   amgcl/mpi/detail/cpr_base.hpp
  * \brief  Common part of the distributed two stage (CPR) preconditioners.
  */
 
@@ -281,13 +281,14 @@ class cpr_base {
                 const int b = is_scalar ? B : 1;
 
                 const auto &C = K.cpat();
-                for(auto i = C.remote_begin(); i != C.remote_end(); ++i) {
-                    const ptrdiff_t d = C.recv.nbr[std::get<0>(i->second)];
-                    const ptrdiff_t r = i->first - rows[d];
-                    const int k = std::get<1>(i->second);
+                for(size_t i = 0; i < C.recv.nbr.size(); ++i) {
+                    const int d = C.recv.nbr[i];
+                    for(ptrdiff_t k = C.recv.ptr[i]; k < C.recv.ptr[i+1]; ++k) {
+                        const ptrdiff_t r = C.remote_columns()[k] - rows[d];
 
-                    cell[k] = r < active[d+1] - active[d] ? (active[d] + r) / b : -1;
-                    unknown[k] = static_cast<int>(r % b);
+                        cell[k] = r < active[d+1] - active[d] ? (active[d] + r) / b : -1;
+                        unknown[k] = static_cast<int>(r % b);
+                    }
                 }
             }
         };

@@ -26,7 +26,7 @@ THE SOFTWARE.
 */
 
 /**
- * \file   amgcl/amgcl/mpi/make_block_solver.hpp
+ * \file   amgcl/mpi/make_block_solver.hpp
  * \brief  Distributed solver that converts a scalar matrix to a block-valued one.
  */
 

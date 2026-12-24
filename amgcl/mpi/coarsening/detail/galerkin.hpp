@@ -108,13 +108,6 @@ class galerkin_workspace {
 
         static const int tag_ap = 6001;
 
-        static std::vector<ptrdiff_t> ghosts(const CommPattern &C) {
-            std::vector<ptrdiff_t> g(C.recv.count());
-            for(auto i = C.remote_begin(); i != C.remote_end(); ++i)
-                g[std::get<1>(i->second)] = i->first;
-            return g;
-        }
-
         static void make_unique(std::vector<ptrdiff_t> &v) {
             std::sort(v.begin(), v.end());
             v.erase(std::unique(v.begin(), v.end()), v.end());
@@ -160,7 +153,7 @@ class galerkin_workspace {
             const build_matrix &G = *A.remote();
             const ptrdiff_t n = A.loc_rows(), m = A.loc_cols();
 
-            if (static_cast<ptrdiff_t>(a.nrows) != n || a.nnz != L.nnz + G.nnz || ghosts(A.cpat()) != a_ghost)
+            if (static_cast<ptrdiff_t>(a.nrows) != n || a.nnz != L.nnz + G.nnz || A.cpat().remote_columns() != a_ghost)
                 return false;
 
             int mismatch = 0;
@@ -225,7 +218,7 @@ class galerkin_workspace {
             const ptrdiff_t n = A.loc_rows();
             const ptrdiff_t cbeg = P.loc_col_shift(), nc = P.loc_cols(), cend = cbeg + nc;
 
-            a_ghost = ghosts(Ca);
+            a_ghost = Ca.remote_columns();
             join(A, a);
             join(R, r);
 

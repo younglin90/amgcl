@@ -26,7 +26,7 @@ THE SOFTWARE.
 */
 
 /**
- * \file   amgcl/amgcl/mpi/dummy.hpp
+ * \file   amgcl/mpi/dummy.hpp
  * \brief  Distributed dummy preconditioner (identity matrix).
  */
 

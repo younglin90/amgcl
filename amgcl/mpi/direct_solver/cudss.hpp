@@ -26,7 +26,7 @@ THE SOFTWARE.
 */
 
 /**
- * \file   amgcl/amgcl/mpi/direct_solver/cudss.hpp
+ * \file   amgcl/mpi/direct_solver/cudss.hpp
  * \brief  Distributed direct solver interface for NVIDIA cuDSS.
  */
 

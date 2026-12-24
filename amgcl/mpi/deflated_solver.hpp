@@ -26,7 +26,7 @@ THE SOFTWARE.
 */
 
 /**
- * \file   amgcl/amgcl/mpi/deflated_solver.hpp
+ * \file   amgcl/mpi/deflated_solver.hpp
  * \brief  Distributed iterative solver with a deflated preconditioner.
  */
 

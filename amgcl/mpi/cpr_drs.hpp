@@ -26,7 +26,7 @@ THE SOFTWARE.
 */
 
 /**
- * \file   amgcl/amgcl/mpi/cpr_drs.hpp
+ * \file   amgcl/mpi/cpr_drs.hpp
  * \brief  Distributed two stage preconditioner of the CPR type with dynamic row sum.
  */
 

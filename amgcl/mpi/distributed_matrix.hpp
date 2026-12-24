@@ -29,7 +29,6 @@ THE SOFTWARE.
 #include <algorithm>
 
 #include <memory>
-#include <unordered_map>
 #include <random>
 
 #include <mpi.h>
@@ -37,6 +36,7 @@ THE SOFTWARE.
 #include <amgcl/backend/builtin.hpp>
 #include <amgcl/util.hpp>
 #include <amgcl/mpi/util.hpp>
+#include <amgcl/mpi/detail/column_index.hpp>
 
 /**
  * \file   amgcl/mpi/distributed_matrix.hpp
@@ -182,14 +182,17 @@ class comm_pattern {
             AMGCL_TIC("communication pattern");
             // Get domain boundaries
             std::vector<ptrdiff_t> domain = comm.exclusive_sum(n_loc_cols);
-            loc_beg = domain[comm.rank];
+            loc_beg   = domain[comm.rank];
+            glob_cols = domain.back();
 
             // Renumber remote columns,
             // find out how many remote values we need from each process.
-            std::vector<ptrdiff_t> rem_cols(p_rem_cols, p_rem_cols + n_rem_cols);
+            auto index = std::make_shared<detail::column_index>();
+            index->insert(n_rem_cols, p_rem_cols);
+            index->finalize();
+            idx = index;
 
-            std::sort(rem_cols.begin(), rem_cols.end());
-            rem_cols.erase(std::unique(rem_cols.begin(), rem_cols.end()), rem_cols.end());
+            const std::vector<ptrdiff_t> &rem_cols = idx->columns();
 
             ptrdiff_t ncols = rem_cols.size();
             ptrdiff_t rnbr = 0, snbr = 0, send_size = 0;
@@ -198,9 +201,7 @@ class comm_pattern {
                 std::vector<int> rcounts(comm.size, 0);
                 std::vector<int> scounts(comm.size);
 
-                // Build index for column renumbering;
-                // count how many domains send us data and how much.
-                idx.reserve(2 * ncols);
+                // Count how many domains send us data and how much.
                 for(int i = 0, d = 0, last = -1; i < ncols; ++i) {
                     while(rem_cols[i] >= domain[d + 1]) ++d;
 
@@ -210,9 +211,6 @@ class comm_pattern {
                         last = d;
                         ++rnbr;
                     }
-
-                    idx.insert(idx.end(), std::make_pair(
-                                rem_cols[i], std::make_tuple(rnbr-1,i)));
                 }
 
                 recv.val.resize(ncols);
@@ -259,7 +257,7 @@ class comm_pattern {
 
             // Here is what I need from you:
             for(size_t i = 0; i < recv.nbr.size(); ++i)
-                MPI_Isend(&rem_cols[recv.ptr[i]], recv.ptr[i+1] - recv.ptr[i],
+                MPI_Isend(const_cast<ptrdiff_t*>(&rem_cols[recv.ptr[i]]), recv.ptr[i+1] - recv.ptr[i],
                         datatype<ptrdiff_t>(), recv.nbr[i], tag_exc_cols, comm, &recv.req[i]);
 
             AMGCL_TIC("MPI Wait");
@@ -278,7 +276,8 @@ class comm_pattern {
             comm(C.comm),
             idx(C.idx),
             loc_beg(C.loc_beg),
-            loc_cols(C.loc_cols)
+            loc_cols(C.loc_cols),
+            glob_cols(C.glob_cols)
         {
             send.nbr = C.send.nbr;
             send.ptr = C.send.ptr;
@@ -303,31 +302,29 @@ class comm_pattern {
             }
         }
 
+        /// Position (in recv.nbr) of the process that owns the remote column.
         int domain(ptrdiff_t col) const {
-            return std::get<0>(idx.at(col));
+            return neighbor(idx->at(col));
         }
 
+        /// Position of the remote column among the received values.
         int local_index(ptrdiff_t col) const {
-            return std::get<1>(idx.at(col));
+            return static_cast<int>(idx->at(col));
         }
 
         std::tuple<int, int> remote_info(ptrdiff_t col) const {
-            return idx.at(col);
+            const int i = local_index(col);
+            return std::make_tuple(neighbor(i), i);
         }
 
-        std::unordered_map<ptrdiff_t, std::tuple<int, int> >::const_iterator
-        remote_begin() const {
-            return idx.cbegin();
-        }
-
-        std::unordered_map<ptrdiff_t, std::tuple<int, int> >::const_iterator
-        remote_end() const {
-            return idx.cend();
+        /// Global numbers of the remote columns in the order those are received.
+        const std::vector<ptrdiff_t>& remote_columns() const {
+            return idx->columns();
         }
 
         size_t renumber(size_t n, ptrdiff_t *col) const {
             for(size_t i = 0; i < n; ++i)
-                col[i] = std::get<1>(idx.at(col[i]));
+                col[i] = idx->at(col[i]);
             return recv.count();
         }
 
@@ -398,6 +395,10 @@ class comm_pattern {
             return loc_beg;
         }
 
+        ptrdiff_t glob_col_count() const {
+            return glob_cols;
+        }
+
     private:
         typedef typename Backend::gather Gather;
 
@@ -407,9 +408,15 @@ class comm_pattern {
 
         communicator comm;
 
-        std::unordered_map<ptrdiff_t, std::tuple<int, int> > idx;
+        // The index does not change, and is shared between the copies.
+        std::shared_ptr<const detail::column_index> idx;
         std::shared_ptr<Gather> gather;
-        ptrdiff_t loc_beg, loc_cols;
+        ptrdiff_t loc_beg, loc_cols, glob_cols;
+
+        int neighbor(ptrdiff_t i) const {
+            return static_cast<int>(
+                    std::upper_bound(recv.ptr.begin(), recv.ptr.end(), i) - recv.ptr.begin() - 1);
+        }
 
         mutable detail::halo_buffers<vector, rhs_type> halo;
         mutable detail::persistent_requests requests;
@@ -473,9 +480,8 @@ class distributed_matrix {
             n_loc_cols     = a_loc->ncols;
             n_loc_nonzeros = a_loc->nnz + a_rem->nnz;
 
-            n_glob_rows     = comm.reduce(MPI_SUM, n_loc_rows);
-            n_glob_cols     = comm.reduce(MPI_SUM, n_loc_cols);
-            n_glob_nonzeros = comm.reduce(MPI_SUM, n_loc_nonzeros);
+            n_glob_cols = C->glob_col_count();
+            count_global(comm);
         }
 
         // Copy the distributed_matrix from another backend
@@ -510,9 +516,8 @@ class distributed_matrix {
             ptrdiff_t loc_beg = domain[comm.rank];
             ptrdiff_t loc_end = domain[comm.rank + 1];
 
-            n_glob_cols     = domain.back();
-            n_glob_rows     = comm.reduce(MPI_SUM, n_loc_rows);
-            n_glob_nonzeros = comm.reduce(MPI_SUM, n_loc_nonzeros);
+            n_glob_cols = domain.back();
+            count_global(comm);
 
             // Split the matrix into local and remote parts.
             a_loc = std::make_shared<build_matrix>();
@@ -696,6 +701,14 @@ class distributed_matrix {
         ptrdiff_t n_loc_rows, n_glob_rows;
         ptrdiff_t n_loc_cols, n_glob_cols;
         ptrdiff_t n_loc_nonzeros, n_glob_nonzeros;
+
+        // Global numbers of rows and nonzeros.
+        void count_global(communicator comm) {
+            ptrdiff_t n[] = {n_loc_rows, n_loc_nonzeros};
+            MPI_Allreduce(MPI_IN_PLACE, n, 2, datatype<ptrdiff_t>(), MPI_SUM, comm);
+            n_glob_rows     = n[0];
+            n_glob_nonzeros = n[1];
+        }
 };
 
 template <class Backend>
@@ -1020,19 +1033,31 @@ product(const distributed_matrix<Backend> &A, const distributed_matrix<Backend> 
 
     // Build mapping from global to local column numbers in the remote part of
     // the product matrix.
-    std::vector<ptrdiff_t> rem_cols(B_rem.nnz + B_nbr.nnz);
+    detail::column_index rem_idx;
+    rem_idx.insert(B_rem.nnz, B_rem.col);
+    rem_idx.insert(B_nbr.nnz, B_nbr.col, B_beg, B_end);
+    rem_idx.finalize();
 
-    std::copy(B_nbr.col, B_nbr.col + B_nbr.nnz,
-            std::copy(B_rem.col, B_rem.col + B_rem.nnz, rem_cols.begin()));
+    const ptrdiff_t n_rem_cols = rem_idx.size();
+    const std::vector<ptrdiff_t> &rem_cols = rem_idx.columns();
 
-    std::sort(rem_cols.begin(), rem_cols.end());
-    rem_cols.erase(std::unique(rem_cols.begin(), rem_cols.end()), rem_cols.end());
+    // Each row of B is usually needed several times,
+    // so renumber its columns beforehand.
+    // Remote columns of B_nbr are shifted by B_cols.
+    std::vector<ptrdiff_t> B_rem_col(B_rem.nnz);
+    std::vector<ptrdiff_t> B_nbr_col(B_nbr.nnz);
 
-    ptrdiff_t n_rem_cols = 0;
-    std::unordered_map<ptrdiff_t, int> rem_idx(2 * rem_cols.size());
-    for(ptrdiff_t c : rem_cols) {
-        if (c >= B_beg && c < B_end) continue;
-        rem_idx[c] = n_rem_cols++;
+#pragma omp parallel
+    {
+#pragma omp for nowait
+        for(ptrdiff_t j = 0; j < static_cast<ptrdiff_t>(B_rem.nnz); ++j)
+            B_rem_col[j] = rem_idx.find(B_rem.col[j]);
+
+#pragma omp for nowait
+        for(ptrdiff_t j = 0; j < static_cast<ptrdiff_t>(B_nbr.nnz); ++j) {
+            const ptrdiff_t c = B_nbr.col[j];
+            B_nbr_col[j] = (c >= B_beg && c < B_end) ? c - B_beg : B_cols + rem_idx.find(c);
+        }
     }
 
     // Build the product.
@@ -1056,8 +1081,8 @@ product(const distributed_matrix<Backend> &A, const distributed_matrix<Backend> 
 
 #pragma omp for
         for(ptrdiff_t ia = 0; ia < A_rows; ++ia) {
-            ptrdiff_t loc_cols = 0;
-            ptrdiff_t rem_cols = 0;
+            ptrdiff_t loc_width = 0;
+            ptrdiff_t rem_width = 0;
 
             for(ptrdiff_t ja = A_loc.ptr[ia], ea = A_loc.ptr[ia + 1]; ja < ea; ++ja) {
                 ptrdiff_t  ca = A_loc.col[ja];
@@ -1067,16 +1092,16 @@ product(const distributed_matrix<Backend> &A, const distributed_matrix<Backend> 
 
                     if (loc_marker[cb] != ia) {
                         loc_marker[cb]  = ia;
-                        ++loc_cols;
+                        ++loc_width;
                     }
                 }
 
                 for(ptrdiff_t jb = B_rem.ptr[ca], eb = B_rem.ptr[ca+1]; jb < eb; ++jb) {
-                    ptrdiff_t  cb = rem_idx[B_rem.col[jb]];
+                    ptrdiff_t  cb = B_rem_col[jb];
 
                     if (rem_marker[cb] != ia) {
                         rem_marker[cb]  = ia;
-                        ++rem_cols;
+                        ++rem_width;
                     }
                 }
             }
@@ -1085,28 +1110,26 @@ product(const distributed_matrix<Backend> &A, const distributed_matrix<Backend> 
                 ptrdiff_t  ca = Acp.local_index(A_rem.col[ja]);
 
                 for(ptrdiff_t jb = B_nbr.ptr[ca], eb = B_nbr.ptr[ca+1]; jb < eb; ++jb) {
-                    ptrdiff_t  cb = B_nbr.col[jb];
+                    ptrdiff_t  cb = B_nbr_col[jb];
 
-                    if (cb >= B_beg && cb < B_end) {
-                        cb -= B_beg;
-
+                    if (cb < B_cols) {
                         if (loc_marker[cb] != ia) {
                             loc_marker[cb]  = ia;
-                            ++loc_cols;
+                            ++loc_width;
                         }
                     } else {
-                        cb = rem_idx[cb];
+                        cb -= B_cols;
 
                         if (rem_marker[cb] != ia) {
                             rem_marker[cb]  = ia;
-                            ++rem_cols;
+                            ++rem_width;
                         }
                     }
                 }
             }
 
-            C_loc.ptr[ia + 1] = loc_cols;
-            C_rem.ptr[ia + 1] = rem_cols;
+            C_loc.ptr[ia + 1] = loc_width;
+            C_rem.ptr[ia + 1] = rem_width;
         }
     }
     AMGCL_TOC("analyze");
@@ -1148,14 +1171,13 @@ product(const distributed_matrix<Backend> &A, const distributed_matrix<Backend> 
                 }
 
                 for(ptrdiff_t jb = B_rem.ptr[ca], eb = B_rem.ptr[ca+1]; jb < eb; ++jb) {
-                    ptrdiff_t  gb = B_rem.col[jb];
-                    ptrdiff_t  cb = rem_idx[gb];
+                    ptrdiff_t  cb = B_rem_col[jb];
                     value_type vb = B_rem.val[jb];
 
                     if (rem_marker[cb] < rem_beg) {
                         rem_marker[cb] = rem_end;
 
-                        C_rem.col[rem_end] = gb;
+                        C_rem.col[rem_end] = rem_cols[cb];
                         C_rem.val[rem_end] = va * vb;
 
                         ++rem_end;
@@ -1170,12 +1192,10 @@ product(const distributed_matrix<Backend> &A, const distributed_matrix<Backend> 
                 value_type va = A_rem.val[ja];
 
                 for(ptrdiff_t jb = B_nbr.ptr[ca], eb = B_nbr.ptr[ca+1]; jb < eb; ++jb) {
-                    ptrdiff_t  gb = B_nbr.col[jb];
+                    ptrdiff_t  cb = B_nbr_col[jb];
                     value_type vb = B_nbr.val[jb];
 
-                    if (gb >= B_beg && gb < B_end) {
-                        ptrdiff_t cb = gb - B_beg;
-
+                    if (cb < B_cols) {
                         if (loc_marker[cb] < loc_beg) {
                             loc_marker[cb] = loc_end;
 
@@ -1187,12 +1207,12 @@ product(const distributed_matrix<Backend> &A, const distributed_matrix<Backend> 
                             C_loc.val[loc_marker[cb]] += va * vb;
                         }
                     } else {
-                        ptrdiff_t cb = rem_idx[gb];
+                        cb -= B_cols;
 
                         if (rem_marker[cb] < rem_beg) {
                             rem_marker[cb] = rem_end;
 
-                            C_rem.col[rem_end] = gb;
+                            C_rem.col[rem_end] = rem_cols[cb];
                             C_rem.val[rem_end] = va * vb;
 
                             ++rem_end;

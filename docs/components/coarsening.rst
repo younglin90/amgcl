@@ -63,8 +63,9 @@ Local approximate ideal restriction (lAIR)
    computed from small dense systems around each of the coarse points, and is
    not the transpose of the interpolation. The coarse matrices are nonsymmetric
    even if the system matrix is symmetric, so the method should not be used
-   with the CG solver. Supports scalar, complex, and block value types. Is not
-   available for the distributed (MPI) solvers.
+   with the CG solver. Supports scalar, complex, and block value types. The
+   distributed version (``<amgcl/mpi/coarsening/lair.hpp>``) constructs the same
+   operators for any number of MPI processes.
 
    .. cpp:class:: params
 

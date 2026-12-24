@@ -68,6 +68,7 @@ ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include <vector>
 #include <algorithm>
+#include <type_traits>
 
 #include <amgcl/backend/interface.hpp>
 #include <amgcl/value_type/interface.hpp>
@@ -147,8 +148,9 @@ class skyline_lu {
             }
 
             // Allocate variables for skyline format entries
-            L.resize(ptr.back(), math::zero<value_type>());
-            U.resize(ptr.back(), math::zero<value_type>());
+            // (never empty, so that row() and col() have something to point at)
+            L.resize(std::max(ptr.back(), 1), math::zero<value_type>());
+            U.resize(std::max(ptr.back(), 1), math::zero<value_type>());
 
             // And finally traverse again the CSR matrix, copying its entries
             // into the correct places in the skyline format
@@ -182,18 +184,26 @@ class skyline_lu {
             // x = invperm[y];
 
             for(int i = 0; i < n; ++i) {
+                const int k = ptr[i], m = ptr[i+1] - k;
+
                 rhs_type sum;
                 sum = rhs[perm[i]];
-                for(int k = ptr[i], j = i - ptr[i+1] + k; k < ptr[i+1]; ++k, ++j)
-                    sum -= L[k] * y[j];
+                sum -= dot(m, L.data() + k, y.data() + i - m);
 
                 y[i] = D[i] * sum;
             }
 
             for(int j = n - 1; j >= 0; --j) {
-                for(int k = ptr[j], i = j - ptr[j+1] + k; k < ptr[j+1]; ++k, ++i)
-                    y[i] -= U[k] * y[j];
+                const int k = ptr[j], m = ptr[j+1] - k;
 
+                const rhs_type    yj = y[j];
+                const value_type *u  = U.data() + k;
+                rhs_type         *z  = y.data() + j - m;
+
+#if defined(_OPENMP) && _OPENMP >= 201307
+#pragma omp simd
+#endif
+                for(int i = 0; i < m; ++i) z[i] -= u[i] * yj;
             }
 
             for(int i = 0; i < n; ++i) x[perm[i]] = y[i];
@@ -217,93 +227,262 @@ class skyline_lu {
 
         mutable std::vector<rhs_type> y;
 
-        /*
-         * Perform and in-place LU factorization of a skyline matrix by Crout's
-         * algorithm. The diagonal of U contains the 1's.
-         * The equivalent MATLAB code for a full matrix would be:
-         * for k=1:n-1
-         *   A(1,k+1)=A(1,k+1)/A(1,1);
-         *   for i=2:k
-         *     sum=A(i,k+1);
-         *       for j=1:i-1
-         *         sum=sum-A(i,j)*A(j,k+1);
-         *       end;
-         *       A(i,k+1)=sum/A(i,i);
-         *   end
-         *   for i=2:k
-         *     sum=A(k+1,i);
-         *     for j=1:i-1
-         *       sum=sum-A(j,i)*A(k+1,j);
-         *     end;
-         *     A(k+1,i)=sum;
-         *   end
-         *   sum=A(k+1,k+1);
-         *   for i=1:k
-         *     sum=sum-A(k+1,i)*A(i,k+1);
-         *   end
-         *   A(k+1,k+1)=sum;
-         * end
-         */
-        void factorize() {
-            precondition(!math::is_zero(D[0]), "Zero diagonal in skyline_lu");
-            D[0] = math::inverse(D[0]);
+        typedef std::integral_constant<bool,
+                std::is_floating_point<value_type>::value> vectorizable;
 
-            for(int k = 0; k < n - 1; ++k) {
-                // check whether A(1,k+1) lies within the skyline structure
-                if (ptr[k + 1] + k + 1 == ptr[k + 2]) {
-                    U[ptr[k+1]] = D[0] * U[ptr[k+1]];
+        static rhs_type dot(int m, const value_type *l, const rhs_type *v) {
+            return dot(m, l, v, vectorizable());
+        }
+
+        static rhs_type dot(int m, const value_type *l, const rhs_type *v, std::true_type) {
+            rhs_type s = 0;
+#if defined(_OPENMP) && _OPENMP >= 201307
+#pragma omp simd reduction(+:s)
+#endif
+            for(int i = 0; i < m; ++i) s += l[i] * v[i];
+            return s;
+        }
+
+        static rhs_type dot(int m, const value_type *l, const rhs_type *v, std::false_type) {
+            rhs_type s = math::zero<rhs_type>();
+            for(int i = 0; i < m; ++i) s += l[i] * v[i];
+            return s;
+        }
+
+        // Size of the diagonal blocks, and of the tiles the blocks are
+        // updated with.
+        static const int block = 32;
+        static const int nr = 4;
+        static const int nc = 2;
+
+        // The first nonzero in the i-th row of L and in the i-th column of U.
+        int first(int i) const {
+            return i - ptr[i + 1] + ptr[i];
+        }
+
+        // Row i of L and column i of U, addressed by the global index.
+        value_type* row(int i) { return L.data() + (ptr[i + 1] - i); }
+        value_type* col(int i) { return U.data() + (ptr[i + 1] - i); }
+
+        // s[r][c] += sum(l[r][j] * u[c][j], beg <= j < end)
+        static void tile(int beg, int end,
+                value_type const * const *l, value_type const * const *u,
+                value_type (&s)[nr][nc], std::true_type)
+        {
+            const value_type *l0 = l[0], *l1 = l[1], *l2 = l[2], *l3 = l[3];
+            const value_type *u0 = u[0], *u1 = u[1];
+
+            value_type s00 = 0, s10 = 0, s20 = 0, s30 = 0;
+            value_type s01 = 0, s11 = 0, s21 = 0, s31 = 0;
+
+#if defined(_OPENMP) && _OPENMP >= 201307
+#pragma omp simd reduction(+:s00,s10,s20,s30,s01,s11,s21,s31)
+#endif
+            for(int j = beg; j < end; ++j) {
+                s00 += l0[j] * u0[j]; s01 += l0[j] * u1[j];
+                s10 += l1[j] * u0[j]; s11 += l1[j] * u1[j];
+                s20 += l2[j] * u0[j]; s21 += l2[j] * u1[j];
+                s30 += l3[j] * u0[j]; s31 += l3[j] * u1[j];
+            }
+
+            s[0][0] += s00; s[1][0] += s10; s[2][0] += s20; s[3][0] += s30;
+            s[0][1] += s01; s[1][1] += s11; s[2][1] += s21; s[3][1] += s31;
+        }
+
+        static void tile(int beg, int end,
+                value_type const * const *l, value_type const * const *u,
+                value_type (&s)[nr][nc], std::false_type)
+        {
+            for(int r = 0; r < nr; ++r) {
+                for(int c = 0; c < nc; ++c) {
+                    value_type t = math::zero<value_type>();
+                    for(int j = beg; j < end; ++j) t += l[r][j] * u[c][j];
+                    s[r][c] += t;
+                }
+            }
+        }
+
+        // s[r][c] = sum(L(r0+r, j) * U(j, c0+c), j < end)
+        // The sums are only valid for the entries inside of the skyline.
+        void product(int r0, int r1, int c0, int c1, int end, value_type (&s)[nr][nc]) {
+            const value_type *l[nr], *u[nc];
+            int fr[nr], fc[nc], beg = 0;
+
+            // An incomplete tile repeats its last row or column.
+            for(int r = 0; r < nr; ++r) {
+                const int i = std::min(r0 + r, r1 - 1);
+                l[r] = row(i); fr[r] = first(i);
+                beg = std::max(beg, fr[r]);
+            }
+
+            for(int c = 0; c < nc; ++c) {
+                const int i = std::min(c0 + c, c1 - 1);
+                u[c] = col(i); fc[c] = first(i);
+                beg = std::max(beg, fc[c]);
+            }
+
+            beg = std::min(beg, end);
+
+            // The part where not all of the rows and columns are present.
+            for(int r = 0; r < nr; ++r) {
+                for(int c = 0; c < nc; ++c) {
+                    value_type t = math::zero<value_type>();
+                    for(int j = std::max(fr[r], fc[c]); j < beg; ++j)
+                        t += l[r][j] * u[c][j];
+                    s[r][c] = t;
+                }
+            }
+
+            tile(beg, end, l, u, s, vectorizable());
+        }
+
+        // Compute the rows [0, k) of the columns [c0, c1) of U.
+        void solve_columns(int k, int c0, int c1) {
+            int beg = k;
+            for(int c = c0; c < c1; ++c) beg = std::min(beg, first(c));
+
+            value_type s[nr][nc];
+            for(int r0 = beg; r0 < k; r0 += nr) {
+                const int r1 = std::min(r0 + nr, k);
+                product(r0, r1, c0, c1, r0, s);
+
+                for(int c = c0; c < c1; ++c) {
+                    value_type *u = col(c);
+                    for(int r = std::max(r0, first(c)); r < r1; ++r) {
+                        const value_type *l = row(r);
+                        value_type sum = u[r] - s[r - r0][c - c0];
+                        for(int j = std::max(r0, std::max(first(r), first(c))); j < r; ++j)
+                            sum -= l[j] * u[j];
+                        u[r] = D[r] * sum;
+                    }
+                }
+            }
+        }
+
+        // Compute the columns [0, k) of the rows [r0, r1) of L.
+        void solve_rows(int k, int r0, int r1) {
+            int beg = k;
+            for(int r = r0; r < r1; ++r) beg = std::min(beg, first(r));
+
+            value_type s[nr][nc];
+            for(int c0 = beg; c0 < k; c0 += nc) {
+                const int c1 = std::min(c0 + nc, k);
+                product(r0, r1, c0, c1, c0, s);
+
+                for(int r = r0; r < r1; ++r) {
+                    value_type *l = row(r);
+                    for(int c = std::max(c0, first(r)); c < c1; ++c) {
+                        const value_type *u = col(c);
+                        value_type sum = l[c] - s[r - r0][c - c0];
+                        for(int j = std::max(c0, std::max(first(r), first(c))); j < c; ++j)
+                            sum -= l[j] * u[j];
+                        l[c] = sum;
+                    }
+                }
+            }
+        }
+
+        // Update the rows [r0, r1) of the diagonal block [k0, k1) with the
+        // already computed part of the factorization.
+        void update_diagonal(int k0, int k1, int r0, int r1) {
+            value_type s[nr][nc];
+            for(int c0 = k0; c0 < k1; c0 += nc) {
+                const int c1 = std::min(c0 + nc, k1);
+                product(r0, r1, c0, c1, k0, s);
+
+                for(int r = r0; r < r1; ++r) {
+                    for(int c = c0; c < c1; ++c) {
+                        if (r == c) {
+                            D[r] -= s[r - r0][c - c0];
+                        } else if (r < c) {
+                            if (r >= first(c)) col(c)[r] -= s[r - r0][c - c0];
+                        } else {
+                            if (c >= first(r)) row(r)[c] -= s[r - r0][c - c0];
+                        }
+                    }
+                }
+            }
+        }
+
+        // Factorize the diagonal block [k0, k1).
+        void factorize_diagonal(int k0, int k1) {
+            for(int k = k0; k < k1; ++k) {
+                value_type *l = row(k);
+                value_type *u = col(k);
+
+                const int beg = std::max(k0, first(k));
+
+                for(int i = beg; i < k; ++i) {
+                    const value_type *li = row(i);
+                    const value_type *ui = col(i);
+
+                    value_type su = u[i];
+                    value_type sl = l[i];
+
+                    for(int j = std::max(beg, first(i)); j < i; ++j) {
+                        su -= li[j] * u[j];
+                        sl -= l[j] * ui[j];
+                    }
+
+                    u[i] = D[i] * su;
+                    l[i] = sl;
                 }
 
-                // Compute column k+1 of U
-                int indexEntry = ptr[k + 1];
-                int iBeginCol  = k + 1 - ptr[k + 2] + ptr[k + 1];
-                for(int i = iBeginCol; i <= k; ++indexEntry, ++i) {
-                    if (i == 0) continue;
-
-                    value_type sum = U[indexEntry]; // this is element U(i,k+1)
-
-                    // Multiply row i of L and Column k+1 of U
-                    int jBeginRow  = i - ptr[i + 1] + ptr[i];
-                    int jBeginMult = std::max(iBeginCol, jBeginRow);
-
-                    int indexL = ptr[i  ] + jBeginMult - jBeginRow;
-                    int indexU = ptr[k+1] + jBeginMult - iBeginCol;
-                    for(int j = jBeginMult; j < i; ++j, ++indexL, ++indexU)
-                        sum -= L[indexL] * U[indexU];
-
-                    U[indexEntry] = D[i] * sum;
-                }
-
-                // Compute row k+1 of L
-                indexEntry = ptr[k+1];
-                int jBeginRow = k + 1 - ptr[k + 2] + ptr[k + 1];
-                for(int i = iBeginCol; i <= k; ++indexEntry, ++i) {
-                    if (i == 0) continue;
-
-                    value_type sum = L[indexEntry]; // this is the element L(k+1,i)
-
-                    // Multiply row k+1 of L and column i of U
-                    int jBeginCol  = i - ptr[i+1] + ptr[i];
-                    int jBeginMult = std::max(jBeginCol, jBeginRow);
-
-                    int indexL = ptr[k+1] + jBeginMult - jBeginRow;
-                    int indexU = ptr[i  ] + jBeginMult - jBeginCol;
-
-                    for(int j = jBeginMult; j < i; ++j, ++indexL, ++indexU)
-                        sum -= L[indexL] * U[indexU];
-
-                    L[indexEntry] = sum;
-                }
-
-                // Find element in diagonal
-                value_type sum = D[k+1];
-                for(int j = ptr[k+1]; j < ptr[k+2]; ++j)
-                    sum -= L[j] * U[j];
+                value_type sum = D[k];
+                for(int j = beg; j < k; ++j) sum -= l[j] * u[j];
 
                 precondition(!math::is_zero(sum),
                         "Zero sum in skyline_lu factorization");
 
-                D[k+1] = math::inverse(sum);
+                D[k] = math::inverse(sum);
+            }
+        }
+
+        /*
+         * Perform an in-place LU factorization of a skyline matrix by Crout's
+         * algorithm. The diagonal of U contains the 1's, D holds the inverted
+         * diagonal of L.
+         *
+         * This is a left-looking blocked version. For each of the diagonal
+         * blocks K the already computed part of the factorization is used to
+         *   1. solve for the columns K of U and for the rows K of L (the
+         *      columns and the rows are independent of each other),
+         *   2. update the diagonal block, and
+         *   3. factorize the diagonal block.
+         * The dot products are computed for several rows and columns at once,
+         * so that each element loaded from memory is used more than once.
+         */
+        void factorize() {
+#ifdef _OPENMP
+            const size_t m = math::static_rows<value_type>::value;
+            const bool parallel = L.size() * m * m * m > 100000;
+#endif
+            for(int k0 = 0; k0 < n; k0 += block) {
+                const int k1 = std::min(k0 + block, n);
+                const int nu = (k1 - k0 + nc - 1) / nc;
+                const int nl = (k1 - k0 + nr - 1) / nr;
+
+#pragma omp parallel if (parallel)
+                {
+#pragma omp for schedule(dynamic, 1)
+                    for(int i = 0; i < nu + nl; ++i) {
+                        if (i < nu) {
+                            const int c = k0 + i * nc;
+                            solve_columns(k0, c, std::min(c + nc, k1));
+                        } else {
+                            const int r = k0 + (i - nu) * nr;
+                            solve_rows(k0, r, std::min(r + nr, k1));
+                        }
+                    }
+
+#pragma omp for schedule(dynamic, 1)
+                    for(int i = 0; i < nl; ++i) {
+                        const int r = k0 + i * nr;
+                        update_diagonal(k0, k1, r, std::min(r + nr, k1));
+                    }
+                }
+
+                factorize_diagonal(k0, k1);
             }
         }
 };

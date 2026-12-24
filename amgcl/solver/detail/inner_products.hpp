@@ -107,6 +107,41 @@ void project(std::false_type, const InnerProduct &ip, const Vec &x, unsigned n, 
     if (norm) c[n] = ip(x, x);
 }
 
+/// c[k] = (x, *v[k]), 0 <= k < n
+template <class InnerProduct, class T, class Vec, class Basis>
+void inner_products(const InnerProduct &ip, const Vec &x, unsigned n, const Basis &v, T *c) {
+    project(typename has_batched_sum<InnerProduct, T>::type(), ip, x, n, v, c, false);
+}
+
+// An arbitrary set of inner products may be computed with a single reduction as
+//     for(int i = 0; i < n; ++i) v[i] = local_product(ip, x[i], y[i]);
+//     sum_products(ip, v, n);
+template <class T, class InnerProduct, class V1, class V2>
+T local_product(std::true_type, const InnerProduct&, const V1 &x, const V2 &y) {
+    return backend::inner_product(x, y);
+}
+
+template <class T, class InnerProduct, class V1, class V2>
+T local_product(std::false_type, const InnerProduct &ip, const V1 &x, const V2 &y) {
+    return ip(x, y);
+}
+
+template <class T, class InnerProduct, class V1, class V2>
+T local_product(const InnerProduct &ip, const V1 &x, const V2 &y) {
+    return local_product<T>(typename has_batched_sum<InnerProduct, T>::type(), ip, x, y);
+}
+
+template <class InnerProduct, class T>
+void sum_products(std::true_type, const InnerProduct &ip, T *v, int n) { ip.sum(v, n); }
+
+template <class InnerProduct, class T>
+void sum_products(std::false_type, const InnerProduct&, T*, int) {}
+
+template <class InnerProduct, class T>
+void sum_products(const InnerProduct &ip, T *v, int n) {
+    sum_products(typename has_batched_sum<InnerProduct, T>::type(), ip, v, n);
+}
+
 /// Classical Gram-Schmidt process with reorthogonalization (CGS2).
 /**
  * Makes w orthogonal to v[0], ..., v[n-1], and returns the norm of the result.

@@ -100,7 +100,7 @@ int main(int argc, char *argv[]) {
         CHECK(r0 >= 3 * i0);
     }
 
-    for(std::string s : {"gmres", "fgmres"}) {
+    for(std::string s : {"gmres", "fgmres", "lgmres"}) {
         int i0 = run(s, "", 0.5, r0);
         int i1 = run(s, "cgs2", 0.5, r1);
         CHECK(std::abs(i0 - i1) <= 1);
@@ -111,6 +111,22 @@ int main(int argc, char *argv[]) {
     {
         int i0 = run("bicgstab", "", 0.5, r0);
         CHECK(r0 <= 4 * i0 + 4);
+    }
+
+    {
+        // Five reductions per two iterations. The unfinished cycle may add two.
+        int i0 = run("bicgstabl", "", 0.5, r0);
+        CHECK(2 * r0 <= 5 * i0 + 2 * 6);
+    }
+
+    {
+        // s = 4: eleven reductions per five iterations. Random shadow space is
+        // orthogonalized in the constructor.
+        int i0 = run("idrs", "", 0.5, r0);
+        CHECK(5 * r0 <= 11 * i0 + 5 * 6);
+        // Smoothing adds two more per iteration.
+        i0 = run("idrs", "smoothing", 0.5, r0);
+        CHECK(5 * r0 <= 21 * i0 + 5 * 7);
     }
 
     int glob = world.reduce(MPI_SUM, errors);

@@ -368,6 +368,13 @@ GMRES
          Ignore the trivial solution ``x=0`` when the RHS is zero.
          Useful when searching for the null-space vectors of the system.
 
+      .. cpp:member:: bool cgs2 = false
+
+         Orthogonalize the basis with the classical Gram-Schmidt process with
+         reorthogonalization instead of the modified one. Needs two global
+         reductions per iteration for any size of the basis, but doubles the
+         number of vector operations. Useful for large numbers of MPI processes.
+
       .. cpp:member:: bool verbose = false
 
          Output the current iteration number and relative residual during

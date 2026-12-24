@@ -26,7 +26,7 @@ THE SOFTWARE.
 */
 
 /**
- * \file   amgcl/amgcl/mpi/coarsening/rigid_body_modes.hpp
+ * \file   amgcl/mpi/coarsening/rigid_body_modes.hpp
  * \brief  Rigid body modes for distributed elasticity problems.
  */
 
