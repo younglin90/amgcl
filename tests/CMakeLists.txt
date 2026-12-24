@@ -53,6 +53,7 @@ add_amgcl_test(test_solver_builtin    test_solver_builtin.cpp)
 add_amgcl_test(test_solver_complex    test_solver_complex.cpp)
 add_amgcl_test(test_solver_block_crs  test_solver_block_crs.cpp)
 add_amgcl_test(test_solver_ns_builtin test_solver_ns_builtin.cpp)
+add_amgcl_test(test_minres            test_minres.cpp)
 add_amgcl_test(test_io                test_io.cpp)
 add_amgcl_test(test_pointwise_aggregates test_pointwise_aggregates.cpp)
 
@@ -79,6 +80,22 @@ if (TARGET eigen_target)
     target_link_libraries(test_eigen_solver eigen_target)
     target_link_libraries(test_solver_eigen eigen_target)
     target_link_libraries(test_solver_ns_eigen eigen_target)
+endif()
+
+if (TARGET mpi_target)
+    add_executable(test_mpi_schur test_mpi_schur.cpp)
+    target_link_libraries(test_mpi_schur amgcl mpi_target)
+    foreach(np 1 2 4)
+        add_test(NAME test_mpi_schur_np${np}
+            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
+                ${MPIEXEC_PREFLAGS} $<TARGET_FILE:test_mpi_schur> ${MPIEXEC_POSTFLAGS}
+            )
+        # Let Open MPI (4 and 5) start more processes than there are cores.
+        set_tests_properties(test_mpi_schur_np${np} PROPERTIES
+            PROCESSORS ${np}
+            ENVIRONMENT "OMP_NUM_THREADS=1;OMPI_MCA_rmaps_base_oversubscribe=1;PRTE_MCA_rmaps_default_mapping_policy=:oversubscribe"
+            )
+    endforeach()
 endif()
 
 if (TARGET viennacl_target)

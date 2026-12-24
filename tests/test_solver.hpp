@@ -147,7 +147,8 @@ void test_problem(
         amgcl::runtime::solver::gmres,
         amgcl::runtime::solver::lgmres,
         amgcl::runtime::solver::fgmres,
-        amgcl::runtime::solver::idrs
+        amgcl::runtime::solver::idrs,
+        amgcl::runtime::solver::minres
     };
 
     typename Backend::params prm;
