@@ -25,6 +25,11 @@ use the library. However, there are some dependencies coming with the library:
    and the matrix product always uses ``spgemm_saad`` instead of switching to
    ``spgemm_rmerge`` above 16 threads, which may be slower on machines with
    many cores. The macro is not defined by default.
+
+   The ``inner_product`` of ``float`` and ``double`` vectors in the
+   :cpp:class:`amgcl::backend::builtin` backend is vectorized and accumulated in
+   double precision. Define ``AMGCL_COMPENSATED_REDUCTIONS`` to use the slower
+   compensated (Kahan) summation instead.
 3. Each of the AMGCL backends brings its own set of dependencies. For example,
    the :cpp:class:`amgcl::backend::vexcl` backend depends on the header-only
    VexCL_ library, which in turn depends on some Boost libraries and either on
