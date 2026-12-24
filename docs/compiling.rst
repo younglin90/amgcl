@@ -43,7 +43,7 @@ using AMGCL with the builtin backend:
 
 .. code-block:: cmake
 
-    cmake_minimum_required(VERSION 3.1)
+    cmake_minimum_required(VERSION 3.10)
     project(example)
 
     find_package(amgcl)
@@ -55,7 +55,7 @@ And here is an example of adding the support for the VexCL_ backend:
 
 .. code-block:: cmake
 
-    cmake_minimum_required(VERSION 3.1)
+    cmake_minimum_required(VERSION 3.10)
     project(example)
 
     find_package(amgcl)
