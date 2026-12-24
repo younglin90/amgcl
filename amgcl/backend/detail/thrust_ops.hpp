@@ -336,6 +336,11 @@ struct vmul_impl<
     }
 };
 
+template <typename T>
+struct device_pointer< thrust::device_vector<T> > : std::true_type {
+    static T* get(thrust::device_vector<T> &x) { return detail::raw_data(x); }
+};
+
 // Host vectors of blocks.
 template <typename T, int N, typename V>
 struct copy_impl< std::vector< static_matrix<T, N, 1> >, thrust::device_vector<V> > {

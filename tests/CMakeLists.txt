@@ -138,16 +138,18 @@ if (AMGCL_HAVE_PYTHON AND NOT WIN32)
 endif()
 
 if (TARGET mpi_target)
-    add_executable(test_mpi_rebuild test_mpi_rebuild.cpp)
-    target_link_libraries(test_mpi_rebuild amgcl mpi_target)
-    foreach(np 1 3)
-        add_test(NAME test_mpi_rebuild_np${np}
-            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
-                ${MPIEXEC_PREFLAGS} $<TARGET_FILE:test_mpi_rebuild> ${MPIEXEC_POSTFLAGS}
-            )
-        set_tests_properties(test_mpi_rebuild_np${np} PROPERTIES
-            PROCESSORS ${np}
-            ENVIRONMENT "OMP_NUM_THREADS=1"
-            )
+    foreach(name rebuild krylov)
+        add_executable(test_mpi_${name} test_mpi_${name}.cpp)
+        target_link_libraries(test_mpi_${name} amgcl mpi_target)
+        foreach(np 1 3)
+            add_test(NAME test_mpi_${name}_np${np}
+                COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
+                    ${MPIEXEC_PREFLAGS} $<TARGET_FILE:test_mpi_${name}> ${MPIEXEC_POSTFLAGS}
+                )
+            set_tests_properties(test_mpi_${name}_np${np} PROPERTIES
+                PROCESSORS ${np}
+                ENVIRONMENT "OMP_NUM_THREADS=1"
+                )
+        endforeach()
     endforeach()
 endif()

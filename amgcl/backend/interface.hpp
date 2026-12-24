@@ -442,6 +442,14 @@ void lin_comb(size_t n, const Coefs &c, const Vecs &v, const Coef &alpha, Vec &y
         axpby(c[i], *v[i], math::identity<Coef>(), y);
 }
 
+/// Raw pointer to the device memory held by a vector.
+/**
+ * Specialized for the backends with vectors that may be passed to a GPU-aware
+ * MPI library as contiguous arrays.
+ */
+template <class Vector, class Enable = void>
+struct device_pointer : std::false_type {};
+
 } // namespace backend
 } // namespace amgcl
 

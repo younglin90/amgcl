@@ -47,6 +47,95 @@ THE SOFTWARE.
 namespace amgcl {
 namespace mpi {
 
+namespace detail {
+
+/// Persistent requests for the exchange of the ghost values.
+/**
+ * The requests are bound to the buffers of the owner, so a copy starts empty.
+ */
+struct persistent_requests {
+    std::vector<MPI_Request> req;
+    bool ready = false;
+
+    persistent_requests() {}
+    persistent_requests(const persistent_requests&) {}
+    persistent_requests& operator=(const persistent_requests&) { return *this; }
+
+    ~persistent_requests() {
+        // The matrices may outlive the MPI environment.
+        int finalized = 0;
+        MPI_Finalized(&finalized);
+        if (!finalized)
+            for(MPI_Request &r : req) MPI_Request_free(&r);
+    }
+
+    void start() {
+        if (!req.empty())
+            MPI_Startall(static_cast<int>(req.size()), req.data());
+    }
+
+    void wait() {
+        if (!req.empty())
+            MPI_Waitall(static_cast<int>(req.size()), req.data(), MPI_STATUSES_IGNORE);
+    }
+};
+
+/// Halo buffers in the host memory.
+/**
+ * The values are gathered to the host memory before they are sent, and are
+ * copied to the backend after they are received.
+ */
+template <class Vector, class rhs_type, class Enable = void>
+struct halo_buffers {
+    template <class Backend, class Params>
+    void init(size_t, size_t, const Params&) {}
+
+    template <class Gather, class X>
+    void pack(const Gather &gather, const X &x, std::vector<rhs_type> &val) {
+        gather(x, val);
+    }
+
+    void unpack(const std::vector<rhs_type> &val, Vector &x) {
+        backend::copy(val, x);
+    }
+
+    rhs_type* send_ptr(std::vector<rhs_type> &val) { return val.data(); }
+    rhs_type* recv_ptr(std::vector<rhs_type> &val, Vector&) { return val.data(); }
+};
+
+#ifdef AMGCL_GPU_AWARE_MPI
+/// Halo buffers in the device memory, needs a GPU-aware MPI library.
+template <class Vector, class rhs_type>
+struct halo_buffers<Vector, rhs_type,
+    typename std::enable_if<backend::device_pointer<Vector>::value>::type
+    >
+{
+    std::shared_ptr<Vector> buf;
+
+    template <class Backend, class Params>
+    void init(size_t send_size, size_t /*recv_size*/, const Params &prm) {
+        buf = Backend::create_vector(send_size, prm);
+    }
+
+    template <class Gather, class X>
+    void pack(const Gather &gather, const X &x, std::vector<rhs_type>&) {
+        gather(x, *buf);
+    }
+
+    void unpack(const std::vector<rhs_type>&, Vector&) {}
+
+    rhs_type* send_ptr(std::vector<rhs_type>&) {
+        return reinterpret_cast<rhs_type*>(backend::device_pointer<Vector>::get(*buf));
+    }
+
+    rhs_type* recv_ptr(std::vector<rhs_type>&, Vector &x) {
+        return reinterpret_cast<rhs_type*>(backend::device_pointer<Vector>::get(x));
+    }
+};
+#endif
+
+} // namespace detail
+
 template <class Backend>
 class comm_pattern {
     public:
@@ -210,6 +299,7 @@ class comm_pattern {
 
             if (!gather) {
                 gather = std::make_shared<Gather>(loc_cols, send.col, bprm);
+                halo.template init<Backend>(send.count(), recv.count(), bprm);
             }
         }
 
@@ -247,29 +337,21 @@ class comm_pattern {
 
         template <class Vector>
         void start_exchange(const Vector &x) const {
-            // Start receiving ghost values from our neighbours.
-            for(size_t i = 0; i < recv.nbr.size(); ++i)
-                MPI_Irecv(&recv.val[recv.ptr[i]], recv.ptr[i+1] - recv.ptr[i],
-                        datatype<rhs_type>(), recv.nbr[i], tag_exc_vals, comm, &recv.req[i]);
+            if (!requests.ready) init_requests();
 
-            // Start sending our data to neighbours.
-            if (!send.val.empty()) {
-                (*gather)(x, send.val);
+            // The data has to be ready before the sends are started.
+            if (!send.val.empty()) halo.pack(*gather, x, send.val);
 
-                for(size_t i = 0; i < send.nbr.size(); ++i)
-                    MPI_Isend(&send.val[send.ptr[i]], send.ptr[i+1] - send.ptr[i],
-                            datatype<rhs_type>(), send.nbr[i], tag_exc_vals, comm, &send.req[i]);
-            }
+            requests.start();
         }
 
         void finish_exchange() const {
             AMGCL_TIC("MPI Wait");
-            MPI_Waitall(recv.req.size(), recv.req.data(), MPI_STATUSES_IGNORE);
-            MPI_Waitall(send.req.size(), send.req.data(), MPI_STATUSES_IGNORE);
+            requests.wait();
             AMGCL_TOC("MPI Wait");
 
             if (!recv.val.empty())
-                backend::copy(recv.val, *x_rem);
+                halo.unpack(recv.val, *x_rem);
         }
 
         template <typename T>
@@ -308,6 +390,33 @@ class comm_pattern {
         std::unordered_map<ptrdiff_t, std::tuple<int, int> > idx;
         std::shared_ptr<Gather> gather;
         ptrdiff_t loc_beg, loc_cols;
+
+        mutable detail::halo_buffers<vector, rhs_type> halo;
+        mutable detail::persistent_requests requests;
+
+        void init_requests() const {
+            rhs_type *recv_ptr = recv.val.empty() ? nullptr : halo.recv_ptr(recv.val, *x_rem);
+            rhs_type *send_ptr = send.val.empty() ? nullptr : halo.send_ptr(send.val);
+
+            requests.req.reserve(recv.nbr.size() + send.nbr.size());
+
+            // Receives go first, so that those are posted before the sends.
+            for(size_t i = 0; i < recv.nbr.size(); ++i) {
+                MPI_Request r;
+                MPI_Recv_init(recv_ptr + recv.ptr[i], recv.ptr[i+1] - recv.ptr[i],
+                        datatype<rhs_type>(), recv.nbr[i], tag_exc_vals, comm, &r);
+                requests.req.push_back(r);
+            }
+
+            for(size_t i = 0; i < send.nbr.size(); ++i) {
+                MPI_Request r;
+                MPI_Send_init(send_ptr + send.ptr[i], send.ptr[i+1] - send.ptr[i],
+                        datatype<rhs_type>(), send.nbr[i], tag_exc_vals, comm, &r);
+                requests.req.push_back(r);
+            }
+
+            requests.ready = true;
+        }
 
         template <class B>
         friend class comm_pattern;

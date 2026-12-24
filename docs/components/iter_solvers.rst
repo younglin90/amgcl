@@ -93,6 +93,12 @@ CG
 
          Target absolute residual error :math:`\varepsilon = ||f - Ax||`
 
+      .. cpp:member:: bool single_reduction = false
+
+         Use the version of the method that computes all inner products of an
+         iteration with a single global reduction (Chronopoulos and Gear)
+         instead of three. Useful for large numbers of MPI processes.
+
       .. cpp:member:: bool ns_search = false
 
          Ignore the trivial solution ``x=0`` when the RHS is zero.
@@ -276,6 +282,13 @@ GMRES
 
          Target absolute residual error :math:`\varepsilon = ||f - Ax||`
 
+      .. cpp:member:: bool cgs2 = false
+
+         Orthogonalize the basis with the classical Gram-Schmidt process with
+         reorthogonalization instead of the modified one. Needs two global
+         reductions per iteration for any size of the basis, but doubles the
+         number of vector operations. Useful for large numbers of MPI processes.
+
       .. cpp:member:: bool ns_search = false
 
          Ignore the trivial solution ``x=0`` when the RHS is zero.
@@ -407,6 +420,13 @@ Flexible GMRES (FGMRES)
       .. cpp:member:: scalar_type abstol = std::numeric_limits<scalar_type>::min()
 
          Target absolute residual error :math:`\varepsilon = ||f - Ax||`
+
+      .. cpp:member:: bool cgs2 = false
+
+         Orthogonalize the basis with the classical Gram-Schmidt process with
+         reorthogonalization instead of the modified one. Needs two global
+         reductions per iteration for any size of the basis, but doubles the
+         number of vector operations. Useful for large numbers of MPI processes.
 
       .. cpp:member:: bool ns_search = false
 

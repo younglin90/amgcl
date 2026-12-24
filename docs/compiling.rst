@@ -35,6 +35,11 @@ use the library. However, there are some dependencies coming with the library:
    VexCL_ library, which in turn depends on some Boost libraries and either on
    CUDA or OpenCL support. The :cpp:class:`amgcl::backend::cuda` backend
    depends on the CUDA support and the CUSPARSE_ and Thrust_ libraries.
+4. The distributed (MPI) matrices exchange the ghost values through the host
+   memory by default. When the MPI library is GPU-aware, define
+   ``AMGCL_GPU_AWARE_MPI`` so that the CUDA and HIP backends pass the device
+   memory directly to MPI. The program will crash if the macro is defined and
+   the MPI library does not support device pointers.
 
 .. _Boost.property_tree: https://www.boost.org/doc/libs/release/libs/property_tree
 .. _OpenMP:  https://www.openmp.org/

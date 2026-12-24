@@ -1,0 +1,119 @@
+// Solvers with reduced number of global reductions should reproduce the
+// convergence of the default ones.
+#include <cmath>
+#include <iostream>
+#include <string>
+#include <vector>
+
+#include <boost/property_tree/ptree.hpp>
+
+#include <amgcl/backend/builtin.hpp>
+#include <amgcl/adapter/crs_tuple.hpp>
+#include <amgcl/mpi/util.hpp>
+#include <amgcl/mpi/distributed_matrix.hpp>
+#include <amgcl/mpi/make_solver.hpp>
+#include <amgcl/mpi/amg.hpp>
+#include <amgcl/mpi/coarsening/smoothed_aggregation.hpp>
+#include <amgcl/mpi/relaxation/spai0.hpp>
+#include <amgcl/mpi/solver/runtime.hpp>
+
+static int errors = 0;
+
+#define CHECK(cond) do { if (!(cond)) { ++errors; \
+    std::cerr << __FILE__ << ":" << __LINE__ << ": failed: " #cond << std::endl; } } while(0)
+
+// Counts calls to MPI_Allreduce with the MPI profiling interface.
+static int reductions = 0;
+extern "C" int MPI_Allreduce(const void *s, void *r, int n, MPI_Datatype t, MPI_Op op, MPI_Comm c) {
+    ++reductions;
+    return PMPI_Allreduce(s, r, n, t, op, c);
+}
+
+int main(int argc, char *argv[]) {
+    amgcl::mpi::init mpi(&argc, &argv);
+    amgcl::mpi::communicator world(MPI_COMM_WORLD);
+
+    typedef amgcl::backend::builtin<double> Backend;
+    typedef amgcl::mpi::make_solver<
+        amgcl::mpi::amg<
+            Backend,
+            amgcl::mpi::coarsening::smoothed_aggregation<Backend>,
+            amgcl::mpi::relaxation::spai0<Backend>
+            >,
+        amgcl::runtime::mpi::solver::wrapper<Backend>
+        > Solver;
+
+    // 2D convection-diffusion problem, distributed by rows.
+    const ptrdiff_t n = 48, N = n * n;
+    const ptrdiff_t beg = N * world.rank / world.size, end = N * (world.rank + 1) / world.size;
+
+    auto run = [&](const std::string &type, const std::string &opt, double conv, int &nred) {
+        std::vector<ptrdiff_t> ptr(1, 0), col;
+        std::vector<double> val;
+        for(ptrdiff_t k = beg; k < end; ++k) {
+            ptrdiff_t i = k % n, j = k / n;
+            if (j > 0)     { col.push_back(k - n); val.push_back(-1 - conv); }
+            if (i > 0)     { col.push_back(k - 1); val.push_back(-1 - conv); }
+            col.push_back(k); val.push_back(4 + 2 * conv);
+            if (i + 1 < n) { col.push_back(k + 1); val.push_back(-1); }
+            if (j + 1 < n) { col.push_back(k + n); val.push_back(-1); }
+            ptr.push_back(col.size());
+        }
+
+        boost::property_tree::ptree prm;
+        prm.put("solver.type", type);
+        prm.put("solver.tol", 1e-9);
+        prm.put("precond.coarse_enough", 100);
+        if (!opt.empty()) prm.put("solver." + opt, true);
+
+        ptrdiff_t m = end - beg;
+        Solver solve(world, std::tie(m, ptr, col, val), prm);
+
+        std::vector<double> f(m, 1.0), x(m, 0.0), r(m);
+
+        size_t iters;
+        double error;
+        reductions = 0;
+        std::tie(iters, error) = solve(f, x);
+        nred = reductions;
+
+        amgcl::mpi::inner_product dot(world);
+        amgcl::backend::residual(f, solve.system_matrix(), x, r);
+        double true_error = std::sqrt(dot(r, r) / dot(f, f));
+
+        if (world.rank == 0)
+            std::cout << type << " " << opt << ": " << iters << " iterations, "
+                      << nred << " reductions, error " << true_error << std::endl;
+
+        CHECK(error < 1e-9);
+        CHECK(true_error < 1e-8);
+        return static_cast<int>(iters);
+    };
+
+    int r0, r1;
+
+    {
+        int i0 = run("cg", "", 0, r0);
+        int i1 = run("cg", "single_reduction", 0, r1);
+        CHECK(std::abs(i0 - i1) <= 1);
+        CHECK(r1 <= i1 + 3);
+        CHECK(r0 >= 3 * i0);
+    }
+
+    for(std::string s : {"gmres", "fgmres"}) {
+        int i0 = run(s, "", 0.5, r0);
+        int i1 = run(s, "cgs2", 0.5, r1);
+        CHECK(std::abs(i0 - i1) <= 1);
+        CHECK(r1 <= 2 * i1 + 6);
+        CHECK(r1 < r0);
+    }
+
+    {
+        int i0 = run("bicgstab", "", 0.5, r0);
+        CHECK(r0 <= 4 * i0 + 4);
+    }
+
+    int glob = world.reduce(MPI_SUM, errors);
+    if (world.rank == 0) std::cout << (glob ? "FAILED" : "OK") << std::endl;
+    return glob ? 1 : 0;
+}

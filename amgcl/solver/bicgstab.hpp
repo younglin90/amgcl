@@ -36,6 +36,7 @@ THE SOFTWARE.
 
 #include <amgcl/backend/interface.hpp>
 #include <amgcl/solver/detail/default_inner_product.hpp>
+#include <amgcl/solver/detail/inner_products.hpp>
 #include <amgcl/solver/precond_side.hpp>
 #include <amgcl/util.hpp>
 
@@ -186,6 +187,10 @@ class bicgstab {
             scalar_type eps = std::max(norm_rhs * prm.tol, prm.abstol);
             scalar_type res = prm.check_after ? 2 * eps : norm(*r);
 
+            // Products that belong to the same iteration are computed together
+            // in order to reduce the number of global reductions.
+            coef_type dot[2];
+
             coef_type rho1  = zero;
             coef_type rho2  = zero;
             coef_type alpha = zero;
@@ -195,7 +200,9 @@ class bicgstab {
             for(bool first = true; res > eps && iter < prm.maxiter; ++iter) {
 
                 rho2 = rho1;
-                rho1 = inner_product(*r, *rh);
+                // On all other iterations comes along with the residual norm.
+                if (first) dot[1] = inner_product(*r, *rh);
+                rho1 = dot[1];
 
                 if (first) {
                     backend::copy(*r, *p);
@@ -221,7 +228,8 @@ class bicgstab {
                 if ((res = norm(*s)) > eps) {
                     preconditioner::spmv(prm.pside, P, A, *s, *t, *T);
 
-                    omega = inner_product(*t, *s) / inner_product(*t, *t);
+                    detail::inner_products(inner_product, dot, *t, *s, *t, *t);
+                    omega = dot[0] / dot[1];
 
                     precondition(!math::is_zero(omega), "Zero omega in BiCGStab");
 
@@ -233,7 +241,8 @@ class bicgstab {
 
                     backend::axpbypcz(one, *s, -omega, *t, zero, *r);
 
-                    res = norm(*r);
+                    detail::inner_products(inner_product, dot, *r, *r, *r, *rh);
+                    res = sqrt(math::norm(dot[0]));
                 }
 
                 if (prm.verbose && iter % 5 == 0)

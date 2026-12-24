@@ -36,6 +36,7 @@ THE SOFTWARE.
 
 #include <amgcl/backend/interface.hpp>
 #include <amgcl/solver/detail/default_inner_product.hpp>
+#include <amgcl/solver/detail/inner_products.hpp>
 #include <amgcl/util.hpp>
 
 namespace amgcl {
@@ -93,13 +94,22 @@ class cg {
             //** Useful for searching for the null-space vectors of the system */
             bool ns_search;
 
+            /// Use the single-reduction version of the method.
+            /** Computes all inner products of an iteration with one global
+             * reduction (Chronopoulos and Gear), instead of three. Needs one
+             * extra vector and applies the preconditioner and the matrix one
+             * more time per solution. Useful for large numbers of MPI
+             * processes; should not be enabled otherwise.
+             */
+            bool single_reduction;
+
             /// Verbose output (show iterations and error)
             bool verbose;
 
             params()
                 : maxiter(100), tol(1e-8),
                   abstol(std::numeric_limits<scalar_type>::min()),
-                  ns_search(false), verbose(false)
+                  ns_search(false), single_reduction(false), verbose(false)
             {}
 
 #ifndef AMGCL_NO_BOOST
@@ -108,9 +118,11 @@ class cg {
                   AMGCL_PARAMS_IMPORT_VALUE(p, tol),
                   AMGCL_PARAMS_IMPORT_VALUE(p, abstol),
                   AMGCL_PARAMS_IMPORT_VALUE(p, ns_search),
+                  AMGCL_PARAMS_IMPORT_VALUE(p, single_reduction),
                   AMGCL_PARAMS_IMPORT_VALUE(p, verbose)
             {
-                check_params(p, {"maxiter", "tol", "abstol", "ns_search", "verbose"});
+                check_params(p, {"maxiter", "tol", "abstol", "ns_search",
+                        "single_reduction", "verbose"});
             }
 
             void get(boost::property_tree::ptree &p, const std::string &path) const {
@@ -118,6 +130,7 @@ class cg {
                 AMGCL_PARAMS_EXPORT_VALUE(p, path, tol);
                 AMGCL_PARAMS_EXPORT_VALUE(p, path, abstol);
                 AMGCL_PARAMS_EXPORT_VALUE(p, path, ns_search);
+                AMGCL_PARAMS_EXPORT_VALUE(p, path, single_reduction);
                 AMGCL_PARAMS_EXPORT_VALUE(p, path, verbose);
             }
 #endif
@@ -135,7 +148,10 @@ class cg {
               p(Backend::create_vector(n, backend_prm)),
               q(Backend::create_vector(n, backend_prm)),
               inner_product(inner_product)
-        { }
+        {
+            if (prm.single_reduction)
+                w = Backend::create_vector(n, backend_prm);
+        }
 
         /* Computes the solution for the given system matrix \p A and the
          * right-hand side \p rhs.  Returns the number of iterations made and
@@ -169,6 +185,9 @@ class cg {
             }
 
             scalar_type eps = std::max(prm.tol * norm_rhs, prm.abstol);
+
+            if (prm.single_reduction)
+                return solve_single_reduction(A, P, rhs, x, norm_rhs, eps);
 
             coef_type rho1 = 2 * eps * one;
             coef_type rho2 = zero;
@@ -222,7 +241,8 @@ class cg {
                 backend::bytes(*r) +
                 backend::bytes(*s) +
                 backend::bytes(*p) +
-                backend::bytes(*q);
+                backend::bytes(*q) +
+                (w ? backend::bytes(*w) : 0);
         }
 
         friend std::ostream& operator<<(std::ostream &os, const cg &s) {
@@ -242,8 +262,59 @@ class cg {
         std::shared_ptr<vector> s;
         std::shared_ptr<vector> p;
         std::shared_ptr<vector> q;
+        std::shared_ptr<vector> w;
 
         InnerProduct inner_product;
+
+        // A. Chronopoulos, C. W. Gear. s-step iterative methods for symmetric
+        // linear systems. J. Comput. Appl. Math. 25 (1989), 153-168.
+        template <class Matrix, class Precond, class Vec1, class Vec2>
+        std::tuple<size_t, scalar_type> solve_single_reduction(
+                const Matrix &A, const Precond &P, const Vec1 &rhs, Vec2 &x,
+                scalar_type norm_rhs, scalar_type eps) const
+        {
+            static const coef_type one  = math::identity<coef_type>();
+            static const coef_type zero = math::zero<coef_type>();
+
+            // (r, s), (A s, s), (r, r) for the preconditioned residual s
+            coef_type dot[3];
+            coef_type rho = zero, alpha = zero;
+
+            backend::residual(rhs, A, x, *r);
+
+            scalar_type res_norm;
+            for(size_t iter = 0; ; ++iter) {
+                P.apply(*r, *s);
+                backend::spmv(one, A, *s, zero, *w);
+
+                detail::inner_products(inner_product, dot, *r, *s, *w, *s, *r, *r);
+
+                res_norm = sqrt(math::norm(dot[2]));
+
+                if (prm.verbose && iter && (iter - 1) % 5 == 0)
+                    std::cout << iter - 1 << "\t" << std::scientific << res_norm / norm_rhs << std::endl;
+
+                if (iter >= prm.maxiter || !(res_norm > eps))
+                    return std::make_tuple(iter, res_norm / norm_rhs);
+
+                if (iter) {
+                    coef_type beta = dot[0] / rho;
+                    alpha = dot[0] / (dot[1] - beta * dot[0] / alpha);
+
+                    backend::axpby(one, *s, beta, *p);
+                    backend::axpby(one, *w, beta, *q); // q = A p
+                } else {
+                    alpha = dot[0] / dot[1];
+
+                    backend::copy(*s, *p);
+                    backend::copy(*w, *q);
+                }
+                rho = dot[0];
+
+                backend::axpby( alpha, *p, one,  x);
+                backend::axpby(-alpha, *q, one, *r);
+            }
+        }
 
         template <class Vec>
         scalar_type norm(const Vec &x) const {
