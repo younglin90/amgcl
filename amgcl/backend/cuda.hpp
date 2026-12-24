@@ -35,6 +35,7 @@ THE SOFTWARE.
 #include <memory>
 
 #include <amgcl/backend/builtin.hpp>
+#include <amgcl/backend/detail/thrust_ops.hpp>
 #include <amgcl/solver/skyline_lu.hpp>
 #include <amgcl/util.hpp>
 
@@ -61,7 +62,9 @@ template <class T>
 struct cuda_skyline_lu : solver::skyline_lu<T> {
     typedef solver::skyline_lu<T> Base;
 
-    mutable std::vector<T> _rhs, _x;
+    typedef typename math::rhs_of<T>::type rhs_type;
+
+    mutable std::vector<rhs_type> _rhs, _x;
 
     template <class Matrix, class Params>
     cuda_skyline_lu(const Matrix &A, const Params&)
@@ -70,9 +73,9 @@ struct cuda_skyline_lu : solver::skyline_lu<T> {
 
     template <class Vec1, class Vec2>
     void operator()(const Vec1 &rhs, Vec2 &x) const {
-        thrust::copy(rhs.begin(), rhs.end(), _rhs.begin());
+        backend::copy(rhs, _rhs);
         static_cast<const Base*>(this)->operator()(_rhs, _x);
-        thrust::copy(_x.begin(), _x.end(), x.begin());
+        backend::copy(_x, x);
     }
 
     size_t bytes() const {
@@ -181,13 +184,19 @@ cusparseDnVecDescr_t cuda_vector_description(const thrust::device_vector<real> &
     return desc;
 }
 
-template <typename real>
+template <typename Index>
+cusparseIndexType_t cuda_index_type() {
+    static_assert(sizeof(Index) == 4 || sizeof(Index) == 8, "Unsupported index type");
+    return sizeof(Index) == 4 ? CUSPARSE_INDEX_32I : CUSPARSE_INDEX_64I;
+}
+
+template <typename real, typename Col, typename Ptr>
 cusparseSpMatDescr_t cuda_matrix_description(
         size_t nrows,
         size_t ncols,
         size_t nnz,
-        thrust::device_vector<int> &ptr,
-        thrust::device_vector<int> &col,
+        thrust::device_vector<Ptr> &ptr,
+        thrust::device_vector<Col> &col,
         thrust::device_vector<real> &val
         )
 {
@@ -201,8 +210,8 @@ cusparseSpMatDescr_t cuda_matrix_description(
                 thrust::raw_pointer_cast(&ptr[0]),
                 thrust::raw_pointer_cast(&col[0]),
                 thrust::raw_pointer_cast(&val[0]),
-                CUSPARSE_INDEX_32I,
-                CUSPARSE_INDEX_32I,
+                cuda_index_type<Ptr>(),
+                cuda_index_type<Col>(),
                 CUSPARSE_INDEX_BASE_ZERO,
                 detail::cuda_datatype<real>()
                 )
@@ -215,7 +224,7 @@ cusparseSpMatDescr_t cuda_matrix_description(
 
 #if CUDART_VERSION >= 11000
 /// CUSPARSE matrix in CSR format.
-template <typename real>
+template <typename real, typename Col = int, typename Ptr = Col>
 class cuda_matrix {
     public:
         typedef real value_type;
@@ -230,6 +239,8 @@ class cuda_matrix {
             : nrows(n), ncols(m), nnz(p_ptr[n]), handle(handle),
               ptr(p_ptr, p_ptr + n + 1), col(p_col, p_col + nnz), val(p_val, p_val + nnz)
         {
+              detail::check_index_range<Col, Ptr>(ncols, nnz);
+
               desc.reset(
                       detail::cuda_matrix_description(nrows, ncols, nnz, ptr, col, val),
                       backend::detail::cuda_deleter()
@@ -307,13 +318,24 @@ class cuda_matrix {
                     );
         }
 
+        /// z = alpha * A * x + beta * w for the vectors of any precision.
+        template <typename X, typename W, typename Z>
+        void apply(
+                double alpha, thrust::device_vector<X> const &x,
+                double beta,  thrust::device_vector<W> const &w,
+                thrust::device_vector<Z> &z
+                ) const
+        {
+            detail::csr_apply<1>(nrows, ptr, col, val, alpha, x, beta, w, z);
+        }
+
         size_t rows()     const { return nrows; }
         size_t cols()     const { return ncols; }
         size_t nonzeros() const { return nnz;   }
         size_t bytes()    const {
             return
-                sizeof(int)  * (nrows + 1) +
-                sizeof(int)  * nnz +
+                sizeof(Ptr)  * (nrows + 1) +
+                sizeof(Col)  * nnz +
                 sizeof(real) * nnz;
         }
     private:
@@ -323,8 +345,8 @@ class cuda_matrix {
 
         std::shared_ptr<std::remove_pointer<cusparseSpMatDescr_t>::type> desc;
 
-        thrust::device_vector<int>  ptr;
-        thrust::device_vector<int>  col;
+        thrust::device_vector<Ptr>  ptr;
+        thrust::device_vector<Col>  col;
         thrust::device_vector<real> val;
 
         mutable thrust::device_vector<char> buf;
@@ -335,8 +357,12 @@ class cuda_matrix {
 #else  // CUDART_VERSION >= 11000
 
 /// CUSPARSE matrix in Hyb format.
-template <typename real>
+template <typename real, typename Col = int, typename Ptr = Col>
 class cuda_matrix {
+    static_assert(
+            std::is_same<Col, int>::value && std::is_same<Ptr, int>::value,
+            "64bit indices require CUDA 11 or later"
+            );
     public:
         typedef real value_type;
 
@@ -390,6 +416,17 @@ class cuda_matrix {
                         thrust::raw_pointer_cast(&y[0])
                         )
                     );
+        }
+
+        /// z = alpha * A * x + beta * w for the vectors of any precision.
+        template <typename X, typename W, typename Z>
+        void apply(
+                double alpha, thrust::device_vector<X> const &x,
+                double beta,  thrust::device_vector<W> const &w,
+                thrust::device_vector<Z> &z
+                ) const
+        {
+            detail::csr_apply<1>(nrows, ptr, col, val, alpha, x, beta, w, z);
         }
 
         size_t rows()     const { return nrows; }
@@ -461,50 +498,74 @@ class cuda_matrix {
 };
 
 #endif // CUDART_VERSION >= 11000
+
+/// Parameters of the CUDA backend.
+/** Do not depend on the value type, which allows for mixed precision. */
+struct cuda_params {
+    typedef cuda_params params;
+
+    /// CUSPARSE handle.
+    cusparseHandle_t cusparse_handle;
+
+    cuda_params(cusparseHandle_t handle = 0) : cusparse_handle(handle) {}
+
+#ifndef AMGCL_NO_BOOST
+    cuda_params(const boost::property_tree::ptree &p)
+        : AMGCL_PARAMS_IMPORT_VALUE(p, cusparse_handle)
+    {
+        check_params(p, {"cusparse_handle"});
+    }
+
+    void get(boost::property_tree::ptree &p, const std::string &path) const {
+        AMGCL_PARAMS_EXPORT_VALUE(p, path, cusparse_handle);
+    }
+#endif
+};
+
 /// CUDA backend.
 /**
  * Uses CUSPARSE for matrix operations and Thrust for vector operations.
  *
- * \param real Value type.
+ * \param real         Value type. Either a scalar (float or double), or a
+ *                     square static_matrix. Vectors are always stored as
+ *                     device vectors of scalars.
+ * \param DirectSolver Direct solver for the coarsest level.
+ * \param Col          Type of the column indices.
+ * \param Ptr          Type of the row pointers. Use a 64bit type for
+ *                     matrices with more than 2^31 - 1 nonzero values.
  * \ingroup backends
  */
-template <typename real, class DirectSolver = solver::cuda_skyline_lu<real> >
+template <
+    typename real,
+    class DirectSolver = solver::cuda_skyline_lu<real>,
+    typename Col = int,
+    typename Ptr = Col
+    >
 struct cuda {
-        static_assert(
-                std::is_same<real, float>::value ||
-                std::is_same<real, double>::value,
-                "Unsupported value type for cuda backend"
-                );
+    typedef typename math::scalar_of<real>::type scalar_type;
+
+    static_assert(
+            std::is_same<scalar_type, float>::value ||
+            std::is_same<scalar_type, double>::value,
+            "Unsupported value type for cuda backend"
+            );
 
     typedef real value_type;
     typedef ptrdiff_t col_type;
     typedef ptrdiff_t ptr_type;
-    typedef cuda_matrix<real>       matrix;
-    typedef thrust::device_vector<real> vector;
-    typedef thrust::device_vector<real> matrix_diagonal;
-    typedef DirectSolver                direct_solver;
+    typedef typename std::conditional<
+        math::static_rows<real>::value == 1,
+        cuda_matrix<real, Col, Ptr>,
+        device_block_matrix<real, Col, Ptr>
+        >::type matrix;
+    typedef thrust::device_vector<scalar_type> vector;
+    typedef typename detail::host_to_device<real>::type matrix_diagonal;
+    typedef DirectSolver direct_solver;
 
     struct provides_row_iterator : std::false_type {};
 
     /// Backend parameters.
-    struct params {
-        /// CUSPARSE handle.
-        cusparseHandle_t cusparse_handle;
-
-        params(cusparseHandle_t handle = 0) : cusparse_handle(handle) {}
-
-#ifndef AMGCL_NO_BOOST
-        params(const boost::property_tree::ptree &p)
-            : AMGCL_PARAMS_IMPORT_VALUE(p, cusparse_handle)
-        {
-            check_params(p, {"cusparse_handle"});
-        }
-
-        void get(boost::property_tree::ptree &p, const std::string &path) const {
-            AMGCL_PARAMS_EXPORT_VALUE(p, path, cusparse_handle);
-        }
-#endif
-    };
+    typedef cuda_params params;
 
     static std::string name() { return "cuda"; }
 
@@ -512,21 +573,21 @@ struct cuda {
     static std::shared_ptr<matrix>
     copy_matrix(std::shared_ptr< typename builtin<real>::matrix > A, const params &prm)
     {
-        return std::make_shared<matrix>(rows(*A), cols(*A),
-                A->ptr, A->col, A->val, prm.cusparse_handle
-                );
+        return copy_matrix(*A, prm, std::integral_constant<bool, math::static_rows<real>::value == 1>());
     }
 
     /// Copy vector from builtin backend.
-    static std::shared_ptr<vector>
-    copy_vector(typename builtin<real>::vector const &x, const params&)
+    template <class T>
+    static std::shared_ptr<typename detail::host_to_device<T>::type>
+    copy_vector(const numa_vector<T> &x, const params&)
     {
-        return std::make_shared<vector>(x.data(), x.data() + x.size());
+        return detail::host_to_device<T>::get(x.data(), x.size());
     }
 
     /// Copy vector from builtin backend.
-    static std::shared_ptr<vector>
-    copy_vector(std::shared_ptr< typename builtin<real>::vector > x, const params &prm)
+    template <class T>
+    static std::shared_ptr<typename detail::host_to_device<T>::type>
+    copy_vector(std::shared_ptr< numa_vector<T> > x, const params &prm)
     {
         return copy_vector(*x, prm);
     }
@@ -535,7 +596,7 @@ struct cuda {
     static std::shared_ptr<vector>
     create_vector(size_t size, const params&)
     {
-        return std::make_shared<vector>(size);
+        return std::make_shared<vector>(size * math::static_rows<real>::value);
     }
 
     /// Create direct solver for coarse level
@@ -547,34 +608,53 @@ struct cuda {
 
     struct gather {
         thrust::device_vector<ptrdiff_t>  I;
-        mutable thrust::device_vector<value_type> T;
+        mutable thrust::device_vector<scalar_type> T;
 
-        gather(size_t src_size, const std::vector<ptrdiff_t> &I, const params&)
-            : I(I), T(I.size())
+        gather(size_t /*src_size*/, const std::vector<ptrdiff_t> &I, const params&)
+            : I(detail::expand_index(I, math::static_rows<real>::value)), T(this->I.size())
         { }
 
-        void operator()(const vector &src, vector &dst) const {
+        template <class V1, class V2>
+        void operator()(const thrust::device_vector<V1> &src, thrust::device_vector<V2> &dst) const {
             thrust::gather(I.begin(), I.end(), src.begin(), dst.begin());
         }
 
-        void operator()(const vector &vec, std::vector<value_type> &vals) const {
+        template <class V>
+        void operator()(const thrust::device_vector<V> &vec, std::vector<typename math::rhs_of<real>::type> &vals) const {
             thrust::gather(I.begin(), I.end(), vec.begin(), T.begin());
-            thrust::copy(T.begin(), T.end(), vals.begin());
+            backend::copy(T, vals);
         }
     };
 
     struct scatter {
         thrust::device_vector<ptrdiff_t>  I;
 
-        scatter(size_t size, const std::vector<ptrdiff_t> &I, const params &)
-            : I(I)
+        scatter(size_t /*size*/, const std::vector<ptrdiff_t> &I, const params &)
+            : I(detail::expand_index(I, math::static_rows<real>::value))
         { }
 
-        void operator()(const vector &src, vector &dst) const {
+        template <class V1, class V2>
+        void operator()(const thrust::device_vector<V1> &src, thrust::device_vector<V2> &dst) const {
             thrust::scatter(src.begin(), src.end(), I.begin(), dst.begin());
         }
     };
+
+    private:
+        static std::shared_ptr<matrix>
+        copy_matrix(const typename builtin<real>::matrix &A, const params &prm, std::true_type) {
+            return std::make_shared<matrix>(rows(A), cols(A), A.ptr, A.col, A.val, prm.cusparse_handle);
+        }
+
+        static std::shared_ptr<matrix>
+        copy_matrix(const typename builtin<real>::matrix &A, const params&, std::false_type) {
+            return std::make_shared<matrix>(A);
+        }
 };
+
+template <typename T1, class D1, typename T2, class D2, typename C, typename P>
+struct backends_compatible< cuda<T1, D1, C, P>, cuda<T2, D2, C, P> >
+    : std::integral_constant<bool, math::static_rows<T1>::value == math::static_rows<T2>::value>
+{};
 
 //---------------------------------------------------------------------------
 // Backend interface implementation
@@ -586,13 +666,13 @@ struct bytes_impl< thrust::device_vector<V> > {
     }
 };
 
-template < typename Alpha, typename Beta, typename V >
+template < typename Alpha, typename Beta, typename V, typename C, typename P >
 struct spmv_impl<
-    Alpha, cuda_matrix<V>, thrust::device_vector<V>,
+    Alpha, cuda_matrix<V, C, P>, thrust::device_vector<V>,
     Beta,  thrust::device_vector<V>
     >
 {
-    typedef cuda_matrix<V> matrix;
+    typedef cuda_matrix<V, C, P> matrix;
     typedef thrust::device_vector<V> vector;
 
     static void apply(Alpha alpha, const matrix &A, const vector &x,
@@ -602,15 +682,15 @@ struct spmv_impl<
     }
 };
 
-template < typename V >
+template < typename V, typename C, typename P >
 struct residual_impl<
-    cuda_matrix<V>,
+    cuda_matrix<V, C, P>,
     thrust::device_vector<V>,
     thrust::device_vector<V>,
     thrust::device_vector<V>
     >
 {
-    typedef cuda_matrix<V> matrix;
+    typedef cuda_matrix<V, C, P> matrix;
     typedef thrust::device_vector<V> vector;
 
     static void apply(const vector &rhs, const matrix &A, const vector &x,
@@ -618,6 +698,35 @@ struct residual_impl<
     {
         thrust::copy(rhs.begin(), rhs.end(), r.begin());
         A.spmv(-1, x, 1, r);
+    }
+};
+
+// The matrix and the vectors have different precision:
+template < typename Alpha, typename Beta, typename V, typename C, typename P, typename X, typename Y >
+struct spmv_impl<
+    Alpha, cuda_matrix<V, C, P>, thrust::device_vector<X>,
+    Beta,  thrust::device_vector<Y>
+    >
+{
+    static void apply(Alpha alpha, const cuda_matrix<V, C, P> &A, const thrust::device_vector<X> &x,
+            Beta beta, thrust::device_vector<Y> &y)
+    {
+        A.apply(alpha, x, beta, y, y);
+    }
+};
+
+template < typename V, typename C, typename P, typename F, typename X, typename R >
+struct residual_impl<
+    cuda_matrix<V, C, P>,
+    thrust::device_vector<F>,
+    thrust::device_vector<X>,
+    thrust::device_vector<R>
+    >
+{
+    static void apply(const thrust::device_vector<F> &rhs, const cuda_matrix<V, C, P> &A,
+            const thrust::device_vector<X> &x, thrust::device_vector<R> &r)
+    {
+        A.apply(-1, x, 1, rhs, r);
     }
 };
 
@@ -673,14 +782,12 @@ struct inner_product_impl<
     }
 };
 
-template < typename A, typename B, typename V >
+template < typename A, typename B, typename V1, typename V2 >
 struct axpby_impl<
-    A, thrust::device_vector<V>,
-    B, thrust::device_vector<V>
+    A, thrust::device_vector<V1>,
+    B, thrust::device_vector<V2>
     >
 {
-    typedef thrust::device_vector<V> vector;
-
     struct functor {
         A a;
         B b;
@@ -697,7 +804,7 @@ struct axpby_impl<
         }
     };
 
-    static void apply(A a, const vector &x, B b, vector &y)
+    static void apply(A a, const thrust::device_vector<V1> &x, B b, thrust::device_vector<V2> &y)
     {
         thrust::for_each(
                 thrust::make_zip_iterator(
@@ -715,15 +822,13 @@ struct axpby_impl<
     }
 };
 
-template < typename A, typename B, typename C, typename V >
+template < typename A, typename B, typename C, typename V1, typename V2, typename V3 >
 struct axpbypcz_impl<
-    A, thrust::device_vector<V>,
-    B, thrust::device_vector<V>,
-    C, thrust::device_vector<V>
+    A, thrust::device_vector<V1>,
+    B, thrust::device_vector<V2>,
+    C, thrust::device_vector<V3>
     >
 {
-    typedef thrust::device_vector<V> vector;
-
     struct functor {
         A a;
         B b;
@@ -743,9 +848,9 @@ struct axpbypcz_impl<
     };
 
     static void apply(
-            A a, const vector &x,
-            B b, const vector &y,
-            C c,       vector &z
+            A a, const thrust::device_vector<V1> &x,
+            B b, const thrust::device_vector<V2> &y,
+            C c,       thrust::device_vector<V3> &z
             )
     {
         thrust::for_each(
@@ -764,14 +869,12 @@ struct axpbypcz_impl<
     }
 };
 
-template < typename A, typename B, typename V >
+template < typename A, typename B, typename V1, typename V2, typename V3 >
 struct vmul_impl<
-    A, thrust::device_vector<V>, thrust::device_vector<V>,
-    B, thrust::device_vector<V>
+    A, thrust::device_vector<V1>, thrust::device_vector<V2>,
+    B, thrust::device_vector<V3>
     >
 {
-    typedef thrust::device_vector<V> vector;
-
     struct functor {
         A a;
         B b;
@@ -788,7 +891,7 @@ struct vmul_impl<
         }
     };
 
-    static void apply(A a, const vector &x, const vector &y, B b, vector &z)
+    static void apply(A a, const thrust::device_vector<V1> &x, const thrust::device_vector<V2> &y, B b, thrust::device_vector<V3> &z)
     {
         thrust::for_each(
                 thrust::make_zip_iterator(

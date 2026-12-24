@@ -43,10 +43,13 @@ namespace relaxation {
 
 template <class Backend> struct ilu0;
 
-template <typename real>
-struct ilu0< backend::cuda<real> > {
-    typedef real value_type;
-    typedef backend::cuda<real> Backend;
+namespace detail {
+
+// Works for scalar matrices with 32bit indices.
+template <class Backend>
+struct cusparse_ilu0 {
+    typedef typename Backend::value_type value_type;
+    typedef value_type real;
 
     struct params {
         /// Damping factor.
@@ -69,7 +72,7 @@ struct ilu0< backend::cuda<real> > {
 
     /// \copydoc amgcl::relaxation::damped_jacobi::damped_jacobi
     template <class Matrix>
-    ilu0( const Matrix &A, const params &prm, const typename Backend::params &bprm)
+    cusparse_ilu0( const Matrix &A, const params &prm, const typename Backend::params &bprm)
         : prm(prm), handle(bprm.cusparse_handle),
           n(backend::rows(A)), nnz(backend::nonzeros(A)),
           ptr(A.ptr, A.ptr + n+1),
@@ -441,6 +444,7 @@ struct ilu0< backend::cuda<real> > {
             backend::bytes(col) +
             backend::bytes(val) +
             backend::bytes(y) +
+            backend::bytes(tmp) +
 #if CUDART_VERSION >= 11000
             backend::bytes(bufL) +
             backend::bytes(bufU)
@@ -456,7 +460,7 @@ struct ilu0< backend::cuda<real> > {
 
         thrust::device_vector<int> ptr, col;
         thrust::device_vector<value_type> val;
-        mutable thrust::device_vector<value_type> y;
+        mutable thrust::device_vector<value_type> y, tmp;
 
 #if CUDART_VERSION >= 11000
         std::shared_ptr<std::remove_pointer<cusparseSpMatDescr_t>::type> descr_L, descr_U;
@@ -469,8 +473,16 @@ struct ilu0< backend::cuda<real> > {
         mutable thrust::device_vector<char> buf;
 #endif
 
-        template <class VectorX>
-        void solve(VectorX &x) const {
+        // The precision of the vector differs from the precision of the matrix.
+        template <typename T>
+        void solve(thrust::device_vector<T> &x) const {
+            tmp.resize(x.size());
+            thrust::copy(x.begin(), x.end(), tmp.begin());
+            solve(tmp);
+            thrust::copy(tmp.begin(), tmp.end(), x.begin());
+        }
+
+        void solve(thrust::device_vector<value_type> &x) const {
             value_type alpha = 1;
 
 #if CUDART_VERSION >= 11000
@@ -775,6 +787,24 @@ struct ilu0< backend::cuda<real> > {
                     csrSortedColIndA, info, f, x, policy, pBuffer);
         }
 #endif // CUDART_VERSION < 11000
+};
+
+} // namespace detail
+
+template <class DirectSolver>
+struct ilu0< backend::cuda<float, DirectSolver, int, int> >
+    : detail::cusparse_ilu0< backend::cuda<float, DirectSolver, int, int> >
+{
+    typedef detail::cusparse_ilu0< backend::cuda<float, DirectSolver, int, int> > Base;
+    using Base::Base;
+};
+
+template <class DirectSolver>
+struct ilu0< backend::cuda<double, DirectSolver, int, int> >
+    : detail::cusparse_ilu0< backend::cuda<double, DirectSolver, int, int> >
+{
+    typedef detail::cusparse_ilu0< backend::cuda<double, DirectSolver, int, int> > Base;
+    using Base::Base;
 };
 
 } // namespace relaxation

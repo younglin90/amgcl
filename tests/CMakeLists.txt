@@ -93,6 +93,39 @@ if (TARGET VexCL::OpenCL)
     target_link_libraries(test_solver_vexcl VexCL::OpenCL)
 endif()
 
+# These tests need a GPU at run time.
+if (TARGET cuda_target)
+    configure_file(
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_solver_gpu.cpp
+        ${CMAKE_CURRENT_BINARY_DIR}/test_solver_cuda.cu
+        COPYONLY
+        )
+    add_amgcl_test(test_solver_cuda ${CMAKE_CURRENT_BINARY_DIR}/test_solver_cuda.cu)
+    target_include_directories(test_solver_cuda PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_definitions(test_solver_cuda PRIVATE SOLVER_BACKEND_CUDA)
+    target_link_libraries(test_solver_cuda cuda_target)
+
+    find_package(cudss QUIET)
+    if (TARGET cudss)
+        target_compile_definitions(test_solver_cuda PRIVATE AMGCL_TEST_CUDSS)
+        target_link_libraries(test_solver_cuda cudss)
+    endif()
+endif()
+
+if (TARGET hip_target)
+    configure_file(
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_solver_gpu.cpp
+        ${CMAKE_CURRENT_BINARY_DIR}/test_solver_hip.hip
+        COPYONLY
+        )
+    set_source_files_properties(
+        ${CMAKE_CURRENT_BINARY_DIR}/test_solver_hip.hip PROPERTIES LANGUAGE HIP)
+    add_amgcl_test(test_solver_hip ${CMAKE_CURRENT_BINARY_DIR}/test_solver_hip.hip)
+    target_include_directories(test_solver_hip PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_definitions(test_solver_hip PRIVATE SOLVER_BACKEND_HIP)
+    target_link_libraries(test_solver_hip hip_target)
+endif()
+
 if (AMGCL_HAVE_PYTHON AND NOT WIN32)
     configure_file(
         ${CMAKE_CURRENT_SOURCE_DIR}/test_pyamgcl.py
