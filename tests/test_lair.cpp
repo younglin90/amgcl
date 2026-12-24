@@ -180,7 +180,16 @@ BOOST_AUTO_TEST_CASE(block_values)
 BOOST_AUTO_TEST_CASE(complex_values)
 {
     problem<std::complex<double>> p(60, 1e-4, std::complex<double>(1.0, 0.5));
-    BOOST_CHECK_LE(solve(p, 1, false), 25);
+    size_t iters = solve(p, 1, false);
+    BOOST_CHECK_LE(iters, 25);
+
+    // Multiplication of the system by a complex constant does not change the
+    // convergence. This also depends on the order of the arguments in the
+    // inner products of the solver.
+    problem<double> q(60, 1e-4, 1.0);
+    size_t iters_real = solve(q, 1, false);
+    BOOST_CHECK_LE(iters, iters_real + 1);
+    BOOST_CHECK_LE(iters_real, iters + 1);
 }
 
 BOOST_AUTO_TEST_CASE(runtime)

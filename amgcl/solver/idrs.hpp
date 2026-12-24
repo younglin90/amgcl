@@ -483,14 +483,14 @@ class idrs {
         template <class Vector1, class Vector2>
         coef_type smoothing_step(const Vector1 &t, const Vector2 &r) const {
             coef_type p[2];
-            detail::inner_products(inner_product, p, t, r, t, t);
+            detail::inner_products(inner_product, p, r, t, t, t);
             return p[0] / p[1];
         }
 
         template <class Vector1, class Vector2>
         coef_type omega(const Vector1 &t, const Vector2 &s) const {
             coef_type p[3];
-            detail::inner_products(inner_product, p, t, t, s, s, t, s);
+            detail::inner_products(inner_product, p, t, t, s, s, s, t);
 
             scalar_type norm_t = std::abs(sqrt(p[0]));
             scalar_type norm_s = std::abs(sqrt(p[1]));

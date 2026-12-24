@@ -215,7 +215,7 @@ class bicgstab {
 
                 preconditioner::spmv(prm.pside, P, A, *p, *v, *T);
 
-                alpha = rho1 / inner_product(*rh, *v);
+                alpha = rho1 / inner_product(*v, *rh);
 
                 if (prm.pside == side::left) {
                     backend::axpby(alpha, *p, one, x);
@@ -228,7 +228,7 @@ class bicgstab {
                 if ((res = norm(*s)) > eps) {
                     preconditioner::spmv(prm.pside, P, A, *s, *t, *T);
 
-                    detail::inner_products(inner_product, dot, *t, *s, *t, *t);
+                    detail::inner_products(inner_product, dot, *s, *t, *t, *t);
                     omega = dot[0] / dot[1];
 
                     precondition(!math::is_zero(omega), "Zero omega in BiCGStab");

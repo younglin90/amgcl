@@ -262,8 +262,12 @@ static size_t solve(amgcl::mpi::communicator comm, const Matrix &A, const Matrix
         std::cout << name << ": " << iters << " (" << res << "), rebuilt: "
             << iters2 << " (" << res2 << ")" << std::endl;
 
+    // The rebuilt hierarchy is the same up to the rounding errors. Those change
+    // the length of a long CG run by several iterations: so does a relative
+    // perturbation of the matrix by 1e-15.
+    const size_t diff = std::max(iters, iters2) - std::min(iters, iters2);
     check(comm, res < 1e-6 && res2 < 1e-6 && iters <= max_iters &&
-            std::max(iters, iters2) - std::min(iters, iters2) <= 1, name);
+            diff <= std::max<size_t>(1, iters / 10), name);
 
     return iters;
 }
