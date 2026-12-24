@@ -36,13 +36,12 @@ THE SOFTWARE.
 namespace amgcl {
 namespace coarsening {
 
+namespace detail {
+
 // Create rigid body modes from coordinate vector.
-// To be used as near-nullspace vectors with aggregation coarsening
-// for 2D or 3D elasticity problems.
-// The output matrix B may be transposed on demand
-// (to be used as a set of deflation vectors).
-template <class Vector>
-int rigid_body_modes(int ndim, const Vector &coo, std::vector<double> &B, bool transpose = false) {
+// The sum functor reduces an array of the local sums over the processes.
+template <class Vector, class Sum>
+int rigid_body_modes(int ndim, const Vector &coo, std::vector<double> &B, bool transpose, const Sum &sum) {
     precondition(ndim == 2 || ndim == 3, "Only 2D or 3D problems are supported");
     precondition(coo.size() % ndim == 0, "Coordinate vector size should be divisible by ndim");
 
@@ -53,7 +52,9 @@ int rigid_body_modes(int ndim, const Vector &coo, std::vector<double> &B, bool t
     const int stride1 = transpose ? 1 : nmodes;
     const int stride2 = transpose ? n : 1;
 
-    double sn = 1 / sqrt(n);
+    double sn = n;
+    sum(&sn, 1);
+    sn = 1 / sqrt(sn);
 
     if (ndim == 2) {
         for(size_t i = 0; i < n; ++i) {
@@ -114,18 +115,36 @@ int rigid_body_modes(int ndim, const Vector &coo, std::vector<double> &B, bool t
             for(int k = 0; k < i; ++k)
                 dot[k] += B[j * stride1 + k * stride2] * B[j * stride1 + i * stride2];
         }
+        sum(dot.data(), i);
         double s = 0.0;
         for(size_t j = 0; j < n; ++j) {
             for(int k = 0; k < i; ++k)
                 B[j * stride1 + i * stride2] -= dot[k] * B[j * stride1 + k * stride2];
             s += B[j * stride1 + i * stride2] * B[j * stride1 + i * stride2];
         }
+        sum(&s, 1);
         s = sqrt(s);
         for(size_t j = 0; j < n; ++j)
             B[j * stride1 + i * stride2] /= s;
     }
 
     return nmodes;
+}
+
+struct local_sum {
+    void operator()(double*, int) const {}
+};
+
+} // namespace detail
+
+// Create rigid body modes from coordinate vector.
+// To be used as near-nullspace vectors with aggregation coarsening
+// for 2D or 3D elasticity problems.
+// The output matrix B may be transposed on demand
+// (to be used as a set of deflation vectors).
+template <class Vector>
+int rigid_body_modes(int ndim, const Vector &coo, std::vector<double> &B, bool transpose = false) {
+    return detail::rigid_body_modes(ndim, coo, B, transpose, detail::local_sum());
 }
 
 } // namespace coarsening

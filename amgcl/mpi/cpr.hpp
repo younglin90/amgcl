@@ -32,35 +32,30 @@ THE SOFTWARE.
  */
 
 #include <cassert>
-#include <amgcl/backend/builtin.hpp>
+#include <iostream>
+#include <memory>
+#include <string>
+#include <vector>
+
 #include <amgcl/util.hpp>
 #include <amgcl/mpi/inner_product.hpp>
 #include <amgcl/mpi/distributed_matrix.hpp>
+#include <amgcl/mpi/detail/cpr_base.hpp>
 
 namespace amgcl {
 namespace mpi {
 
+/// Distributed two stage preconditioner of the Constrained Pressure Residual type.
+/** \sa amgcl::preconditioner::cpr */
 template <class PPrecond, class SPrecond>
-class cpr {
-    static_assert(
-            std::is_same<
-                typename PPrecond::backend_type,
-                typename SPrecond::backend_type
-                >::value,
-            "Backends for pressure and flow preconditioners should coinside!"
-            );
+class cpr : public detail::cpr_base<PPrecond, SPrecond> {
+    typedef detail::cpr_base<PPrecond, SPrecond> Base;
 
     public:
-        typedef typename PPrecond::backend_type backend_type;
-
-        typedef typename backend_type::value_type value_type;
-        typedef typename math::scalar_of<value_type>::type scalar_type;
-        typedef typename backend_type::matrix     bmatrix;
-        typedef typename backend_type::vector     vector;
-        typedef typename backend_type::params     backend_params;
-
-        typedef distributed_matrix<backend_type>  matrix;
-        typedef typename backend::builtin<value_type>::matrix build_matrix;
+        typedef typename Base::backend_type   backend_type;
+        typedef typename Base::backend_params backend_params;
+        typedef typename Base::value_type     value_type;
+        typedef typename Base::matrix         matrix;
 
         struct params {
             typedef typename PPrecond::params pprecond_params;
@@ -69,15 +64,25 @@ class cpr {
             pprecond_params pprecond;
             sprecond_params sprecond;
 
+            /// Number of the unknowns in a cell. Not used with block values.
             int block_size;
 
-            params() : block_size(2) {}
+            /// Number of the local rows that belong to the cells.
+            /**
+             * The rest of the rows (wells) do not take part in the pressure
+             * system. The default value of zero means that all of the rows are
+             * active.
+             */
+            size_t active_rows;
+
+            params() : block_size(2), active_rows(0) {}
 
 #ifndef AMGCL_NO_BOOST
             params(const boost::property_tree::ptree &p)
                 : AMGCL_PARAMS_IMPORT_CHILD(p, pprecond),
                   AMGCL_PARAMS_IMPORT_CHILD(p, sprecond),
-                  AMGCL_PARAMS_IMPORT_VALUE(p, block_size)
+                  AMGCL_PARAMS_IMPORT_VALUE(p, block_size),
+                  AMGCL_PARAMS_IMPORT_VALUE(p, active_rows)
             {
                 check_params(p, {"pprecond", "sprecond", "block_size", "active_rows"});
             }
@@ -87,6 +92,7 @@ class cpr {
                 AMGCL_PARAMS_EXPORT_CHILD(p, path, pprecond);
                 AMGCL_PARAMS_EXPORT_CHILD(p, path, sprecond);
                 AMGCL_PARAMS_EXPORT_VALUE(p, path, block_size);
+                AMGCL_PARAMS_EXPORT_VALUE(p, path, active_rows);
             }
 #endif
         } prm;
@@ -97,7 +103,7 @@ class cpr {
                 const Matrix &K,
                 const params &prm = params(),
                 const backend_params &bprm = backend_params()
-           ) : prm(prm), comm(comm), n(backend::rows(K))
+           ) : Base(comm, backend::rows(K)), prm(prm)
         {
             init(std::make_shared<matrix>(comm, K, backend::rows(K)), bprm);
         }
@@ -107,365 +113,94 @@ class cpr {
                 std::shared_ptr<matrix> K,
                 const params &prm = params(),
                 const backend_params &bprm = backend_params()
-           ) : prm(prm), comm(comm), n(K->loc_rows())
+           ) : Base(comm, K->loc_rows()), prm(prm)
         {
             init(K, bprm);
         }
 
-        template <class Vec1, class Vec2>
-        void apply(const Vec1 &rhs, Vec2 &&x) const {
-            const auto one = math::identity<scalar_type>();
-            const auto zero = math::zero<scalar_type>();
-
-            S->apply(rhs, x);
-            backend::residual(rhs, S->system_matrix(), x, *rs);
-
-            backend::spmv(one, *Fpp, *rs, zero, *rp);
-            P->apply(*rp, *xp);
-
-            backend::spmv(one, *Scatter, *xp, one, x);
+        /// Perform a partial update of the CPR preconditioner.
+        /**
+         * This function leaves the pressure preconditioner intact, but updates
+         * the global preconditioner and optionally also the transfer operator.
+         */
+        template <class Matrix>
+        void partial_update(
+                const Matrix &K,
+                bool update_transfer_ops = true,
+                const backend_params &bprm = backend_params()
+                )
+        {
+            partial_update(std::make_shared<matrix>(this->comm, K, backend::rows(K)),
+                    update_transfer_ops, bprm);
         }
 
-        std::shared_ptr<matrix> system_matrix_ptr() const {
-            return S->system_matrix_ptr();
+        void partial_update(
+                std::shared_ptr<matrix> K,
+                bool update_transfer_ops = true,
+                const backend_params &bprm = backend_params()
+                )
+        {
+            Base::update(K, update_transfer_ops, prm.sprecond,
+                    prm.block_size, prm.active_rows, weights(prm), bprm);
         }
 
-        const matrix& system_matrix() const {
-            return S->system_matrix();
+        friend std::ostream& operator<<(std::ostream &os, const cpr &p) {
+            return os
+                << "CPR (two-stage preconditioner)\n"
+                   "### Pressure preconditioner:\n"
+                << p.pprecond() << "\n"
+                   "### Global preconditioner:\n"
+                << p.sprecond() << std::endl;
         }
 
     private:
-        communicator comm;
-        size_t n, np;
+        typedef typename Base::cell         cell;
+        typedef typename Base::element_type element_type;
+        typedef typename Base::scalar_type  scalar_type;
+        typedef typename Base::value_type_p value_type_p;
 
-        std::shared_ptr<PPrecond> P;
-        std::shared_ptr<SPrecond> S;
+        // First column of the inverted (transposed) diagonal block.
+        struct weights {
+            explicit weights(const params&) {}
 
-        std::shared_ptr<bmatrix> Fpp, Scatter;
-        std::shared_ptr<vector> rp, xp, rs;
+            void operator()(ptrdiff_t, const cell &c, value_type_p *y) const {
+                const int B = c.B;
+
+                std::vector<element_type> A(B * B);
+                for(int i = 0; i < B; ++i)
+                    for(int j = 0; j < B; ++j) A[j * B + i] = c.dia[i * B + j];
+
+                // Perform LU-factorization of A in-place
+                for(int k = 0; k < B; ++k) {
+                    const element_type d = A[k*B+k];
+                    assert(!math::is_zero(d));
+                    for(int i = k+1; i < B; ++i) {
+                        A[i*B+k] /= d;
+                        for(int j = k+1; j < B; ++j)
+                            A[i*B+j] -= A[i*B+k] * A[k*B+j];
+                    }
+                }
+
+                // Lower triangular solve for the unit vector:
+                for(int i = 0; i < B; ++i) {
+                    value_type_p b = static_cast<value_type_p>(i == 0);
+                    for(int j = 0; j < i; ++j) b -= A[i*B+j] * y[j];
+                    y[i] = b;
+                }
+
+                // Upper triangular solve:
+                for(int i = B; i --> 0; ) {
+                    for(int j = i+1; j < B; ++j) y[i] -= A[i*B+j] * y[j];
+                    y[i] /= A[i*B+i];
+                }
+            }
+        };
 
         void init(std::shared_ptr<matrix> K, const backend_params &bprm) {
-            typedef typename backend::row_iterator<build_matrix>::type row_iterator;
-            const int B = prm.block_size;
-
-            auto _K_loc = K->local();
-            auto _K_rem = K->remote();
-
-            auto &K_loc = *_K_loc;
-            auto &K_rem = *_K_rem;
-
-            np = n / B;
-
-            auto fpp = std::make_shared<build_matrix>();
-            fpp->set_size(np, n);
-            fpp->set_nonzeros(n);
-            fpp->ptr[0] = 0;
-
-            auto App_loc = std::make_shared<build_matrix>();
-            auto App_rem = std::make_shared<build_matrix>();
-
-            App_loc->set_size(np, np, true);
-            App_rem->set_size(np, 0,  true);
-
-            // Get the pressure matrix nonzero pattern,
-            // extract and invert block diagonals.
-#pragma omp parallel
-            {
-                std::vector<row_iterator> k; k.reserve(B);
-                multi_array<value_type, 2> v(B, B);
-
-#pragma omp for
-                for(ptrdiff_t ip = 0; ip < static_cast<ptrdiff_t>(np); ++ip) {
-                    ptrdiff_t ik = ip * B;
-                    bool      done = true;
-                    ptrdiff_t cur_col = 0;
-
-                    // Local part
-                    k.clear();
-                    for(int i = 0; i < B; ++i) {
-                        k.push_back(backend::row_begin(K_loc, ik + i));
-
-                        if (k.back()) {
-                            ptrdiff_t col = k.back().col() / B;
-                            if (done) {
-                                cur_col = col;
-                                done = false;
-                            } else {
-                                cur_col = std::min(cur_col, col);
-                            }
-                        }
-
-                        fpp->col[ik + i] = ik + i;
-                    }
-                    fpp->ptr[ip+1] = ik + B;
-
-                    while (!done) {
-                        ++App_loc->ptr[ip+1];
-
-                        ptrdiff_t end = (cur_col + 1) * B;
-
-                        if (cur_col == ip) {
-                            // This is diagonal block.
-                            // Capture its (transposed) value,
-                            // invert it and put the relevant row into fpp.
-                            for(int i = 0; i < B; ++i)
-                                for(int j = 0; j < B; ++j) v(i,j) = 0;
-
-                            for(int i = 0; i < B; ++i)
-                                for(; k[i] && k[i].col() < end; ++k[i])
-                                    v(k[i].col() % B, i) = k[i].value();
-
-                            invert(v, &fpp->val[ik]);
-                        } else {
-                            // This is off-diagonal block.
-                            // Just skip it.
-                            for(int i = 0; i < B; ++i)
-                                while(k[i] && k[i].col() < end) ++k[i];
-                        }
-
-                        // Get next column number.
-                        done = true;
-                        for(int i = 0; i < B; ++i) {
-                            if (k[i]) {
-                                ptrdiff_t col = k[i].col() / B;
-                                if (done) {
-                                    cur_col = col;
-                                    done = false;
-                                } else {
-                                    cur_col = std::min(cur_col, col);
-                                }
-                            }
-                        }
-                    }
-
-                    // Remote part
-                    k.clear();
-                    for(int i = 0; i < B; ++i) {
-                        k.push_back(backend::row_begin(K_rem, ik + i));
-
-                        if (k.back()) {
-                            ptrdiff_t col = k.back().col() / B;
-                            if (done) {
-                                cur_col = col;
-                                done = false;
-                            } else {
-                                cur_col = std::min(cur_col, col);
-                            }
-                        }
-                    }
-
-                    while (!done) {
-                        ++App_rem->ptr[ip+1];
-
-                        ptrdiff_t end = (cur_col + 1) * B;
-
-                        for(int i = 0; i < B; ++i)
-                            while(k[i] && k[i].col() < end) ++k[i];
-
-                        // Get next column number.
-                        done = true;
-                        for(int i = 0; i < B; ++i) {
-                            if (k[i]) {
-                                ptrdiff_t col = k[i].col() / B;
-                                if (done) {
-                                    cur_col = col;
-                                    done = false;
-                                } else {
-                                    cur_col = std::min(cur_col, col);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            App_loc->set_nonzeros(App_loc->scan_row_sizes());
-            App_rem->set_nonzeros(App_rem->scan_row_sizes());
-
-            auto scatter = std::make_shared<build_matrix>();
-            scatter->set_size(n, np);
-            scatter->set_nonzeros(np);
-            scatter->ptr[0] = 0;
-
-#pragma omp parallel
-            {
-                std::vector<row_iterator> k; k.reserve(B);
-
-#pragma omp for
-                for(ptrdiff_t ip = 0; ip < static_cast<ptrdiff_t>(np); ++ip) {
-                    ptrdiff_t ik = ip * B;
-                    bool      done = true;
-                    ptrdiff_t cur_col;
-
-                    value_type *d = &fpp->val[ik];
-
-                    // Local part
-                    ptrdiff_t head = App_loc->ptr[ip];
-                    k.clear();
-                    for(int i = 0; i < B; ++i) {
-                        k.push_back(backend::row_begin(K_loc, ik + i));
-
-                        if (k.back()) {
-                            ptrdiff_t col = k.back().col() / B;
-                            if (done) {
-                                cur_col = col;
-                                done = false;
-                            } else {
-                                cur_col = std::min(cur_col, col);
-                            }
-                        }
-                    }
-
-                    while (!done) {
-                        ptrdiff_t  end = (cur_col + 1) * B;
-                        value_type app = 0;
-
-                        for(int i = 0; i < B; ++i) {
-                            for(; k[i] && k[i].col() < end; ++k[i]) {
-                                if (k[i].col() % B == 0) {
-                                    app += d[i] * k[i].value();
-                                }
-                            }
-                        }
-
-                        App_loc->col[head] = cur_col;
-                        App_loc->val[head] = app;
-                        ++head;
-
-                        // Get next column number.
-                        done = true;
-                        for(int i = 0; i < B; ++i) {
-                            if (k[i]) {
-                                ptrdiff_t col = k[i].col() / B;
-                                if (done) {
-                                    cur_col = col;
-                                    done = false;
-                                } else {
-                                    cur_col = std::min(cur_col, col);
-                                }
-                            }
-                        }
-                    }
-
-                    // Remote part
-                    head = App_rem->ptr[ip];
-                    k.clear();
-                    for(int i = 0; i < B; ++i) {
-                        k.push_back(backend::row_begin(K_rem, ik + i));
-
-                        if (k.back()) {
-                            ptrdiff_t col = k.back().col() / B;
-                            if (done) {
-                                cur_col = col;
-                                done = false;
-                            } else {
-                                cur_col = std::min(cur_col, col);
-                            }
-                        }
-                    }
-
-                    while (!done) {
-                        ptrdiff_t  end = (cur_col + 1) * B;
-                        value_type app = 0;
-
-                        for(int i = 0; i < B; ++i) {
-                            for(; k[i] && k[i].col() < end; ++k[i]) {
-                                if (k[i].col() % B == 0) {
-                                    app += d[i] * k[i].value();
-                                }
-                            }
-                        }
-
-                        App_rem->col[head] = cur_col;
-                        App_rem->val[head] = app;
-                        ++head;
-
-                        // Get next column number.
-                        done = true;
-                        for(int i = 0; i < B; ++i) {
-                            if (k[i]) {
-                                ptrdiff_t col = k[i].col() / B;
-                                if (done) {
-                                    cur_col = col;
-                                    done = false;
-                                } else {
-                                    cur_col = std::min(cur_col, col);
-                                }
-                            }
-                        }
-                    }
-
-                    scatter->col[ip] = ip;
-                    scatter->val[ip] = math::identity<value_type>();
-
-                    ptrdiff_t nnz = ip;
-                    for(int i = 0; i < B; ++i) {
-                        if (i == 0) ++nnz;
-                        scatter->ptr[ik + i + 1] = nnz;
-                    }
-                }
-            }
-
-            auto App = std::make_shared<matrix>(comm, App_loc, App_rem);
-
-            P = std::make_shared<PPrecond>(comm, App, prm.pprecond, bprm);
-            S = std::make_shared<SPrecond>(comm, K,   prm.sprecond, bprm);
-
-            Fpp     = backend_type::copy_matrix(fpp, bprm);
-            Scatter = backend_type::copy_matrix(scatter, bprm);
-
-            rp = backend_type::create_vector(np, bprm);
-            xp = backend_type::create_vector(np, bprm);
-            rs = backend_type::create_vector(n, bprm);
+            Base::init(K, prm.pprecond, prm.sprecond,
+                    prm.block_size, prm.active_rows, weights(prm), bprm);
         }
-
-        // Inverts dense matrix A;
-        // Returns the first column of the inverted matrix.
-        void invert(multi_array<value_type, 2> &A, value_type *y)
-        {
-            const int B = prm.block_size;
-
-            // Perform LU-factorization of A in-place
-            for(int k = 0; k < B; ++k) {
-                value_type d = A(k,k);
-                assert(!math::is_zero(d));
-                for(int i = k+1; i < B; ++i) {
-                    A(i,k) /= d;
-                    for(int j = k+1; j < B; ++j)
-                        A(i,j) -= A(i,k) * A(k,j);
-                }
-            }
-
-            // Invert unit vector in-place.
-            // Lower triangular solve:
-            for(int i = 0; i < B; ++i) {
-                value_type b = static_cast<value_type>(i == 0);
-                for(int j = 0; j < i; ++j)
-                    b -= A(i,j) * y[j];
-                y[i] = b;
-            }
-
-            // Upper triangular solve:
-            for(int i = B; i --> 0; ) {
-                for(int j = i+1; j < B; ++j)
-                    y[i] -= A(i,j) * y[j];
-                y[i] /= A(i,i);
-            }
-        }
-
-    template <class P, class S>
-    friend std::ostream& operator<<(std::ostream &os, const cpr<P, S> &cpr);
 };
-
-template <class P, class S>
-std::ostream& operator<<(std::ostream &os, const cpr<P, S> &cpr) {
-    os << "CPR (two-stage preconditioner)\n"
-          "### Pressure preconditioner:\n"
-       << *cpr.P << "\n"
-          "### Global preconditioner:\n"
-       << *cpr.S << std::endl;
-    return os;
-}
 
 } // namespace mpi
 } // namespace amgcl

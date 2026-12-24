@@ -42,6 +42,11 @@ THE SOFTWARE.
 #include <amgcl/util.hpp>
 
 namespace amgcl {
+
+namespace mpi { namespace coarsening {
+template <class Backend> struct ruge_stuben;
+} }
+
 namespace coarsening {
 
 /// Classic Ruge-Stuben coarsening with direct interpolation.
@@ -104,16 +109,10 @@ struct ruge_stuben {
     template <class Matrix>
     std::tuple< std::shared_ptr<Matrix>, std::shared_ptr<Matrix> >
     transfer_operators(const Matrix &A) const {
-        typedef typename backend::value_type<Matrix>::type Val;
         typedef typename backend::col_type<Matrix>::type   Col;
         typedef typename backend::ptr_type<Matrix>::type   Ptr;
-        typedef typename math::scalar_of<Val>::type        Scalar;
 
         const size_t n = rows(A);
-
-        static const Scalar eps = amgcl::detail::eps<Scalar>(1);
-
-        static const Val zero = math::zero<Val>();
 
         std::vector<char> cf(n, 'U');
         backend::crs<char, Col, Ptr> S;
@@ -131,118 +130,7 @@ struct ruge_stuben {
 
         if (!nc) throw error::empty_level();
 
-        auto P = std::make_shared<Matrix>();
-        P->set_size(n, nc, true);
-
-        std::vector<Val> Amin, Amax;
-
-        if (prm.do_trunc) {
-            Amin.resize(n);
-            Amax.resize(n);
-        }
-
-#pragma omp parallel for
-        for(ptrdiff_t i = 0; i < static_cast<ptrdiff_t>(n); ++i) {
-            if (cf[i] == 'C') {
-                ++P->ptr[i + 1];
-                continue;
-            }
-
-            if (prm.do_trunc) {
-                Val amin = zero, amax = zero;
-
-                for(ptrdiff_t j = A.ptr[i], e = A.ptr[i + 1]; j < e; ++j) {
-                    if (!S.val[j] || cf[ A.col[j] ] != 'C') continue;
-
-                    amin = std::min(amin, A.val[j]);
-                    amax = std::max(amax, A.val[j]);
-                }
-
-                Amin[i] = (amin *= prm.eps_trunc);
-                Amax[i] = (amax *= prm.eps_trunc);
-
-                for(ptrdiff_t j = A.ptr[i], e = A.ptr[i + 1]; j < e; ++j) {
-                    if (!S.val[j] || cf[A.col[j]] != 'C') continue;
-
-                    if (A.val[j] < amin || amax < A.val[j])
-                        ++P->ptr[i + 1];
-                }
-            } else {
-                for(ptrdiff_t j = A.ptr[i], e = A.ptr[i + 1]; j < e; ++j)
-                    if (S.val[j] && cf[A.col[j]] == 'C')
-                        ++P->ptr[i + 1];
-            }
-        }
-
-        P->set_nonzeros(P->scan_row_sizes());
-
-#pragma omp parallel for
-        for(ptrdiff_t i = 0; i < static_cast<ptrdiff_t>(n); ++i) {
-            ptrdiff_t row_head = P->ptr[i];
-
-            if (cf[i] == 'C') {
-                P->col[row_head] = cidx[i];
-                P->val[row_head] = math::identity<Val>();
-                continue;
-            }
-
-            Val dia   = zero;
-            Val a_num = zero, a_den = zero;
-            Val b_num = zero, b_den = zero;
-            Val d_neg = zero, d_pos = zero;
-
-            for(ptrdiff_t j = A.ptr[i], e = A.ptr[i + 1]; j < e; ++j) {
-                ptrdiff_t c = A.col[j];
-                Val  v = A.val[j];
-
-                if (c == i) {
-                    dia = v;
-                    continue;
-                }
-
-                if (v < zero) {
-                    a_num += v;
-                    if (S.val[j] && cf[c] == 'C') {
-                        a_den += v;
-                        if (prm.do_trunc && Amin[i] < v) d_neg += v;
-                    }
-                } else {
-                    b_num += v;
-                    if (S.val[j] && cf[c] == 'C') {
-                        b_den += v;
-                        if (prm.do_trunc && v < Amax[i]) d_pos += v;
-                    }
-                }
-            }
-
-            Scalar cf_neg = 1;
-            Scalar cf_pos = 1;
-
-            if (prm.do_trunc) {
-                if (math::norm(static_cast<Val>(a_den - d_neg)) > eps)
-                    cf_neg = math::norm(a_den) / math::norm(static_cast<Val>(a_den - d_neg));
-
-                if (math::norm(static_cast<Val>(b_den - d_pos)) > eps)
-                    cf_pos = math::norm(b_den) / math::norm(static_cast<Val>(b_den - d_pos));
-            }
-
-            if (zero < b_num && math::norm(b_den) < eps) dia += b_num;
-
-            Scalar alpha = math::norm(a_den) > eps ? -cf_neg * math::norm(a_num) / (math::norm(dia) * math::norm(a_den)) : 0;
-            Scalar beta  = math::norm(b_den) > eps ? -cf_pos * math::norm(b_num) / (math::norm(dia) * math::norm(b_den)) : 0;
-
-            for(ptrdiff_t j = A.ptr[i], e = A.ptr[i + 1]; j < e; ++j) {
-                ptrdiff_t c = A.col[j];
-                Val  v = A.val[j];
-
-                if (!S.val[j] || cf[c] != 'C') continue;
-                if (prm.do_trunc && Amin[i] <= v && v <= Amax[i]) continue;
-
-                P->col[row_head] = cidx[c];
-                P->val[row_head] = (v < zero ? alpha : beta) * v;
-                ++row_head;
-            }
-        }
+        auto P = interpolation(A, S, cf, cidx, nc);
         AMGCL_TOC("interpolation");
 
         return std::make_tuple(P, transpose(*P));
@@ -265,6 +153,143 @@ struct ruge_stuben {
     }
 
     private:
+        // The distributed version reuses the local splitting and the
+        // interpolation.
+        template <class B>
+        friend struct amgcl::mpi::coarsening::ruge_stuben;
+
+        // Direct interpolation from the strong coarse neighbors.
+        template <class Matrix, class Connections>
+        std::shared_ptr<Matrix> interpolation(
+                const Matrix &A, const Connections &S, const std::vector<char> &cf,
+                const std::vector<ptrdiff_t> &cidx, size_t nc
+                ) const
+        {
+            typedef typename backend::value_type<Matrix>::type Val;
+            typedef typename math::scalar_of<Val>::type        Scalar;
+
+            const size_t n = rows(A);
+
+            static const Scalar eps = amgcl::detail::eps<Scalar>(1);
+
+            static const Val zero = math::zero<Val>();
+
+            auto P = std::make_shared<Matrix>();
+            P->set_size(n, nc, true);
+
+            std::vector<Val> Amin, Amax;
+
+            if (prm.do_trunc) {
+                Amin.resize(n);
+                Amax.resize(n);
+            }
+
+#pragma omp parallel for
+            for(ptrdiff_t i = 0; i < static_cast<ptrdiff_t>(n); ++i) {
+                if (cf[i] == 'C') {
+                    ++P->ptr[i + 1];
+                    continue;
+                }
+
+                if (prm.do_trunc) {
+                    Val amin = zero, amax = zero;
+
+                    for(ptrdiff_t j = A.ptr[i], e = A.ptr[i + 1]; j < e; ++j) {
+                        if (!S.val[j] || cf[ A.col[j] ] != 'C') continue;
+
+                        amin = std::min(amin, A.val[j]);
+                        amax = std::max(amax, A.val[j]);
+                    }
+
+                    Amin[i] = (amin *= prm.eps_trunc);
+                    Amax[i] = (amax *= prm.eps_trunc);
+
+                    for(ptrdiff_t j = A.ptr[i], e = A.ptr[i + 1]; j < e; ++j) {
+                        if (!S.val[j] || cf[A.col[j]] != 'C') continue;
+
+                        if (A.val[j] < amin || amax < A.val[j])
+                            ++P->ptr[i + 1];
+                    }
+                } else {
+                    for(ptrdiff_t j = A.ptr[i], e = A.ptr[i + 1]; j < e; ++j)
+                        if (S.val[j] && cf[A.col[j]] == 'C')
+                            ++P->ptr[i + 1];
+                }
+            }
+
+            P->set_nonzeros(P->scan_row_sizes());
+
+#pragma omp parallel for
+            for(ptrdiff_t i = 0; i < static_cast<ptrdiff_t>(n); ++i) {
+                ptrdiff_t row_head = P->ptr[i];
+
+                if (cf[i] == 'C') {
+                    P->col[row_head] = cidx[i];
+                    P->val[row_head] = math::identity<Val>();
+                    continue;
+                }
+
+                Val dia   = zero;
+                Val a_num = zero, a_den = zero;
+                Val b_num = zero, b_den = zero;
+                Val d_neg = zero, d_pos = zero;
+
+                for(ptrdiff_t j = A.ptr[i], e = A.ptr[i + 1]; j < e; ++j) {
+                    ptrdiff_t c = A.col[j];
+                    Val  v = A.val[j];
+
+                    if (c == i) {
+                        dia = v;
+                        continue;
+                    }
+
+                    if (v < zero) {
+                        a_num += v;
+                        if (S.val[j] && cf[c] == 'C') {
+                            a_den += v;
+                            if (prm.do_trunc && Amin[i] < v) d_neg += v;
+                        }
+                    } else {
+                        b_num += v;
+                        if (S.val[j] && cf[c] == 'C') {
+                            b_den += v;
+                            if (prm.do_trunc && v < Amax[i]) d_pos += v;
+                        }
+                    }
+                }
+
+                Scalar cf_neg = 1;
+                Scalar cf_pos = 1;
+
+                if (prm.do_trunc) {
+                    if (math::norm(static_cast<Val>(a_den - d_neg)) > eps)
+                        cf_neg = math::norm(a_den) / math::norm(static_cast<Val>(a_den - d_neg));
+
+                    if (math::norm(static_cast<Val>(b_den - d_pos)) > eps)
+                        cf_pos = math::norm(b_den) / math::norm(static_cast<Val>(b_den - d_pos));
+                }
+
+                if (zero < b_num && math::norm(b_den) < eps) dia += b_num;
+
+                Scalar alpha = math::norm(a_den) > eps ? -cf_neg * math::norm(a_num) / (math::norm(dia) * math::norm(a_den)) : 0;
+                Scalar beta  = math::norm(b_den) > eps ? -cf_pos * math::norm(b_num) / (math::norm(dia) * math::norm(b_den)) : 0;
+
+                for(ptrdiff_t j = A.ptr[i], e = A.ptr[i + 1]; j < e; ++j) {
+                    ptrdiff_t c = A.col[j];
+                    Val  v = A.val[j];
+
+                    if (!S.val[j] || cf[c] != 'C') continue;
+                    if (prm.do_trunc && Amin[i] <= v && v <= Amax[i]) continue;
+
+                    P->col[row_head] = cidx[c];
+                    P->val[row_head] = (v < zero ? alpha : beta) * v;
+                    ++row_head;
+                }
+            }
+
+            return P;
+        }
+
         //-------------------------------------------------------------------
         // On return S will hold both strong connection matrix (in S.val, which
         // is piggybacking A.ptr and A.col), and its transposition (in S.ptr

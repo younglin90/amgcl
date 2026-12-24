@@ -370,6 +370,26 @@ class comm_pattern {
             AMGCL_TOC("MPI Wait");
         }
 
+        /// Exchange in the opposite direction: ghosts are sent to their owners.
+        /**
+         * Receives send.count() values corresponding to send.col.
+         */
+        template <typename T>
+        void reverse_exchange(const T *ghost_val, T *owner_val) const {
+            for(size_t i = 0; i < send.nbr.size(); ++i)
+                MPI_Irecv(&owner_val[send.ptr[i]], send.ptr[i+1] - send.ptr[i],
+                        datatype<T>(), send.nbr[i], tag_exc_vals, comm, &send.req[i]);
+
+            for(size_t i = 0; i < recv.nbr.size(); ++i)
+                MPI_Isend(const_cast<T*>(&ghost_val[recv.ptr[i]]), recv.ptr[i+1] - recv.ptr[i],
+                        datatype<T>(), recv.nbr[i], tag_exc_vals, comm, &recv.req[i]);
+
+            AMGCL_TIC("MPI Wait");
+            MPI_Waitall(send.req.size(), send.req.data(), MPI_STATUSES_IGNORE);
+            MPI_Waitall(recv.req.size(), recv.req.data(), MPI_STATUSES_IGNORE);
+            AMGCL_TOC("MPI Wait");
+        }
+
         communicator mpi_comm() const {
             return comm;
         }
@@ -640,6 +660,19 @@ class distributed_matrix {
 
             if (C->needs_remote())
                 backend::spmv(alpha, *A_rem, *C->x_rem, one, y);
+        }
+
+        /// r = f - A_rem x: moves the known contributions of other processes to the right-hand side.
+        template <class Vec1, class Vec2, class Vec3>
+        void remote_residual(const Vec1 &f, const Vec2 &x, Vec3 &r) const {
+            const auto one = math::identity<scalar_type>();
+
+            C->start_exchange(x);
+            backend::copy(f, r);
+            C->finish_exchange();
+
+            if (C->needs_remote())
+                backend::spmv(-one, *A_rem, *C->x_rem, one, r);
         }
 
         template <class Vec1, class Vec2, class Vec3>

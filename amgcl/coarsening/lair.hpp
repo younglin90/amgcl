@@ -42,6 +42,11 @@ THE SOFTWARE.
 #include <amgcl/util.hpp>
 
 namespace amgcl {
+
+namespace mpi { namespace coarsening {
+template <class Backend> struct lair;
+} }
+
 namespace coarsening {
 
 /// Local approximate ideal restriction (lAIR).
@@ -175,6 +180,10 @@ struct lair {
     }
 
     private:
+        // The distributed version reuses the interpolation and the restriction.
+        template <class B>
+        friend struct amgcl::mpi::coarsening::lair;
+
         // Pseudorandom weight that does not depend on the number of threads.
         static uint32_t hash(uint64_t i) {
             i = (i ^ (i >> 30)) * UINT64_C(0xbf58476d1ce4e5b9);

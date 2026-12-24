@@ -39,6 +39,7 @@ THE SOFTWARE.
 #include <amgcl/coarsening/detail/galerkin.hpp>
 #include <amgcl/mpi/util.hpp>
 #include <amgcl/mpi/distributed_matrix.hpp>
+#include <amgcl/mpi/coarsening/detail/galerkin.hpp>
 #include <amgcl/mpi/coarsening/pmis.hpp>
 
 namespace amgcl {
@@ -197,6 +198,18 @@ struct smoothed_aggregation {
             ) const
     {
         return amgcl::coarsening::detail::galerkin(A, P, R);
+    }
+
+    /// Same as above, but reuses the sparsity patterns saved in the workspace.
+    std::shared_ptr< distributed_matrix<Backend> >
+    coarse_operator(
+            const distributed_matrix<Backend> &A,
+            const distributed_matrix<Backend> &P,
+            const distributed_matrix<Backend> &R,
+            detail::galerkin_workspace<Backend> &w
+            ) const
+    {
+        return w(A, P, R);
     }
 
 };
