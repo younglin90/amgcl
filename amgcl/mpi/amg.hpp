@@ -336,6 +336,10 @@ class amg {
                     const backend_params &bprm
                     )
             {
+                // The coarse operator is not sorted by the matrix product,
+                // and some smoothers (e.g. ILU) rely on the sorted rows.
+                sort_rows(*A);
+
                 if (relax) {
                     relax = std::make_shared<Relaxation>(*A, prm.relax, bprm);
                 }
