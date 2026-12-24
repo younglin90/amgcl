@@ -34,6 +34,7 @@ THE SOFTWARE.
 #include <amgcl/adapter/block_matrix.hpp>
 #include <amgcl/backend/builtin.hpp>
 #include <amgcl/value_type/interface.hpp>
+#include <amgcl/coarsening/detail/galerkin.hpp>
 
 namespace amgcl {
 namespace coarsening {
@@ -109,6 +110,14 @@ struct as_scalar {
         std::shared_ptr<Matrix>
         coarse_operator(const Matrix &A, const Matrix &P, const Matrix &R) const {
             return base.coarse_operator(A, P, R);
+        }
+
+        template <class Matrix>
+        std::shared_ptr<Matrix>
+        coarse_operator(const Matrix &A, const Matrix &P, const Matrix &R,
+                detail::galerkin_workspace<Matrix> &w) const
+        {
+            return base.coarse_operator(A, P, R, w);
         }
     };
 };

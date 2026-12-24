@@ -214,6 +214,32 @@ struct wrapper {
         }
     }
 
+    template <class Matrix>
+    std::shared_ptr<Matrix>
+    coarse_operator(const Matrix &A, const Matrix &P, const Matrix &R,
+            amgcl::coarsening::detail::galerkin_workspace<Matrix> &w) const
+    {
+        switch(c) {
+
+#define AMGCL_RUNTIME_COARSENING(t) \
+            case t: \
+                if (as_scalar) { \
+                    return make_coarse<amgcl::coarsening::as_scalar<amgcl::coarsening::t>::type>(A, P, R, w); \
+                } \
+                return make_coarse<amgcl::coarsening::t>(A, P, R, w)
+
+            AMGCL_RUNTIME_COARSENING(ruge_stuben);
+            AMGCL_RUNTIME_COARSENING(aggregation);
+            AMGCL_RUNTIME_COARSENING(smoothed_aggregation);
+            AMGCL_RUNTIME_COARSENING(smoothed_aggr_emin);
+
+#undef AMGCL_RUNTIME_COARSENING
+
+            default:
+                throw std::invalid_argument("Unsupported coarsening type");
+        }
+    }
+
     template <template <class> class Coarsening>
     typename std::enable_if<
         backend::coarsening_is_supported<Backend, Coarsening>::value,
@@ -288,6 +314,28 @@ struct wrapper {
         std::shared_ptr<Matrix>
     >::type
     make_coarse(const Matrix&, const Matrix&, const Matrix&) const {
+        throw std::logic_error("The coarsening is not supported by the backend");
+    }
+
+    template <template <class> class Coarsening, class Matrix>
+    typename std::enable_if<
+        backend::coarsening_is_supported<Backend, Coarsening>::value,
+        std::shared_ptr<Matrix>
+    >::type
+    make_coarse(const Matrix &A, const Matrix &P, const Matrix &R,
+            amgcl::coarsening::detail::galerkin_workspace<Matrix> &w) const
+    {
+        return static_cast<Coarsening<Backend>*>(handle)->coarse_operator(A, P, R, w);
+    }
+
+    template <template <class> class Coarsening, class Matrix>
+    typename std::enable_if<
+        !backend::coarsening_is_supported<Backend, Coarsening>::value,
+        std::shared_ptr<Matrix>
+    >::type
+    make_coarse(const Matrix&, const Matrix&, const Matrix&,
+            amgcl::coarsening::detail::galerkin_workspace<Matrix>&) const
+    {
         throw std::logic_error("The coarsening is not supported by the backend");
     }
 };

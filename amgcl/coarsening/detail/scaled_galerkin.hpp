@@ -50,6 +50,21 @@ std::shared_ptr<Matrix> scaled_galerkin(
         return a;
 }
 
+/// Scaled Galerkin operator that reuses the saved sparsity patterns.
+template <class Matrix>
+std::shared_ptr<Matrix> scaled_galerkin(
+        const Matrix &A,
+        const Matrix &P,
+        const Matrix &R,
+        float s,
+        galerkin_workspace<Matrix> &w
+        )
+{
+        auto a = galerkin(A, P, R, w);
+        scale(*a, s);
+        return a;
+}
+
 } // namespace detail
 } // namespace coarsening
 } // namespace amgcl

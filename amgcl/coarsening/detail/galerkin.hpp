@@ -46,6 +46,63 @@ std::shared_ptr<Matrix> galerkin(
     return product(R, *product(A, P));
 }
 
+/// Results of the previous Galerkin product.
+/**
+ * Allows to skip the symbolic part of the product when the hierarchy is rebuilt
+ * for a matrix with the same sparsity pattern.
+ */
+template <class Matrix>
+struct galerkin_workspace {
+    std::shared_ptr<Matrix> AP;
+    std::shared_ptr<Matrix> RAP;
+
+    galerkin_workspace() {}
+
+    // The matrices are updated in place, so they are never shared by copies.
+    galerkin_workspace(const galerkin_workspace&) {}
+
+    galerkin_workspace& operator=(const galerkin_workspace&) {
+        AP.reset();
+        RAP.reset();
+        return *this;
+    }
+
+    // The coarse matrix may only be overwritten when it is not used by anyone
+    // except for the workspace itself and the hierarchy level it belongs to.
+    bool reusable() const {
+        return AP && RAP && RAP.use_count() <= 2;
+    }
+};
+
+/// Galerkin operator that reuses the sparsity patterns saved in the workspace.
+/**
+ * The patterns are verified during the numeric product. When the workspace is
+ * empty, or when any of the patterns has changed, the full product is computed
+ * and saved to the workspace.
+ *
+ * \note The returned matrix is owned by the workspace, and its values are
+ * overwritten by the next call. Its rows are sorted.
+ */
+template <class Matrix>
+std::shared_ptr<Matrix> galerkin(
+        const Matrix &A, const Matrix &P, const Matrix &R,
+        galerkin_workspace<Matrix> &w
+        )
+{
+    if (!w.reusable() ||
+            !backend::spgemm_numeric(A, P, *w.AP) ||
+            !backend::spgemm_numeric(R, *w.AP, *w.RAP)
+            )
+    {
+        w.RAP.reset();
+        w.AP  = product(A, P);
+        w.RAP = product(R, *w.AP);
+        sort_rows(*w.RAP);
+    }
+
+    return w.RAP;
+}
+
 } // namespace detail
 } // namespace coarsening
 } // namespace amgcl
