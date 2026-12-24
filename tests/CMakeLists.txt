@@ -139,6 +139,13 @@ if (AMGCL_HAVE_PYTHON AND NOT WIN32)
 endif()
 
 if (TARGET mpi_target)
+    # Let Open MPI (4 and 5) start more processes than there are cores.
+    # The variables are ignored by the other MPI implementations.
+    set(mpi_test_env
+        "OMP_NUM_THREADS=1"
+        "OMPI_MCA_rmaps_base_oversubscribe=1"
+        "PRTE_MCA_rmaps_default_mapping_policy=:oversubscribe"
+        )
     foreach(name rebuild krylov)
         add_executable(test_mpi_${name} test_mpi_${name}.cpp)
         target_link_libraries(test_mpi_${name} amgcl mpi_target)
@@ -149,7 +156,7 @@ if (TARGET mpi_target)
                 )
             set_tests_properties(test_mpi_${name}_np${np} PROPERTIES
                 PROCESSORS ${np}
-                ENVIRONMENT "OMP_NUM_THREADS=1"
+                ENVIRONMENT "${mpi_test_env}"
                 )
         endforeach()
     endforeach()
