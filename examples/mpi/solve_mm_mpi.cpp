@@ -242,7 +242,7 @@ int main(int argc, char *argv[]) {
          po::value<amgcl::runtime::mpi::direct::type>(&direct_solver)->default_value(direct_solver),
          "skyline_lu"
 #ifdef AMGCL_HAVE_PASTIX
-         ", pastix"
+         ", dpastix, spastix"
 #endif
         )
         (

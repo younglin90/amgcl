@@ -149,7 +149,7 @@ int main(int argc, char *argv[]) {
          ", eigen_splu"
 #endif
 #ifdef AMGCL_HAVE_PASTIX
-         ", pastix"
+         ", dpastix, spastix"
 #endif
         )
         (
