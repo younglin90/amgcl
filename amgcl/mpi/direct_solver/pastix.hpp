@@ -30,23 +30,49 @@ THE SOFTWARE.
 \author Denis Demidov <dennis.demidov@gmail.com>
 \brief  Wrapper for PaStiX distributed sparse solver.
 
-See http://pastix.gforge.inria.fr
+Both PaStiX 5 and PaStiX 6 (6.3 or newer) are supported.
+See https://gitlab.inria.fr/solverstack/pastix
 */
+
+// PaStiX 6 keeps most of its headers in a subfolder.
+#ifndef AMGCL_PASTIX_VERSION
+#  if defined(__has_include)
+#    if __has_include(<pastix/config.h>)
+#      define AMGCL_PASTIX_VERSION 6
+#    endif
+#  endif
+#  ifndef AMGCL_PASTIX_VERSION
+#    define AMGCL_PASTIX_VERSION 5
+#  endif
+#endif
 
 #ifdef _OPENMP
 #  include <omp.h>
 #endif
 
+#include <algorithm>
+#include <cstdlib>
+#include <stdexcept>
+#include <string>
 #include <type_traits>
+#include <vector>
 
 #include <amgcl/util.hpp>
 #include <amgcl/backend/builtin.hpp>
 #include <amgcl/mpi/util.hpp>
 #include <amgcl/mpi/direct_solver/solver_base.hpp>
 
+#if AMGCL_PASTIX_VERSION >= 6
+#  include <pastix.h>
+#  include <spm.h>
+#  if SPM_VERSION_MAJOR < 1 || (SPM_VERSION_MAJOR == 1 && SPM_VERSION_MINOR < 2)
+#    error PaStiX 6.3 or newer is required!
+#  endif
+#else
 extern "C" {
 #include <pastix.h>
 }
+#endif
 
 namespace amgcl {
 namespace mpi {
@@ -54,7 +80,16 @@ namespace direct {
 
 /// Provides distributed direct solver interface for pastix solver.
 /**
- * \sa http://pastix.gforge.inria.fr, \cite Henon2002
+ * The matrix is solved on a single process when Distrib is false. Otherwise it
+ * is distributed so that each process gets about max_rows_per_process rows.
+ * The latter needs PaStiX 6 to be built with MPI support (PASTIX_WITH_MPI).
+ * Without it, the matrix is always solved on a single process. The distributed
+ * solver only uses several threads per process when MPI is initialized with
+ * MPI_THREAD_MULTIPLE (see mpi::init_thread).
+ *
+ * PaStiX 5 only works with matrices with a symmetric sparsity pattern.
+ *
+ * \sa https://gitlab.inria.fr/solverstack/pastix, \cite Henon2002
  */
 template <typename value_type, bool Distrib=false>
 class pastix : public solver_base< value_type, pastix<value_type, Distrib> > {
@@ -100,9 +135,143 @@ class pastix : public solver_base< value_type, pastix<value_type, Distrib> > {
         }
 
         int comm_size(int n) const {
+#if AMGCL_PASTIX_VERSION >= 6 && !defined(PASTIX_WITH_MPI)
+            // The library is not able to use more than one process.
+            (void)n;
+            return 1;
+#else
             return Distrib ? (n + prm.max_rows_per_process - 1) / prm.max_rows_per_process : 1;
+#endif
         }
 
+#if AMGCL_PASTIX_VERSION >= 6
+        pastix(const pastix&) = delete;
+        pastix& operator=(const pastix&) = delete;
+
+        void init(communicator C, const build_matrix &A) {
+#ifdef PASTIX_WITH_MPI
+            MPI_Comm comm = C;
+#else
+            const int comm = 0;
+#endif
+            // Initialize parameters with default values:
+            pastixInitParam(iparm, dparm);
+
+#ifdef NDEBUG
+            iparm[IPARM_VERBOSE        ] = PastixVerboseNot;
+#else
+            iparm[IPARM_VERBOSE        ] = PastixVerboseYes;
+#endif
+            iparm[IPARM_FACTORIZATION  ] = PastixFactLU;
+            // The matrix in the CSR format is its transpose in the CSC format:
+            iparm[IPARM_TRANSPOSE_SOLVE] = PastixTrans;
+            iparm[IPARM_THREAD_NBR     ] = num_threads(C);
+            // The multithreaded version of Scotch binds the calling thread to a
+            // core, which slows down everything that runs after the setup.
+            iparm[IPARM_SCOTCH_MT      ] = 0;
+
+            // By default, the threads of each process are bound to the same first
+            // cores of the node. Leave the placement to MPI and OpenMP instead.
+            std::vector<int> unbound(iparm[IPARM_THREAD_NBR], -1);
+            pastixInitWithAffinity(&pastix_data, comm, iparm, dparm, unbound.data());
+
+            nrows = A.nrows;
+
+            spmInitDist(&spm, comm);
+
+            spm.mtxtype    = SpmGeneral;
+            spm.flttype    = std::is_same<value_type, float>::value ? SpmFloat : SpmDouble;
+            spm.fmttype    = SpmCSC;
+            spm.baseval    = 0;
+            spm.n          = A.nrows;
+            spm.nnz        = A.nnz;
+            spm.dof        = 1;
+            spm.replicated = C.size == 1;
+
+            spmUpdateComputedFields(&spm);
+            spmAlloc(&spm);
+
+            std::copy(A.ptr, A.ptr + A.nrows + 1, spm.colptr);
+            std::copy(A.col, A.col + A.nnz, spm.rowptr);
+            std::copy(A.val, A.val + A.nnz, static_cast<value_type*>(spm.values));
+
+            if (C.size > 1) {
+                std::vector<int> domain = C.exclusive_sum(nrows);
+                for(int i = 0; i < nrows; ++i)
+                    spm.loc2glob[i] = domain[C.rank] + i;
+            }
+
+            // PaStiX needs sorted columns and a symmetric pattern:
+            spmatrix_t fixed;
+            if (spmCheckAndCorrect(&spm, &fixed)) {
+                spmExit(&spm);
+                spm = fixed;
+            }
+
+            check(pastix_task_analyze(pastix_data, &spm), "analysis");
+            check(pastix_task_numfact(pastix_data, &spm), "factorization");
+
+            // PaStiX refers to the distribution of the matrix during the
+            // solution, but has its own copy of the values.
+            std::free(spm.values);
+            spm.values = NULL;
+        }
+
+        /// Cleans up internal PaStiX data.
+        ~pastix() {
+            if (pastix_data) {
+                pastixFinalize(&pastix_data);
+                spmExit(&spm);
+            }
+        }
+
+        /// Solves the problem for the given right-hand side.
+        /**
+         * \param rhs The right-hand side.
+         * \param x   The solution.
+         */
+        template <class Vec1, class Vec2>
+        void solve(const Vec1 &rhs, Vec2 &x) const {
+            for(int i = 0; i < nrows; ++i) x[i] = rhs[i];
+            check(pastix_task_solve(pastix_data, nrows, 1, &x[0], nrows), "solution");
+        }
+    private:
+        typedef solver_base< value_type, pastix<value_type, Distrib> > Base;
+        params prm;
+
+        int nrows;
+
+        // Pastix internal data.
+        mutable pastix_data_t *pastix_data;
+
+        // Pastix parameters
+        pastix_int_t iparm[IPARM_SIZE];
+        double       dparm[DPARM_SIZE];
+
+        // The (transposed) matrix
+        spmatrix_t spm;
+
+        static int num_threads(communicator comm) {
+#ifdef _OPENMP
+            if (comm.size > 1) {
+                // The threads of a distributed solver exchange messages.
+                int provided;
+                MPI_Query_thread(&provided);
+                if (provided < MPI_THREAD_MULTIPLE) return 1;
+            }
+            return omp_get_max_threads();
+#else
+            (void)comm;
+            return 1;
+#endif
+        }
+
+        static void check(int rc, const char *stage) {
+            if (rc != PASTIX_SUCCESS)
+                throw std::runtime_error(std::string("PaStiX error during ")
+                        + stage + ": " + std::to_string(rc));
+        }
+#else
         void init(communicator C, const build_matrix &A) {
             comm = C;
             nrows = A.nrows;
@@ -234,6 +403,7 @@ class pastix : public solver_base< value_type, pastix<value_type, Distrib> > {
                         );
             }
         }
+#endif
 };
 
 } // namespace direct

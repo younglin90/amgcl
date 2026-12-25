@@ -247,7 +247,23 @@ if (Scotch_FOUND)
     target_compile_definitions(scotch_target INTERFACE AMGCL_HAVE_SCOTCH)
 endif()
 
-if (Pastix_INCLUDES AND Scotch_FOUND AND BLAS_FOUND AND PTHREAD_LIBRARY AND BZ2_LIBRARY)
+if (Pastix_FOUND AND Pastix_VERSION EQUAL 6)
+    add_library(pastix_target INTERFACE)
+    target_include_directories(pastix_target INTERFACE ${Pastix_INCLUDES})
+    target_link_libraries(pastix_target INTERFACE ${Pastix_LIBRARIES})
+    target_compile_definitions(pastix_target INTERFACE AMGCL_HAVE_PASTIX)
+
+    if (Pastix_LIBRARIES MATCHES "libpastix\\.a")
+        # The static library does not know its dependencies.
+        find_library(LAPACKE_LIBRARY lapacke)
+        foreach(lib LAPACKE_LIBRARY Scotch_LIBRARIES BLAS_LIBRARIES HWLOC_LIBRARY PTHREAD_LIBRARY)
+            if (${lib})
+                target_link_libraries(pastix_target INTERFACE ${${lib}})
+            endif()
+        endforeach()
+        target_link_libraries(pastix_target INTERFACE m)
+    endif()
+elseif (Pastix_INCLUDES AND Scotch_FOUND AND BLAS_FOUND AND PTHREAD_LIBRARY AND BZ2_LIBRARY)
     add_library(pastix_target INTERFACE)
     target_include_directories(pastix_target INTERFACE
         ${Pastix_INCLUDES}
