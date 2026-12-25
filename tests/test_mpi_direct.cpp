@@ -37,6 +37,20 @@ template <class T> struct pastix_all : amgcl::mpi::direct::pastix<T, true> {
 };
 #endif
 
+// Uses the inverse matrix with a few processes.
+template <class T> struct skyline_inverse : amgcl::mpi::direct::skyline_lu<T> {
+    typedef amgcl::mpi::direct::skyline_lu<T> Base;
+
+    template <class Matrix>
+    skyline_inverse(amgcl::mpi::communicator comm, const Matrix &A) : Base(comm, A, params()) {}
+
+    static typename Base::params params() {
+        typename Base::params p;
+        p.inverse = true;
+        return p;
+    }
+};
+
 // PaStiX 5 only works with a symmetric sparsity pattern.
 #if defined(AMGCL_HAVE_PASTIX) && AMGCL_PASTIX_VERSION < 6
 static const bool symmetric_pattern = true;
@@ -138,6 +152,8 @@ int main(int argc, char *argv[]) {
             test<skyline_lu, float >(world, "float",  n + 1, n, holes, 1e-4);
             test<skyline_lu, std::complex<double> >(world, "complex", n + 1, n, holes, 1e-12);
             test<skyline_lu, amgcl::static_matrix<double, 3, 3> >(world, "blocks", n + 1, n, holes, 1e-12);
+            test<skyline_inverse, double>(world, "inverse, double", n + 1, n, holes, 1e-12);
+            test<skyline_inverse, amgcl::static_matrix<double, 3, 3> >(world, "inverse, blocks", n + 1, n, holes, 1e-12);
 #ifdef AMGCL_HAVE_EIGEN
             test<amgcl::mpi::direct::eigen_splu, double>(world, "eigen_splu", n + 1, n, holes, 1e-12);
 #endif

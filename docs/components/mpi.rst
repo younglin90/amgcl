@@ -62,8 +62,10 @@ with the number of processes:
   those only keeps its own rows of the inverse matrix, otherwise the triangular
   solution is repeated by each of the processes. The latter is why the default
   value of ``coarse_enough`` is 1000 (divided by the block size) instead of 3000
-  used in the shared memory. The ``eigen_splu`` and ``cudss`` solvers gather the
-  problem on a single process.
+  used in the shared memory. Set ``direct.inverse`` to ``true`` to use the inverse
+  matrix with a few processes too. Its setup is more expensive, so this only pays
+  off when the preconditioner is reused for dozens of right-hand sides. The
+  ``eigen_splu`` and ``cudss`` solvers gather the problem on a single process.
 
 * The coarse levels are merged to a smaller number of processes, so that the
   number of messages does not grow when the local domains get tiny. This is

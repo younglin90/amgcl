@@ -34,17 +34,19 @@ The matrix is replicated on all of the processes that own its rows, so the
 solution only needs a single collective operation, and no process has to wait
 for the others. When there are enough processes, each of those also computes its
 own rows of the inverse matrix, and the solution is reduced to a product with a
-dense n/p by n matrix.
+dense n/p by n matrix. This may be requested for a few processes as well.
 */
 
 #include <mpi.h>
 
 #include <memory>
+#include <string>
 #include <vector>
 #include <algorithm>
 
 #include <amgcl/backend/builtin.hpp>
 #include <amgcl/solver/skyline_lu.hpp>
+#include <amgcl/util.hpp>
 #include <amgcl/mpi/util.hpp>
 #include <amgcl/mpi/distributed_matrix.hpp>
 
@@ -57,9 +59,34 @@ template <typename value_type>
 class skyline_lu {
     public:
         typedef amgcl::solver::skyline_lu<value_type> Solver;
-        typedef typename Solver::params params;
         typedef typename math::rhs_of<value_type>::type rhs_type;
         typedef backend::crs<value_type> build_matrix;
+
+        struct params {
+            /// Use the inverse matrix whenever it makes the solution faster.
+            /**
+             * By default the inverse is only used when it is also cheap to
+             * compute, that is, with enough processes. With just a few of
+             * those its setup takes as long as dozens of linear solver runs
+             * save, so this should only be enabled when the preconditioner is
+             * reused for many right-hand sides.
+             */
+            bool inverse;
+
+            params() : inverse(false) {}
+
+#ifndef AMGCL_NO_BOOST
+            params(const boost::property_tree::ptree &p)
+                : AMGCL_PARAMS_IMPORT_VALUE(p, inverse)
+            {
+                check_params(p, {"inverse"});
+            }
+
+            void get(boost::property_tree::ptree &p, const std::string &path) const {
+                AMGCL_PARAMS_EXPORT_VALUE(p, path, inverse);
+            }
+#endif
+        };
 
         /// The matrix strip owned by the process has global column numbers.
         skyline_lu(communicator comm, const build_matrix &A, const params &prm = params())
@@ -225,7 +252,7 @@ class skyline_lu {
             MPI_Allgatherv(A.val, nnz, datatype<value_type>(),
                     G.val, nnz_cnt.data(), nnz_dsp.data(), datatype<value_type>(), c);
 
-            S = std::make_shared<Solver>(G, prm, team(c));
+            S = std::make_shared<Solver>(G, typename Solver::params(), team(c));
 
             loc.resize(n);
             glob_f.resize(N);
@@ -233,9 +260,12 @@ class skyline_lu {
             // A row of the inverse matrix costs about as much as a single
             // solution with the factors, so the inverse only pays off when each
             // process has a couple of dozens of rows, and has less work to do.
+            // The user may ask for it as long as there is less work to do.
             const int max_rows = *std::max_element(cnt.begin(), cnt.end());
-            if (size > 1 && max_rows <= 64 &&
-                    2 * static_cast<size_t>(max_rows) * N <= S->nonzeros())
+            const size_t work = static_cast<size_t>(max_rows) * N;
+            if (size > 1 && (prm.inverse
+                        ? work <= S->nonzeros()
+                        : max_rows <= 64 && 2 * work <= S->nonzeros()))
             {
                 inverse = S->inverse_rows(beg, beg + n);
                 S.reset();

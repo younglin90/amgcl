@@ -134,6 +134,87 @@ struct halo_buffers<Vector, rhs_type,
 };
 #endif
 
+/// Adds the contribution of the ghost values: y += alpha * A_rem * x_rem.
+template <class Matrix, class Enable = void>
+struct remote_product {
+    void init(const Matrix&) {}
+
+    template <class Alpha, class VecX, class VecY>
+    void operator()(Alpha alpha, const Matrix &A, const VecX &x, VecY &y) const {
+        backend::spmv(alpha, A, x, math::identity<Alpha>(), y);
+    }
+};
+
+/// Skips the empty rows of the remote part.
+/**
+ * Only the rows next to the domain boundary have remote columns, so a regular
+ * matrix-vector product would mostly go over the empty rows.
+ */
+template <class Matrix>
+struct remote_product<Matrix,
+    typename std::enable_if<backend::detail::use_builtin_matrix_ops<Matrix>::value>::type
+    >
+{
+    typedef typename backend::value_type<Matrix>::type value_type;
+
+    // Stays empty when most of the rows are not.
+    std::vector<ptrdiff_t> rows;
+
+    void init(const Matrix &A) {
+        const ptrdiff_t n = backend::rows(A);
+
+        ptrdiff_t m = 0;
+        for(ptrdiff_t i = 0; i < n; ++i)
+            if (backend::row_nonzeros(A, i)) ++m;
+
+        rows.clear();
+        if (2 * m > n) return;
+
+        rows.reserve(m);
+        for(ptrdiff_t i = 0; i < n; ++i)
+            if (backend::row_nonzeros(A, i)) rows.push_back(i);
+    }
+
+    template <class Alpha, class VecX, class VecY>
+    void operator()(Alpha alpha, const Matrix &A, const VecX &x, VecY &y) const {
+        if (rows.empty())
+            backend::spmv(alpha, A, x, math::identity<Alpha>(), y);
+        else
+            apply(alpha, A, x, y, same_block_size<VecX, VecY>());
+    }
+
+    private:
+        template <class VecX, class VecY>
+        struct same_block_size : std::integral_constant<bool,
+            math::static_rows<value_type>::value == math::static_rows<typename backend::value_type<VecX>::type>::value &&
+            math::static_rows<value_type>::value == math::static_rows<typename backend::value_type<VecY>::type>::value
+            > {};
+
+        template <class Alpha, class VecX, class VecY>
+        void apply(Alpha alpha, const Matrix &A, const VecX &x, VecY &y, std::true_type) const {
+            typedef typename backend::value_type<VecY>::type V;
+            const ptrdiff_t m = rows.size();
+
+#pragma omp parallel for
+            for(ptrdiff_t k = 0; k < m; ++k) {
+                const ptrdiff_t i = rows[k];
+
+                V sum = math::zero<V>();
+                for(auto a = backend::row_begin(A, i); a; ++a)
+                    sum += a.value() * x[a.col()];
+                y[i] += alpha * sum;
+            }
+        }
+
+        // Mixed scalar and block types.
+        template <class Alpha, class VecX, class VecY>
+        void apply(Alpha alpha, const Matrix &A, const VecX &x, VecY &y, std::false_type) const {
+            auto X = backend::reinterpret_as_rhs<value_type>(x);
+            auto Y = backend::reinterpret_as_rhs<value_type>(y);
+            apply(alpha, A, X, Y, std::true_type());
+        }
+};
+
 } // namespace detail
 
 template <class Backend>
@@ -640,6 +721,8 @@ class distributed_matrix {
                     C->renumber(a_rem->nnz, a_rem->col);
                     A_rem = Backend::copy_matrix(a_rem, bprm);
                 }
+
+                add_remote.init(*A_rem);
             }
 
             C->move_to_backend(bprm);
@@ -653,8 +736,6 @@ class distributed_matrix {
 
         template <class A, class VecX, class B, class VecY>
         void mul(A alpha, const VecX &x, B beta, VecY &y) const {
-            const auto one = math::identity<scalar_type>();
-
             C->start_exchange(x);
 
             // Compute local part of the product.
@@ -664,7 +745,7 @@ class distributed_matrix {
             C->finish_exchange();
 
             if (C->needs_remote())
-                backend::spmv(alpha, *A_rem, *C->x_rem, one, y);
+                add_remote(alpha, *A_rem, *C->x_rem, y);
         }
 
         /// r = f - A_rem x: moves the known contributions of other processes to the right-hand side.
@@ -677,7 +758,7 @@ class distributed_matrix {
             C->finish_exchange();
 
             if (C->needs_remote())
-                backend::spmv(-one, *A_rem, *C->x_rem, one, r);
+                add_remote(-one, *A_rem, *C->x_rem, r);
         }
 
         template <class Vec1, class Vec2, class Vec3>
@@ -690,12 +771,13 @@ class distributed_matrix {
             C->finish_exchange();
 
             if (C->needs_remote())
-                backend::spmv(-one, *A_rem, *C->x_rem, one, r);
+                add_remote(-one, *A_rem, *C->x_rem, r);
         }
 
     private:
         std::shared_ptr<CommPattern>  C;
         std::shared_ptr<matrix> A_loc, A_rem;
+        detail::remote_product<matrix> add_remote;
         std::shared_ptr<build_matrix> a_loc, a_rem;
 
         ptrdiff_t n_loc_rows, n_glob_rows;
