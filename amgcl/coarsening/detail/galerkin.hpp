@@ -33,6 +33,7 @@ THE SOFTWARE.
 
 #include <memory>
 #include <amgcl/backend/builtin.hpp>
+#include <amgcl/backend/detail/setup.hpp>
 
 namespace amgcl {
 namespace coarsening {
@@ -70,7 +71,8 @@ struct galerkin_workspace {
     // The coarse matrix may only be overwritten when it is not used by anyone
     // except for the workspace itself and the hierarchy level it belongs to.
     bool reusable() const {
-        return AP && RAP && RAP.use_count() <= 2;
+        using backend::shared_views;
+        return AP && RAP && RAP.use_count() + shared_views(*RAP) <= 2;
     }
 };
 
@@ -89,9 +91,11 @@ std::shared_ptr<Matrix> galerkin(
         galerkin_workspace<Matrix> &w
         )
 {
+    using backend::spgemm_numeric;
+
     if (!w.reusable() ||
-            !backend::spgemm_numeric(A, P, *w.AP) ||
-            !backend::spgemm_numeric(R, *w.AP, *w.RAP)
+            !spgemm_numeric(A, P, *w.AP) ||
+            !spgemm_numeric(R, *w.AP, *w.RAP)
             )
     {
         w.RAP.reset();

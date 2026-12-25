@@ -34,6 +34,7 @@ THE SOFTWARE.
 #include <vector>
 #include <memory>
 #include <amgcl/backend/builtin.hpp>
+#include <amgcl/backend/detail/setup.hpp>
 
 namespace amgcl {
 namespace relaxation {
@@ -44,7 +45,9 @@ class as_preconditioner {
     public:
         typedef Backend backend_type;
 
-        typedef Relax<Backend>            smoother;
+        typedef backend::setup_traits<Backend> setup_traits;
+
+        typedef Relax<typename setup_traits::solve_backend> smoother;
 
         typedef typename Backend::matrix  matrix;
         typedef typename Backend::vector  vector;
@@ -54,7 +57,8 @@ class as_preconditioner {
         typedef typename Backend::value_type value_type;
         typedef typename Backend::col_type col_type;
         typedef typename Backend::ptr_type ptr_type;
-        typedef typename backend::builtin<value_type, col_type, ptr_type>::matrix build_matrix;
+        typedef typename setup_traits::matrix build_matrix;
+        typedef backend::setup_ops<build_matrix> setup_ops;
 
         template <class Matrix>
         as_preconditioner(
@@ -64,7 +68,7 @@ class as_preconditioner {
                 )
             : prm(prm)
         {
-            init(std::make_shared<build_matrix>(M), bprm);
+            init(setup_ops::create_matrix(M), bprm);
         }
 
         as_preconditioner(
@@ -106,7 +110,7 @@ class as_preconditioner {
 
         void init(std::shared_ptr<build_matrix> M, const backend_params &bprm) {
             A = Backend::copy_matrix(M, bprm);
-            S = std::make_shared<smoother>(*M, prm, bprm);
+            S = setup_ops::template create_relaxation<smoother>(*M, prm, bprm);
         }
 
         friend std::ostream& operator<<(std::ostream &os, const as_preconditioner &p) {

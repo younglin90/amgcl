@@ -122,6 +122,11 @@ if (TARGET cuda_target)
     add_cuda_example(solver)
     add_cuda_example(schur_pressure_correction)
     add_cuda_example(cpr_drs)
+
+    # Same as solver_cuda, but the AMG hierarchy is built on the GPU.
+    add_executable(solver_cuda_device_setup ${CMAKE_CURRENT_BINARY_DIR}/solver.cu)
+    target_compile_definitions(solver_cuda_device_setup PRIVATE SOLVER_BACKEND_CUDA AMGCL_DEVICE_SETUP)
+    target_link_libraries(solver_cuda_device_setup amgcl_example cuda_target)
 endif()
 
 if (TARGET hip_target)
@@ -141,6 +146,11 @@ if (TARGET hip_target)
     endfunction()
 
     add_hip_example(solver)
+
+    # Same as solver_hip, but the AMG hierarchy is built on the GPU.
+    add_executable(solver_hip_device_setup ${CMAKE_CURRENT_BINARY_DIR}/solver.hip)
+    target_compile_definitions(solver_hip_device_setup PRIVATE SOLVER_BACKEND_HIP AMGCL_DEVICE_SETUP)
+    target_link_libraries(solver_hip_device_setup amgcl_example hip_target)
 endif()
 
 add_subdirectory(mpi)

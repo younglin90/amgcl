@@ -40,6 +40,7 @@ THE SOFTWARE.
 #include <boost/property_tree/ptree.hpp>
 
 #include <amgcl/util.hpp>
+#include <amgcl/backend/detail/setup.hpp>
 #include <amgcl/relaxation/gauss_seidel.hpp>
 #include <amgcl/relaxation/ilu0.hpp>
 #include <amgcl/relaxation/ilu0_chow_patel.hpp>
@@ -344,7 +345,9 @@ struct wrapper {
     call_constructor(
             const Matrix &A, const params &prm, const backend_params &bprm)
     {
-        return static_cast<void*>(new Relaxation<Backend>(A, prm, bprm));
+        return static_cast<void*>(
+                backend::setup_ops<Matrix>::template create_relaxation< Relaxation<Backend> >(
+                    A, prm, bprm).release());
     }
 
     template <template <class> class Relaxation, class Matrix>

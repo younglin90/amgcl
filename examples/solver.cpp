@@ -42,6 +42,14 @@
    typedef amgcl::backend::builtin<double> Backend;
 #endif
 
+// Build the AMG hierarchy on the GPU:
+#if defined(AMGCL_DEVICE_SETUP)
+#  include <amgcl/backend/device_setup.hpp>
+   typedef amgcl::backend::device_setup<Backend> PBackend;
+#else
+   typedef Backend PBackend;
+#endif
+
 #include <amgcl/relaxation/runtime.hpp>
 #include <amgcl/coarsening/runtime.hpp>
 #include <amgcl/coarsening/rigid_body_modes.hpp>
@@ -275,7 +283,7 @@ std::tuple<size_t, double> scalar_solve(
 #endif
 
     typedef amgcl::make_solver<
-        amgcl::runtime::preconditioner<Backend>,
+        amgcl::runtime::preconditioner<PBackend>,
         amgcl::runtime::solver::wrapper<Backend>
         > Solver;
 
