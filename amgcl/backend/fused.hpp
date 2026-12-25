@@ -34,8 +34,9 @@ THE SOFTWARE.
  * With the builtin backend the rows are processed in small blocks, and all
  * operations are applied to a block before moving on to the next one. A vector
  * used by several of the operations is then loaded from the main memory once.
- * The results are the same as those of the separate operations. With the other
- * backends the operations are just executed one after another.
+ * The results are the same as those of the separate operations, up to rounding
+ * when the compiler generates FMA instructions. With the other backends the
+ * operations are just executed one after another.
  *
  * Row i of an operation may only depend on row i of the vectors changed by the
  * preceding operations. In particular, the vector that is multiplied by a

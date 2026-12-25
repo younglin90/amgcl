@@ -1,6 +1,8 @@
 #define BOOST_TEST_MODULE TestFused
 #include <boost/test/unit_test.hpp>
 
+#include <algorithm>
+#include <cmath>
 #include <complex>
 #include <limits>
 #include <random>
@@ -43,13 +45,22 @@ void fill(amgcl::static_matrix<double, N, M> &v) {
     for(int i = 0; i < N * M; ++i) v(i) = rnd();
 }
 
-template <class T> bool same(const T &a, const T &b) { return a == b; }
+template <class T> double magnitude(const T &a) { return std::abs(a); }
 
 template <int N, int M>
-bool same(const amgcl::static_matrix<double, N, M> &a, const amgcl::static_matrix<double, N, M> &b) {
-    for(int i = 0; i < N * M; ++i) if (a(i) != b(i)) return false;
-    return true;
+double magnitude(const amgcl::static_matrix<double, N, M> &a) {
+    double m = 0;
+    for(int i = 0; i < N * M; ++i) {
+        // Keeps NaNs
+        if (!(std::abs(a(i)) <= m)) m = std::abs(a(i));
+    }
+    return m;
 }
+
+// The results are identical unless the compiler contracts multiplications and
+// additions into FMA instructions. It may do so in one version of a loop and
+// not in the other, which changes the rounding.
+const double eps = 1e-12;
 
 template <class T>
 std::vector<T> random_vector(size_t n) {
@@ -62,9 +73,19 @@ template <class Vec>
 void check_equal(const Vec &a, const Vec &b) {
     BOOST_REQUIRE_EQUAL(a.size(), b.size());
 
+    double scale = 0;
+    for(size_t i = 0; i < a.size(); ++i) scale = std::max(scale, magnitude(a[i]));
+
     size_t different = 0;
-    for(size_t i = 0; i < a.size(); ++i) if (!same(a[i], b[i])) ++different;
+    for(size_t i = 0; i < a.size(); ++i)
+        if (!(magnitude(a[i] - b[i]) <= eps * scale)) ++different;
     BOOST_CHECK_EQUAL(different, 0u);
+}
+
+// scale is the magnitude of the summed terms.
+template <class T>
+void check_product(const T &a, const T &b, double scale) {
+    BOOST_CHECK_SMALL(magnitude(a - b), eps * scale);
 }
 
 template <class Matrix, class Vector>
@@ -116,7 +137,7 @@ void test_fuse(size_t n) {
     check_equal(y, y1);
     check_equal(z, z1);
     check_equal(w, w1);
-    for(int i = 0; i < 3; ++i) BOOST_CHECK_EQUAL(d[i], d1[i]);
+    for(int i = 0; i < 3; ++i) check_product(d[i], d1[i], n);
 
     backend::residual(b, A, x, y);
     backend::axpby(0.3, y, 0.0, z);
@@ -132,7 +153,7 @@ void test_fuse(size_t n) {
     check_equal(y, y1);
     check_equal(z, z1);
     check_equal(w, w1);
-    BOOST_CHECK_EQUAL(d[0], d1[0]);
+    check_product(d[0], d1[0], n);
 }
 
 // User-defined inner product
@@ -200,8 +221,8 @@ BOOST_AUTO_TEST_CASE(single_precision_products)
                 amgcl::backend::fused::dot(xy, x, y),
                 amgcl::backend::fused::dot(xx, x, x));
 
-        BOOST_CHECK_EQUAL(xy, amgcl::backend::inner_product(x, y));
-        BOOST_CHECK_EQUAL(xx, amgcl::backend::inner_product(x, x));
+        BOOST_CHECK_SMALL(static_cast<double>(xy - amgcl::backend::inner_product(x, y)), 1e-6 * n);
+        BOOST_CHECK_SMALL(static_cast<double>(xx - amgcl::backend::inner_product(x, x)), 1e-6 * n);
     }
 }
 
@@ -228,8 +249,8 @@ BOOST_AUTO_TEST_CASE(inner_product_functors)
             fused::dot(d[1], x, y1));
 
     check_equal(z, y1);
-    BOOST_CHECK_EQUAL(d[0], yy);
-    BOOST_CHECK_EQUAL(d[1], xy);
+    check_product(d[0], yy, n);
+    check_product(d[1], xy, n);
     BOOST_CHECK_EQUAL(calls, 2);
 
     calls = 0;
@@ -240,8 +261,8 @@ BOOST_AUTO_TEST_CASE(inner_product_functors)
             fused::dot(d[1], x, y1));
 
     check_equal(z, y1);
-    BOOST_CHECK_EQUAL(d[0], yy);
-    BOOST_CHECK_EQUAL(d[1], xy);
+    check_product(d[0], yy, n);
+    check_product(d[1], xy, n);
     BOOST_CHECK_EQUAL(calls, 1);
 }
 

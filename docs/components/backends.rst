@@ -43,7 +43,8 @@ Consecutive operations that share some of the vectors may be combined with
 
 The builtin backend processes the vectors in small blocks here, so that ``r``
 is loaded from the main memory once. The result is the same as with the
-separate calls. The rest of the backends apply the operations one after
+separate calls (up to rounding when the compiler generates FMA instructions). The
+rest of the backends apply the operations one after
 another. A vector multiplied by a matrix should not be changed by the
 operations in the same call. The iterative solvers and the Chebyshev smoother
 use this internally.
