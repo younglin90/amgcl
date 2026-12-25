@@ -127,6 +127,8 @@ struct interface {
     coarse_operator(const matrix &A, const matrix &P, const matrix &R, workspace &w) const = 0;
 
     virtual unsigned get_block_size() const = 0;
+
+    virtual amgcl::coarsening::nullspace_params* get_near_nullspace() = 0;
 };
 
 template <class Backend, class Coarsening>
@@ -155,6 +157,20 @@ struct implementation : interface<Backend> {
 
     unsigned get_block_size() const {
         return block_size(C);
+    }
+
+    amgcl::coarsening::nullspace_params* get_near_nullspace() {
+        return get_near_nullspace(C, 0);
+    }
+
+    template <class T>
+    static auto get_near_nullspace(T &c, int) -> decltype(near_nullspace(c)) {
+        return near_nullspace(c);
+    }
+
+    template <class T>
+    static amgcl::coarsening::nullspace_params* get_near_nullspace(T&, long) {
+        return nullptr;
     }
 };
 
@@ -226,6 +242,10 @@ struct wrapper {
 
     friend unsigned block_size(const wrapper &w) {
         return w.impl->get_block_size();
+    }
+
+    friend amgcl::coarsening::nullspace_params* near_nullspace(wrapper &w) {
+        return w.impl->get_near_nullspace();
     }
 
     private:

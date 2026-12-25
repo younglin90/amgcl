@@ -97,9 +97,8 @@ class cg {
             /// Use the single-reduction version of the method.
             /** Computes all inner products of an iteration with one global
              * reduction (Chronopoulos and Gear), instead of three. Needs one
-             * extra vector and applies the preconditioner and the matrix one
-             * more time per solution. Useful for large numbers of MPI
-             * processes; should not be enabled otherwise.
+             * extra vector, so this is only enabled by default for the
+             * distributed solvers.
              */
             bool single_reduction;
 
@@ -109,7 +108,7 @@ class cg {
             params()
                 : maxiter(100), tol(1e-8),
                   abstol(std::numeric_limits<scalar_type>::min()),
-                  ns_search(false), single_reduction(false), verbose(false)
+                  ns_search(false), single_reduction(detail::prefer_fewer_reductions<InnerProduct>::value), verbose(false)
             {}
 
 #ifndef AMGCL_NO_BOOST
@@ -282,8 +281,18 @@ class cg {
 
             backend::residual(rhs, A, x, *r);
 
-            scalar_type res_norm;
+            scalar_type res_norm = 0, prev_norm = 0;
             for(size_t iter = 0; ; ++iter) {
+                // The norm of the residual is only known after the
+                // preconditioner is applied. When the next check is expected to
+                // succeed, a separate reduction is cheaper than that.
+                if (iter > 1 && res_norm * res_norm < 4 * eps * prev_norm) {
+                    const scalar_type next_norm = norm(*r);
+                    if (!(next_norm > eps))
+                        return std::make_tuple(iter, next_norm / norm_rhs);
+                }
+                prev_norm = res_norm;
+
                 P.apply(*r, *s);
                 backend::spmv(one, A, *s, zero, *w);
 

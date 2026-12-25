@@ -106,6 +106,10 @@ struct as_scalar {
             return std::max<unsigned>(1, block_size(c.base) / block_rows);
         }
 
+        friend amgcl::coarsening::nullspace_params* near_nullspace(type &c) {
+            return near_nullspace(c.base);
+        }
+
         private:
             static std::shared_ptr<matrix> to_block(distributed_matrix<BaseBackend> &A) {
                 typedef backend::crs<Block> build_matrix;

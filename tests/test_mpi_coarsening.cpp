@@ -389,6 +389,48 @@ int main(int argc, char *argv[]) {
             if (type != "smoothed_aggr_emin")
                 check(comm, iters[0][1] < iters[0][0], type + ": rigid body modes should help");
             check(comm, iters[1][1] < iters[1][0], type + ": rigid body modes should help (blocks)");
+
+            // The modes should follow the matrix rows when the domains are merged.
+            for(bool blocks : {false, true}) {
+                // Scalar smoother is too weak for a deep hierarchy without the
+                // smoothed prolongation. The solution takes from 109 to 274
+                // iterations when the matrix is perturbed by 1e-15, no matter
+                // if the domains are merged.
+                if (!blocks && type == "aggregation") continue;
+
+                size_t iters[2];
+                for(int merge : {0, 1}) {
+                    B.clear();
+                    const int nv = amgcl::mpi::coarsening::rigid_body_modes(comm, 3, c, B);
+
+                    ptree prm;
+                    prm.put("precond.coarse_enough", 20);
+                    prm.put("precond.allow_rebuild", true);
+                    prm.put("precond.repart.enable", merge > 0);
+                    prm.put("precond.repart.min_per_proc", 100000);
+                    prm.put("precond.repart.shrink_ratio", 2);
+                    prm.put("precond.coarsening.type", type);
+                    prm.put("precond.coarsening.aggr.eps_strong", 0.0);
+                    prm.put("precond.coarsening.aggr.block_size", 3);
+                    prm.put("precond.coarsening.aggr.nullspace.cols", nv);
+                    prm.put("precond.coarsening.aggr.nullspace.rows", 3 * (end - beg));
+                    prm.put("precond.coarsening.aggr.nullspace.B", B.data());
+                    prm.put("precond.relax.type", "spai0");
+                    prm.put("solver.type", "cg");
+                    prm.put("solver.maxiter", 300);
+
+                    const std::string name = "elasticity, " + type +
+                        (blocks ? ", blocks" : ", scalar") + (merge ? ", merged domains" : "");
+
+                    auto A2 = scaled(A, 2);
+                    iters[merge] = blocks
+                        ? solve< amgcl::backend::builtin<Block3> >(comm,
+                                amgcl::adapter::block_matrix<Block3>(A),
+                                amgcl::adapter::block_matrix<Block3>(A2), prm, name, 200)
+                        : solve<Backend>(comm, A, A2, prm, name, 200);
+                }
+                check(comm, iters[1] <= iters[0] + iters[0] / 5 + 1, type + ": merged domains");
+            }
         }
     }
 

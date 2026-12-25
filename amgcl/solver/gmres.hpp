@@ -91,10 +91,11 @@ class gmres {
             bool ns_search;
 
             /// Use classical Gram-Schmidt process with reorthogonalization.
-            /** Needs two global reductions per iteration independent of the size
-             * of the basis, where the default modified Gram-Schmidt process
-             * needs one for each basis vector. Doubles the number of vector
-             * operations. Useful for large numbers of MPI processes.
+            /** Needs at most two global reductions per iteration independent of
+             * the size of the basis, where the modified Gram-Schmidt process
+             * needs one for each basis vector. The price is up to twice the
+             * number of vector operations, so this is only enabled by default
+             * for the distributed solvers.
              */
             bool cgs2;
 
@@ -103,7 +104,7 @@ class gmres {
 
             params()
                 : M(30), pside(preconditioner::side::right), maxiter(100), tol(1e-8),
-                  abstol(std::numeric_limits<scalar_type>::min()), ns_search(false), cgs2(false),
+                  abstol(std::numeric_limits<scalar_type>::min()), ns_search(false), cgs2(detail::prefer_fewer_reductions<InnerProduct>::value),
                   verbose(false)
             { }
 

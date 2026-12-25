@@ -30,12 +30,18 @@ THE SOFTWARE.
  * \brief  Several inner products with a single global reduction.
  */
 
+#ifdef _OPENMP
+#  include <omp.h>
+#endif
+
+#include <algorithm>
 #include <cmath>
 #include <type_traits>
 #include <utility>
 #include <vector>
 
 #include <amgcl/backend/interface.hpp>
+#include <amgcl/backend/builtin.hpp>
 #include <amgcl/value_type/interface.hpp>
 
 namespace amgcl {
@@ -86,6 +92,14 @@ template <class InnerProduct, class T, class... Vecs>
 void inner_products(std::false_type, const InnerProduct &ip, T *v, const Vecs&... x) {
     separate_products(ip, v, x...);
 }
+
+/// Tells if the global reductions are worth saving.
+/**
+ * True for the distributed inner products. Used as the default value for the
+ * parameters that enable the algorithms with fewer global reductions.
+ */
+template <class InnerProduct>
+struct prefer_fewer_reductions : has_batched_sum<InnerProduct, double>::type {};
 
 /// v[0] = (x0, y0), v[1] = (x1, y1), ...
 template <class InnerProduct, class T, class... Vecs>
@@ -142,14 +156,158 @@ void sum_products(const InnerProduct &ip, T *v, int n) {
     sum_products(typename has_batched_sum<InnerProduct, T>::type(), ip, v, n);
 }
 
+// The vectors of the builtin backend are processed in blocks that fit into the
+// L1 cache, so that several operations share a single pass over the memory.
+template <class T, class V1, class V2>
+struct use_blocks : std::integral_constant<bool,
+#if defined(AMGCL_DETERMINISTIC_REDUCTIONS) || defined(AMGCL_COMPENSATED_REDUCTIONS)
+    false
+#else
+    backend::is_builtin_vector<V1>::value && backend::is_builtin_vector<V2>::value &&
+    (std::is_same<T, float>::value || std::is_same<T, double>::value) &&
+    std::is_same<T, typename backend::value_type<V1>::type>::value &&
+    std::is_same<T, typename backend::value_type<V2>::type>::value
+#endif
+    > {};
+
+template <class T>
+inline void block_dot(ptrdiff_t m, const T *x, unsigned n, const T * const *v, double *c) {
+    unsigned k = 0;
+    for(; k + 3 < n; k += 4) {
+        const T *a0 = v[k], *a1 = v[k+1], *a2 = v[k+2], *a3 = v[k+3];
+        double s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+#if defined(_OPENMP) && (_OPENMP >= 201307)
+#pragma omp simd reduction(+:s0,s1,s2,s3)
+#endif
+        for(ptrdiff_t i = 0; i < m; ++i) {
+            const double xi = x[i];
+            s0 += xi * a0[i];
+            s1 += xi * a1[i];
+            s2 += xi * a2[i];
+            s3 += xi * a3[i];
+        }
+        c[k] += s0; c[k+1] += s1; c[k+2] += s2; c[k+3] += s3;
+    }
+    for(; k < n; ++k) {
+        const T *a = v[k];
+        double s = 0;
+#if defined(_OPENMP) && (_OPENMP >= 201307)
+#pragma omp simd reduction(+:s)
+#endif
+        for(ptrdiff_t i = 0; i < m; ++i) s += static_cast<double>(x[i]) * a[i];
+        c[k] += s;
+    }
+}
+
+template <class T>
+inline void block_sub(ptrdiff_t m, T *x, unsigned n, const T * const *v, const T *c) {
+    unsigned k = 0;
+    for(; k + 3 < n; k += 4) {
+        const T *a0 = v[k], *a1 = v[k+1], *a2 = v[k+2], *a3 = v[k+3];
+        const T  c0 = c[k],  c1 = c[k+1],  c2 = c[k+2],  c3 = c[k+3];
+#if defined(_OPENMP) && (_OPENMP >= 201307)
+#pragma omp simd
+#endif
+        for(ptrdiff_t i = 0; i < m; ++i)
+            x[i] -= c0 * a0[i] + c1 * a1[i] + c2 * a2[i] + c3 * a3[i];
+    }
+    for(; k < n; ++k) {
+        const T *a = v[k], ck = c[k];
+#if defined(_OPENMP) && (_OPENMP >= 201307)
+#pragma omp simd
+#endif
+        for(ptrdiff_t i = 0; i < m; ++i) x[i] -= ck * a[i];
+    }
+}
+
+// w -= sum(h[k] * v[k]) when h is given; then, when c is given,
+// c[k] = (w, v[k]), c[n] = (w, w), where the products are local.
+template <class T, class Vec, class Basis>
+void block_step(std::true_type, Vec &w, unsigned n, const Basis &v, const T *h, T *c) {
+    const ptrdiff_t size  = static_cast<ptrdiff_t>(w.size());
+    const ptrdiff_t block = 1024;
+    const ptrdiff_t nb    = (size + block - 1) / block;
+
+    int nt = 1;
+#ifdef _OPENMP
+    nt = omp_get_max_threads();
+#endif
+
+    // Combined in the thread order to keep the result reproducible.
+    std::vector< std::vector<double> > sum(nt);
+
+#pragma omp parallel
+    {
+        int tid = 0;
+#ifdef _OPENMP
+        tid = omp_get_thread_num();
+#endif
+        std::vector<double> s(n + 1, 0.0);
+        std::vector<const T*> p(n + 1);
+
+#pragma omp for schedule(static)
+        for(ptrdiff_t b = 0; b < nb; ++b) {
+            const ptrdiff_t beg = b * block;
+            const ptrdiff_t m   = (std::min)(block, size - beg);
+
+            T *x = &w[beg];
+            for(unsigned k = 0; k < n; ++k) p[k] = &(*v[k])[beg];
+            p[n] = x;
+
+            if (h) block_sub(m, x, n, p.data(), h);
+            if (c) block_dot(m, x, n + 1, p.data(), s.data());
+        }
+
+        sum[tid].swap(s);
+    }
+
+    if (c) {
+        for(unsigned k = 0; k <= n; ++k) {
+            double s = 0;
+            for(const auto &t : sum) if (!t.empty()) s += t[k];
+            c[k] = static_cast<T>(s);
+        }
+    }
+}
+
+template <class T, class Vec, class Basis>
+void block_step(std::false_type, Vec &w, unsigned n, const Basis &v, const T *h, T *c) {
+    const T one = math::identity<T>();
+
+    if (h) {
+        std::vector<T> a(h, h + n);
+        for(unsigned k = 0; k < n; ++k) a[k] = -a[k];
+        backend::lin_comb(n, a, v, one, w);
+    }
+
+    if (c) {
+        for(unsigned k = 0; k < n; ++k) c[k] = backend::inner_product(w, *v[k]);
+        c[n] = backend::inner_product(w, w);
+    }
+}
+
+// Same as above, but the products are global.
+template <class InnerProduct, class T, class Vec, class Basis>
+void ortho_step(std::true_type, const InnerProduct &ip, Vec &w, unsigned n, const Basis &v, const T *h, T *c) {
+    typedef typename std::decay<decltype(*v[0])>::type Column;
+    block_step(std::integral_constant<bool, use_blocks<T, Vec, Column>::value>(), w, n, v, h, c);
+    if (c) ip.sum(c, static_cast<int>(n + 1));
+}
+
+template <class InnerProduct, class T, class Vec, class Basis>
+void ortho_step(std::false_type, const InnerProduct &ip, Vec &w, unsigned n, const Basis &v, const T *h, T *c) {
+    if (h) block_step(std::false_type(), w, n, v, h, static_cast<T*>(0));
+    if (c) project(std::false_type(), ip, w, n, v, c, true);
+}
+
 /// Classical Gram-Schmidt process with reorthogonalization (CGS2).
 /**
  * Makes w orthogonal to v[0], ..., v[n-1], and returns the norm of the result.
  * The projection coefficients are stored in h[0], ..., h[n-1].
  *
- * Needs two global reductions for any n, where the modified Gram-Schmidt
- * process needs n + 1. The price is twice the number of vector operations.
- * h and c should have room for n+1 elements.
+ * Needs at most two global reductions for any n, where the modified
+ * Gram-Schmidt process needs n + 1. The price is up to twice the number of
+ * vector operations. h and c should have room for n+1 elements.
  */
 template <class InnerProduct, class T, class Vec, class Basis>
 typename math::scalar_of<T>::type
@@ -158,26 +316,42 @@ cgs2(const InnerProduct &ip, Vec &w, unsigned n, const Basis &v, std::vector<T> 
     typedef typename math::scalar_of<T>::type S;
     typename has_batched_sum<InnerProduct, T>::type batched;
 
-    const T one = math::identity<T>();
+    const T *no_update   = 0;
+    T       *no_products = 0;
 
-    project(batched, ip, w, n, v, h.data(), false);
-    for(unsigned k = 0; k < n; ++k) c[k] = -h[k];
-    backend::lin_comb(n, c, v, one, w);
+    // (w, w) minus the squared projections
+    auto remains = [n](const std::vector<T> &p) -> S {
+        S r = std::abs(p[n]);
+        for(unsigned k = 0; k < n; ++k) {
+            const S a = std::abs(p[k]);
+            r -= a * a;
+        }
+        return r;
+    };
 
-    project(batched, ip, w, n, v, c.data(), true);
-
-    const S before = std::abs(c[n]);
-    S after = before;
-    for(unsigned k = 0; k < n; ++k) {
-        const S a = std::abs(c[k]);
-        after -= a * a;
-        h[k] += c[k];
-        c[k] = -c[k];
-    }
-    backend::lin_comb(n, c, v, one, w);
+    ortho_step(batched, ip, w, n, v, no_update, c.data());
+    std::copy_n(c.begin(), n, h.begin());
 
     // Pythagorean theorem gives the norm for free, unless there is a
-    // cancellation, in which case w is almost a combination of v.
+    // cancellation. The latter also means the loss of orthogonality, so the
+    // second pass may be skipped otherwise.
+    S before = std::abs(c[n]);
+    S after  = remains(c);
+
+    if (after > S(0.5) * before) {
+        ortho_step(batched, ip, w, n, v, static_cast<const T*>(h.data()), no_products);
+        return std::sqrt(after);
+    }
+
+    ortho_step(batched, ip, w, n, v, static_cast<const T*>(h.data()), c.data());
+    ortho_step(batched, ip, w, n, v, static_cast<const T*>(c.data()), no_products);
+
+    for(unsigned k = 0; k < n; ++k) h[k] += c[k];
+
+    before = std::abs(c[n]);
+    after  = remains(c);
+
+    // Otherwise w is almost a combination of v.
     if (after > S(0.5) * before)
         return std::sqrt(after);
 

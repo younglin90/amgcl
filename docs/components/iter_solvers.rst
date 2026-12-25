@@ -97,7 +97,7 @@ CG
 
          Use the version of the method that computes all inner products of an
          iteration with a single global reduction (Chronopoulos and Gear)
-         instead of three. Useful for large numbers of MPI processes.
+         instead of three. Enabled by default in the distributed solvers.
 
       .. cpp:member:: bool ns_search = false
 
@@ -154,6 +154,12 @@ BiCGStab
       .. cpp:member:: scalar_type abstol = std::numeric_limits<scalar_type>::min()
 
          Target absolute residual error :math:`\varepsilon = ||f - Ax||`
+
+      .. cpp:member:: bool fewer_reductions = false
+
+         Use the version of the method with two global reductions per iteration
+         instead of four. Needs two more local inner products. Enabled by default
+         in the distributed solvers.
 
       .. cpp:member:: bool ns_search = false
 
@@ -285,9 +291,10 @@ GMRES
       .. cpp:member:: bool cgs2 = false
 
          Orthogonalize the basis with the classical Gram-Schmidt process with
-         reorthogonalization instead of the modified one. Needs two global
-         reductions per iteration for any size of the basis, but doubles the
-         number of vector operations. Useful for large numbers of MPI processes.
+         reorthogonalization instead of the modified one. Needs at most
+         two global reductions per iteration for any size of the basis, but up to
+         twice the number of vector operations. Enabled by default in the
+         distributed solvers.
 
       .. cpp:member:: bool ns_search = false
 
@@ -371,9 +378,10 @@ GMRES
       .. cpp:member:: bool cgs2 = false
 
          Orthogonalize the basis with the classical Gram-Schmidt process with
-         reorthogonalization instead of the modified one. Needs two global
-         reductions per iteration for any size of the basis, but doubles the
-         number of vector operations. Useful for large numbers of MPI processes.
+         reorthogonalization instead of the modified one. Needs at most
+         two global reductions per iteration for any size of the basis, but up to
+         twice the number of vector operations. Enabled by default in the
+         distributed solvers.
 
       .. cpp:member:: bool verbose = false
 
@@ -431,9 +439,10 @@ Flexible GMRES (FGMRES)
       .. cpp:member:: bool cgs2 = false
 
          Orthogonalize the basis with the classical Gram-Schmidt process with
-         reorthogonalization instead of the modified one. Needs two global
-         reductions per iteration for any size of the basis, but doubles the
-         number of vector operations. Useful for large numbers of MPI processes.
+         reorthogonalization instead of the modified one. Needs at most
+         two global reductions per iteration for any size of the basis, but up to
+         twice the number of vector operations. Enabled by default in the
+         distributed solvers.
 
       .. cpp:member:: bool ns_search = false
 

@@ -209,6 +209,77 @@ class skyline_lu {
             for(int i = 0; i < n; ++i) x[perm[i]] = y[i];
         }
 
+        /// Number of values stored in the factors.
+        size_t nonzeros() const {
+            return n + L.size() + U.size();
+        }
+
+        /// Explicitly computes the rows [beg, end) of the inverse matrix.
+        /**
+         * The result is a dense (end - beg) x n matrix in the row-major order.
+         */
+        std::vector<value_type> inverse_rows(int beg, int end) const {
+            const int m = end - beg;
+            std::vector<value_type> inv(static_cast<size_t>(m) * n);
+            if (m <= 0) return inv;
+
+            // The rows that are close to each other in the reordered matrix are
+            // processed together, so that most of leading zeros are skipped.
+            std::vector<int> pos;
+            pos.reserve(m);
+            for(int i = 0; i < n; ++i)
+                if (perm[i] >= beg && perm[i] < end) pos.push_back(i);
+
+#pragma omp parallel if (static_cast<size_t>(m) * L.size() > 100000)
+            {
+                const int w = 8;
+                std::vector<value_type> z(static_cast<size_t>(n) * w);
+
+#pragma omp for schedule(dynamic, 1)
+                for(int g = 0; g < m; g += w) {
+                    const int k     = std::min(w, m - g);
+                    const int start = pos[g];
+
+                    std::fill(z.begin(), z.end(), math::zero<value_type>());
+                    for(int r = 0; r < k; ++r)
+                        z[pos[g + r] * w + r] = math::identity<value_type>();
+
+                    // z' = z' * U^-1
+                    for(int j = start + 1; j < n; ++j) {
+                        value_type *zj = &z[j * w];
+                        for(int i = std::max(start, first(j)); i < j; ++i) {
+                            const value_type  u  = U[ptr[j + 1] - j + i];
+                            const value_type *zi = &z[i * w];
+                            for(int r = 0; r < w; ++r) zj[r] -= zi[r] * u;
+                        }
+                    }
+
+                    // z' = z' * L^-1
+                    for(int j = n - 1; j >= 0; --j) {
+                        value_type *zj = &z[j * w];
+                        for(int r = 0; r < w; ++r) zj[r] = zj[r] * D[j];
+                        for(int i = first(j); i < j; ++i) {
+                            const value_type l   = L[ptr[j + 1] - j + i];
+                            value_type      *zi = &z[i * w];
+                            for(int r = 0; r < w; ++r) zi[r] -= zj[r] * l;
+                        }
+                    }
+
+                    for(int r = 0; r < k; ++r) {
+                        value_type *row = &inv[static_cast<size_t>(perm[pos[g + r]] - beg) * n];
+                        for(int j = 0; j < n; ++j) row[perm[j]] = z[j * w + r];
+                    }
+                }
+            }
+
+            return inv;
+        }
+
+        /// Dot product of a row of values and a vector.
+        static rhs_type dot(int m, const value_type *l, const rhs_type *v) {
+            return dot(m, l, v, vectorizable());
+        }
+
         size_t bytes() const {
             return
                 backend::bytes(perm) +
@@ -229,10 +300,6 @@ class skyline_lu {
 
         typedef std::integral_constant<bool,
                 std::is_floating_point<value_type>::value> vectorizable;
-
-        static rhs_type dot(int m, const value_type *l, const rhs_type *v) {
-            return dot(m, l, v, vectorizable());
-        }
 
         static rhs_type dot(int m, const value_type *l, const rhs_type *v, std::true_type) {
             rhs_type s = 0;

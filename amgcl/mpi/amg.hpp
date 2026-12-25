@@ -300,7 +300,18 @@ class amg {
                 }
             }
 
-            std::shared_ptr<matrix> step_down(Coarsening &C, const Repartition &repart)
+            // Some of the coarsenings keep the near null-space vectors that
+            // should follow the rows of the coarse matrix.
+            template <class C>
+            static auto move_nullspace(C &c, const matrix &I, int) -> decltype(near_nullspace(c), void())
+            {
+                if (auto ns = near_nullspace(c)) partition::move_nullspace(I, *ns);
+            }
+
+            template <class C>
+            static void move_nullspace(C&, const matrix&, long) {}
+
+            std::shared_ptr<matrix> step_down(Coarsening &C, const Repartition &repart, const params &prm)
             {
                 AMGCL_TIC("transfer operators");
                 std::tie(P, R) = C.transfer_operators(*A);
@@ -321,7 +332,10 @@ class amg {
                 auto Ac = C.coarse_operator(*A, *P, *R);
                 AMGCL_TOC("coarse operator");
 
-                if (repart.is_needed(*Ac)) {
+                // The direct solver takes care of the data distribution itself.
+                const bool coarsest = prm.direct_coarse && Ac->glob_rows() <= prm.coarse_enough;
+
+                if (!coarsest && repart.is_needed(*Ac)) {
                     AMGCL_TIC("partition");
                     auto I = repart(*Ac, block_size(C));
                     auto J = transpose(*I);
@@ -329,6 +343,8 @@ class amg {
                     P  = product(*P, *I);
                     R  = product(*J, *R);
                     Ac = product(*J, *product(*Ac, *I));
+
+                    move_nullspace(C, *I, 0);
                     AMGCL_TOC("partition");
                 }
 
@@ -428,7 +444,7 @@ class amg {
                     break;
                 }
 
-                A = levels.back().step_down(C, repart);
+                A = levels.back().step_down(C, repart, prm);
                 levels.back().move_to_backend(bprm, prm.allow_rebuild);
 
                 if (!A) {

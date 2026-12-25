@@ -32,31 +32,53 @@ number of iterations may thus slightly depend on the number of processes.
 Performance considerations
 --------------------------
 
+The defaults of the distributed solvers are chosen so that the solution scales
+with the number of processes:
+
 * A global reduction gets more expensive with the number of processes. The table
-  shows the number of reductions per matrix-vector product:
+  shows the number of reductions per iteration:
 
   ================  =================  =====================================
-  Solver            Default            With the option
+  Solver            Default            With the option disabled
   ================  =================  =====================================
-  CG                3                  1 (``single_reduction``)
-  MINRES            3
-  BiCGStab          2
-  BiCGStab(L)       (2L+1)/2L
-  GMRES, LGMRES,    j+2 on the j-th    2 (``cgs2``)
-  FGMRES            step of the cycle
+  CG                1                  3 (``single_reduction``)
+  MINRES            2
+  BiCGStab          2                  4 (``fewer_reductions``)
+  BiCGStab(L)       (2L+1)/L
+  GMRES, LGMRES,    at most 2          j+2 on the j-th step of the cycle
+  FGMRES                               (``cgs2``)
   IDR(s)            (2s+3)/(s+1)
   Richardson        1
   ================  =================  =====================================
 
-  The options are disabled by default, because those need more vector
-  operations, and may be slower when the communication is cheap.
+  The options are disabled by default in the shared memory solvers, because those
+  need more vector operations. It may also make sense to disable the options when
+  the number of processes is small and the local problems are large.
 
-* The matrix of the coarsest level is gathered to a single process and is solved
-  there, unless the direct solver is distributed (PaStiX). All other processes
-  have to wait, so on a large number of processes it may be reasonable to reduce
-  ``coarse_enough`` (3000 by default), or to replace the direct solver with the
-  smoother (``direct_coarse=false``). A smaller coarsest level means more levels,
-  and hence more messages per iteration.
+* The coarsest level is replicated on all of the processes by the ``skyline_lu``
+  direct solver, and the solution needs a single collective operation. With
+  enough processes, each of those only keeps its own rows of the inverse matrix.
+  The factorization is not parallel, hence the default value of
+  ``coarse_enough`` is 1000 (divided by the block size) instead of 3000 used in
+  the shared memory. The value of 3000 may save an iteration or a level, which
+  pays off when the same preconditioner is used for many solutions. The
+  ``eigen_splu`` and ``cudss`` solvers gather the problem on a single process.
+
+* The coarse levels are merged to a smaller number of processes, so that the
+  number of messages does not grow when the local domains get tiny. This is
+  controlled by the parameters of the ``merge`` repartitioner:
+
+  ``enable`` (true)
+    Enables the merging.
+  ``min_per_proc`` (200)
+    Merge the domains of a coarse level when there are fewer rows per process on
+    average. Larger values make sense for the slow networks or for the GPU
+    backends.
+  ``shrink_ratio`` (8)
+    The number of consecutive processes that are merged into one.
+
+  The graph partitioners (``parmetis``, ``ptscotch``) are only applied to the
+  coarse levels when their ``shrink`` parameter is enabled.
 
 * The Chebyshev smoother needs a halo exchange for each degree of the polynomial.
 

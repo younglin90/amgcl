@@ -219,6 +219,12 @@ unsigned block_size(const smoothed_aggregation<Backend> &c) {
     return c.prm.aggr.block_size;
 }
 
+/// The near null-space vectors for the next level (follow the matrix rows).
+template <class Backend>
+amgcl::coarsening::nullspace_params* near_nullspace(smoothed_aggregation<Backend> &c) {
+    return &c.prm.aggr.nullspace;
+}
+
 } // namespace coarsening
 } // namespace mpi
 } // namespace amgcl

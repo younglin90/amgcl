@@ -31,6 +31,10 @@ THE SOFTWARE.
 \brief  Basic functionality for distributed direct solvers.
 */
 
+#include <algorithm>
+#include <numeric>
+#include <vector>
+
 #include <amgcl/mpi/util.hpp>
 #include <amgcl/mpi/distributed_matrix.hpp>
 
@@ -76,91 +80,42 @@ class solver_base {
                     comm.rank, &masters_comm
                     );
 
+            // Communicator for the group (used to exchange data with the master).
+            MPI_Comm_split(comm, n ? group_master : MPI_UNDEFINED, comm.rank, &group_comm);
+
             if (!n) return; // I am not active
 
-            // Shift from row pointers to row widths:
+            const bool master = comm.rank == group_master;
+
+            // Row widths, columns, and values of the matrix.
+            // The master is always the first in its group.
             std::vector<ptrdiff_t> widths(n);
             for(ptrdiff_t i = 0; i < n; ++i)
                 widths[i] = Astrip.ptr[i+1] - Astrip.ptr[i];
 
-            if (comm.rank == group_master) {
-                int group_end = std::min<int>(group_beg + slaves_per_master, active.size());
-                group_beg += 1;
-                int group_size = group_end - group_beg;
+            const int nnz = static_cast<int>(Astrip.nnz);
+            std::vector<int> nnz_counts, nnz_displs;
 
-                std::vector<MPI_Request> cnt_req(group_size);
-                std::vector<MPI_Request> col_req(group_size);
-                std::vector<MPI_Request> val_req(group_size);
+            gather_sizes(n,   counts,     displs);
+            gather_sizes(nnz, nnz_counts, nnz_displs);
 
-                solve_req.resize(group_size);
-                slaves.reserve(group_size);
-                counts.reserve(group_size);
-
-                // Count rows in local chunk of the consolidated matrix,
-                // see who is reporting to us.
-                int nloc = n;
-                for(int j = group_beg; j < group_end; ++j) {
-                    int i = active[j];
-
-                    int m = domain[i+1] - domain[i];
-                    nloc += m;
-                    counts.push_back(m);
-                    slaves.push_back(i);
-                }
-
-                // Get matrix chunks from my slaves.
-                build_matrix A;
-                A.set_size(nloc, domain.back(), false);
+            build_matrix A;
+            if (master) {
+                A.set_size(displs.back(), domain.back(), false);
+                A.set_nonzeros(nnz_displs.back());
                 A.ptr[0] = 0;
 
                 cons_f.resize(A.nrows);
                 cons_x.resize(A.nrows);
+            }
 
-                int shift = n+1;
-                std::copy(widths.begin(), widths.end(), &A.ptr[1]);
+            gather(widths.data(), n,   master ? A.ptr + 1 : nullptr, counts,     displs);
+            gather(Astrip.col,    nnz, A.col,                        nnz_counts, nnz_displs);
+            gather(Astrip.val,    nnz, A.val,                        nnz_counts, nnz_displs);
 
-                for(int j = 0; j < group_size; ++j) {
-                    int i = slaves[j];
-
-                    MPI_Irecv(&A.ptr[shift], counts[j], datatype<ptrdiff_t>(),
-                            i, cnt_tag, comm, &cnt_req[j]);
-
-                    shift += counts[j];
-                }
-
-                MPI_Waitall(cnt_req.size(), cnt_req.data(), MPI_STATUSES_IGNORE);
-
-                A.set_nonzeros(A.scan_row_sizes());
-
-                std::copy(Astrip.col, Astrip.col + Astrip.nnz, A.col);
-                std::copy(Astrip.val, Astrip.val + Astrip.nnz, A.val);
-
-                shift = Astrip.nnz;
-                for(int j = 0, d0 = domain[comm.rank]; j < group_size; ++j) {
-                    int i = slaves[j];
-
-                    int nnz = A.ptr[domain[i+1] - d0] - A.ptr[domain[i] - d0];
-
-                    MPI_Irecv(A.col + shift, nnz, datatype<ptrdiff_t>(),
-                            i, col_tag, comm, &col_req[j]);
-
-                    MPI_Irecv(A.val + shift, nnz, datatype<value_type>(),
-                            i, val_tag, comm, &val_req[j]);
-
-                    shift += nnz;
-                }
-
-                MPI_Waitall(col_req.size(), col_req.data(), MPI_STATUSES_IGNORE);
-                MPI_Waitall(val_req.size(), val_req.data(), MPI_STATUSES_IGNORE);
-
+            if (master) {
+                A.scan_row_sizes();
                 solver().init(masters_comm, A);
-            } else {
-                MPI_Send(widths.data(), n, datatype<ptrdiff_t>(),
-                        group_master, cnt_tag, comm);
-                MPI_Send(Astrip.col, Astrip.nnz, datatype<ptrdiff_t>(),
-                        group_master, col_tag, comm);
-                MPI_Send(Astrip.val, Astrip.nnz, datatype<value_type>(),
-                        group_master, val_tag, comm);
             }
 
             host_v.resize(n);
@@ -200,6 +155,7 @@ class solver_base {
 
         virtual ~solver_base() {
             if (masters_comm != MPI_COMM_NULL) MPI_Comm_free(&masters_comm);
+            if (group_comm   != MPI_COMM_NULL) MPI_Comm_free(&group_comm);
         }
 
         Solver& solver() {
@@ -218,51 +174,43 @@ class solver_base {
 
             backend::copy(f, host_v);
 
-            if (comm.rank == group_master) {
-                std::copy(host_v.begin(), host_v.end(), cons_f.begin());
+            // Collectives do not make the master talk to each of the processes.
+            gather(host_v.data(), n, cons_f.data(), counts, displs);
 
-                int shift = n, j = 0;
-                for(int i : slaves) {
-                    MPI_Irecv(&cons_f[shift], counts[j], T, i, rhs_tag, comm, &solve_req[j]);
-                    shift += counts[j++];
-                }
+            if (comm.rank == group_master) solver().solve(cons_f, cons_x);
 
-                MPI_Waitall(solve_req.size(), solve_req.data(), MPI_STATUSES_IGNORE);
-
-                solver().solve(cons_f, cons_x);
-
-                std::copy(cons_x.begin(), cons_x.begin() + n, host_v.begin());
-                shift = n;
-                j = 0;
-
-                for(int i : slaves) {
-                    MPI_Isend(&cons_x[shift], counts[j], T, i, sol_tag, comm, &solve_req[j]);
-                    shift += counts[j++];
-                }
-
-                MPI_Waitall(solve_req.size(), solve_req.data(), MPI_STATUSES_IGNORE);
-            } else {
-                MPI_Send(host_v.data(), n, T, group_master, rhs_tag, comm);
-                MPI_Recv(host_v.data(), n, T, group_master, sol_tag, comm, MPI_STATUS_IGNORE);
-            }
+            MPI_Scatterv(cons_x.data(), counts.data(), displs.data(), T,
+                    host_v.data(), n, T, 0, group_comm);
 
             backend::copy(host_v, x);
         }
     private:
-        static const int cnt_tag = 5001;
-        static const int col_tag = 5002;
-        static const int val_tag = 5003;
-        static const int rhs_tag = 5004;
-        static const int sol_tag = 5005;
+        void gather_sizes(int size, std::vector<int> &cnt, std::vector<int> &dsp) const {
+            communicator c(group_comm);
+            if (c.rank == 0) cnt.resize(c.size);
+            MPI_Gather(&size, 1, MPI_INT, cnt.data(), 1, MPI_INT, 0, c);
+
+            if (c.rank == 0) {
+                dsp.assign(c.size + 1, 0);
+                std::partial_sum(cnt.begin(), cnt.end(), dsp.begin() + 1);
+            }
+        }
+
+        template <class T>
+        void gather(const T *send, int n, T *recv,
+                const std::vector<int> &cnt, const std::vector<int> &dsp) const
+        {
+            MPI_Gatherv(send, n, datatype<T>(),
+                    recv, cnt.data(), dsp.data(), datatype<T>(), 0, group_comm);
+        }
 
         communicator comm;
         int          n;
         int          group_master;
-        MPI_Comm     masters_comm;
-        std::vector<int> slaves;
-        std::vector<int> counts;
+        MPI_Comm     masters_comm = MPI_COMM_NULL;
+        MPI_Comm     group_comm   = MPI_COMM_NULL;
+        std::vector<int> counts, displs;
         mutable std::vector<rhs_type> cons_f, cons_x, host_v;
-        mutable std::vector<MPI_Request> solve_req;
 };
 
 } // namespace direct
