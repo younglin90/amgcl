@@ -102,9 +102,10 @@ int main(int argc, char *argv[]) {
     using amgcl::mpi::direct::skyline_lu;
 
     // Small problems are solved with the inverse matrix, the larger ones with
-    // the replicated factors.
+    // the replicated factors. The processes share the work on the factorization
+    // of the largest ones.
     for(bool holes : {false, true}) {
-        for(ptrdiff_t n : {1, 4, 12, 20, 40}) {
+        for(ptrdiff_t n : {1, 4, 12, 20, 60}) {
             test<skyline_lu, double>(world, "double", n + 1, n, holes, 1e-12);
             test<skyline_lu, float >(world, "float",  n + 1, n, holes, 1e-4);
             test<skyline_lu, std::complex<double> >(world, "complex", n + 1, n, holes, 1e-12);

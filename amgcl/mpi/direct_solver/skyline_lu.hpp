@@ -100,8 +100,9 @@ class skyline_lu {
 
         /// Smaller than in the shared memory.
         /**
-         * The factorization is the only part of the setup that does not get
-         * faster with the number of processes.
+         * The triangular solution is not parallel unless there are enough
+         * processes to use the inverse matrix, and an extra level of the
+         * hierarchy is cheaper than that for the larger problems.
          */
         static size_t coarse_enough() {
             return 1000 / math::static_rows<value_type>::value;
@@ -153,6 +154,21 @@ class skyline_lu {
         std::vector<value_type> inverse;
 
         mutable std::vector<rhs_type> loc, glob_f, glob_x;
+
+        // The processes that share the work on the factorization.
+        struct team {
+            communicator comm;
+
+            team(communicator comm) : comm(comm) {}
+
+            int rank() const { return comm.rank; }
+            int size() const { return comm.size; }
+
+            void gather(value_type *buf, const std::vector<int> &count, const std::vector<int> &displ) const {
+                MPI_Allgatherv(MPI_IN_PLACE, 0, MPI_DATATYPE_NULL, buf,
+                        count.data(), displ.data(), datatype<value_type>(), comm);
+            }
+        };
 
         static void free_comm(MPI_Comm *c) {
             int done;
@@ -209,7 +225,7 @@ class skyline_lu {
             MPI_Allgatherv(A.val, nnz, datatype<value_type>(),
                     G.val, nnz_cnt.data(), nnz_dsp.data(), datatype<value_type>(), c);
 
-            S = std::make_shared<Solver>(G, prm);
+            S = std::make_shared<Solver>(G, prm, team(c));
 
             loc.resize(n);
             glob_f.resize(N);

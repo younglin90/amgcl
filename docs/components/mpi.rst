@@ -56,13 +56,13 @@ with the number of processes:
   the number of processes is small and the local problems are large.
 
 * The coarsest level is replicated on all of the processes by the ``skyline_lu``
-  direct solver, and the solution needs a single collective operation. With
-  enough processes, each of those only keeps its own rows of the inverse matrix.
-  The factorization is not parallel, hence the default value of
-  ``coarse_enough`` is 1000 (divided by the block size) instead of 3000 used in
-  the shared memory. The value of 3000 may save an iteration or a level, which
-  pays off when the same preconditioner is used for many solutions. The
-  ``eigen_splu`` and ``cudss`` solvers gather the problem on a single process.
+  direct solver. The processes share the work on the factorization, and the
+  solution needs a single collective operation. With enough processes, each of
+  those only keeps its own rows of the inverse matrix, otherwise the triangular
+  solution is repeated by each of the processes. The latter is why the default
+  value of ``coarse_enough`` is 1000 (divided by the block size) instead of 3000
+  used in the shared memory. The ``eigen_splu`` and ``cudss`` solvers gather the
+  problem on a single process.
 
 * The coarse levels are merged to a smaller number of processes, so that the
   number of messages does not grow when the local domains get tiny. This is
