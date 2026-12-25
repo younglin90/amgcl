@@ -356,15 +356,13 @@ class bicgstabl {
 
                     scalar_type kappa0 = sqrt(std::abs(std::real(dot0)));
                     scalar_type kappa1 = sqrt(std::abs(std::real(dot1)));
-                    scalar_type kappaA = std::real(dotA);
+                    scalar_type kappaA = std::abs(dotA);
 
                     if (!math::is_zero(kappa0) && !math::is_zero(kappa1)) {
-                        scalar_type ghat;
-                        if (kappaA < 0.7 * kappa0 * kappa1) {
-                            ghat = (kappaA < 0) ? -0.7 * kappa0 / kappa1 : 0.7 * kappa0 / kappa1;
-                        } else {
-                            ghat = kappaA / (kappa1 * kappa1);
-                        }
+                        // The absolute value is bounded from below, the sign
+                        // (or the complex argument) is the one of dotA.
+                        coef_type ghat = math::is_zero(kappaA) ? one : dotA / kappaA;
+                        ghat *= std::max<scalar_type>(kappaA / kappa1, 0.7 * kappa0) / kappa1;
 
                         for (int i = 0; i <= L; ++i)
                             Y0[i] -= ghat * YL[i];

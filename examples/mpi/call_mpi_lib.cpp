@@ -112,7 +112,7 @@ int main(int argc, char *argv[]) {
     amgcl_params_sets(prm, "local.relax.type", "spai0");
     amgcl_params_sets(prm, "isolver.type", "bicgstabl");
 #ifdef AMGCL_HAVE_PASTIX
-    amgcl_params_sets(prm, "dsolver.type", "pastix");
+    amgcl_params_sets(prm, "dsolver.type", "dpastix");
 #else
     amgcl_params_sets(prm, "dsolver.type", "skyline_lu");
 #endif

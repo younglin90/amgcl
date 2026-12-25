@@ -17,6 +17,33 @@
 #include <amgcl/mpi/direct_solver/eigen_splu.hpp>
 #endif
 
+#ifdef AMGCL_HAVE_PASTIX
+#include <amgcl/mpi/direct_solver/pastix.hpp>
+
+template <class T> using pastix_one = amgcl::mpi::direct::pastix<T, false>;
+
+// Makes sure all of the processes take part in the solution.
+template <class T> struct pastix_all : amgcl::mpi::direct::pastix<T, true> {
+    typedef amgcl::mpi::direct::pastix<T, true> Base;
+
+    template <class Matrix>
+    pastix_all(amgcl::mpi::communicator comm, const Matrix &A) : Base(comm, A, params()) {}
+
+    static typename Base::params params() {
+        typename Base::params p;
+        p.max_rows_per_process = 1;
+        return p;
+    }
+};
+#endif
+
+// PaStiX 5 only works with a symmetric sparsity pattern.
+#if defined(AMGCL_HAVE_PASTIX) && AMGCL_PASTIX_VERSION < 6
+static const bool symmetric_pattern = true;
+#else
+static const bool symmetric_pattern = false;
+#endif
+
 static int errors = 0;
 
 // Nonsymmetric matrix entries with noncommuting blocks.
@@ -63,7 +90,8 @@ void test(amgcl::mpi::communicator world, const std::string &name,
             col.push_back(c);
             val.push_back(entry<T>::get(v, 0.3 * std::sin(7.0 * k + 3.0 * c)));
         };
-        add(j > 0,      k - nx, -1);
+        // The sparsity pattern is not symmetric either.
+        add(j > 0 && (symmetric_pattern || k % 5), k - nx, -1);
         add(i > 0,      k - 1,  -1);
         add(true,       k,       6);
         add(i + 1 < nx, k + 1,  -1);
@@ -112,6 +140,15 @@ int main(int argc, char *argv[]) {
             test<skyline_lu, amgcl::static_matrix<double, 3, 3> >(world, "blocks", n + 1, n, holes, 1e-12);
 #ifdef AMGCL_HAVE_EIGEN
             test<amgcl::mpi::direct::eigen_splu, double>(world, "eigen_splu", n + 1, n, holes, 1e-12);
+#endif
+#ifdef AMGCL_HAVE_PASTIX
+            test<pastix_one, double>(world, "spastix, double", n + 1, n, holes, 1e-12);
+            test<pastix_one, float >(world, "spastix, float",  n + 1, n, holes, 1e-4);
+            // PaStiX 5.2.3 fails an internal assertion with several processes.
+            if (AMGCL_PASTIX_VERSION >= 6 || world.size == 1) {
+                test<pastix_all, double>(world, "dpastix, double", n + 1, n, holes, 1e-12);
+                test<pastix_all, float >(world, "dpastix, float",  n + 1, n, holes, 1e-4);
+            }
 #endif
         }
     }
