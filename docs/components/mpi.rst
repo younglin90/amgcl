@@ -67,6 +67,13 @@ with the number of processes:
   off when the preconditioner is reused for dozens of right-hand sides. The
   ``eigen_splu`` and ``cudss`` solvers gather the problem on a single process.
 
+* The setup stage reuses the known row and column partitions of the matrices, so
+  that most of the new matrices need a single collective operation, and
+  ``transpose()`` does not need any. When the partitions are known in user code,
+  pass those to the constructor of ``distributed_matrix`` (see
+  ``row_partition()`` and ``col_partition()``). Use ``product(A, B, C)`` instead
+  of ``product(A, *product(B, C))`` when the intermediate matrix is not needed.
+
 * The coarse levels are merged to a smaller number of processes, so that the
   number of messages does not grow when the local domains get tiny. This is
   controlled by the parameters of the ``merge`` repartitioner:

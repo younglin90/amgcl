@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <complex>
 #include <iostream>
+#include <memory>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -140,6 +141,77 @@ void test(amgcl::mpi::communicator world, const std::string &name, ptrdiff_t N, 
     check(world, name + ", residual", er);
 }
 
+typedef amgcl::backend::builtin<double>        DBackend;
+typedef amgcl::mpi::distributed_matrix<DBackend> DMatrix;
+typedef DMatrix::build_matrix                  build_matrix;
+
+// Rectangular matrix without any symmetry in its pattern.
+std::shared_ptr<DMatrix> rectangular(amgcl::mpi::communicator world, ptrdiff_t N, ptrdiff_t M, ptrdiff_t step) {
+    const ptrdiff_t beg = N * world.rank / world.size;
+    const ptrdiff_t end = N * (world.rank + 1) / world.size;
+    const ptrdiff_t m   = M * (world.rank + 1) / world.size - M * world.rank / world.size;
+
+    std::vector<ptrdiff_t> ptr(1, 0), col;
+    std::vector<double> val;
+    for(ptrdiff_t i = beg; i < end; ++i) {
+        for(ptrdiff_t j = 0; j < M; ++j) {
+            if (i % M == j || (i % step == 0 && (i + 2 * j) % 11 == 0)) {
+                col.push_back(j);
+                val.push_back(1 + (i + 2 * j) % 5);
+            }
+        }
+        ptr.push_back(col.size());
+    }
+    const ptrdiff_t n = end - beg;
+    return std::make_shared<DMatrix>(world, std::tie(n, ptr, col, val), m);
+}
+
+bool same(const build_matrix &A, const build_matrix &B) {
+    return A.nrows == B.nrows && A.ncols == B.ncols && A.nnz == B.nnz
+        && std::equal(A.ptr, A.ptr + A.nrows + 1, B.ptr)
+        && std::equal(A.col, A.col + A.nnz, B.col)
+        && std::equal(A.val, A.val + A.nnz, B.val);
+}
+
+bool same(const DMatrix &A, const DMatrix &B) {
+    const auto &a = A.cpat();
+    const auto &b = B.cpat();
+
+    return same(*A.local(), *B.local()) && same(*A.remote(), *B.remote())
+        && A.glob_rows() == B.glob_rows() && A.glob_cols() == B.glob_cols()
+        && A.glob_nonzeros() == B.glob_nonzeros()
+        && *A.row_partition() == *B.row_partition()
+        && *A.col_partition() == *B.col_partition()
+        && a.remote_columns() == b.remote_columns()
+        && a.send.nbr == b.send.nbr && a.send.ptr == b.send.ptr && a.send.col == b.send.col
+        && a.recv.nbr == b.recv.nbr && a.recv.ptr == b.recv.ptr;
+}
+
+// The communication patterns that are set up without the collective operations
+// should not differ from those that are.
+void test_patterns(amgcl::mpi::communicator world, const std::string &name, ptrdiff_t n, ptrdiff_t step) {
+    auto rebuilt = [&](const DMatrix &A) {
+        return DMatrix(world,
+                std::make_shared<build_matrix>(*A.local()),
+                std::make_shared<build_matrix>(*A.remote()));
+    };
+
+    auto A = rectangular(world, n, n, step);
+    auto P = rectangular(world, n, n / 2, step + 1);
+    auto R = transpose(*P);
+
+    ptrdiff_t nnz = world.reduce(MPI_SUM, P->loc_nonzeros());
+
+    check(world, name + ", nonzeros",  P->glob_nonzeros() != nnz);
+    check(world, name + ", transpose", !same(*R, rebuilt(*R)));
+
+    auto C = product(*R, *A, *P);
+    auto D = product(*R, *product(*A, *P));
+
+    check(world, name + ", product",        !same(*D, rebuilt(*D)));
+    check(world, name + ", triple product", !same(*C, *D));
+}
+
 int main(int argc, char *argv[]) {
     amgcl::mpi::init mpi(&argc, &argv);
     amgcl::mpi::communicator world(MPI_COMM_WORLD);
@@ -156,6 +228,7 @@ int main(int argc, char *argv[]) {
             test<std::complex<double>, std::complex<double> >(world, "complex" + s, n, step);
             test<block, block_rhs>(world, "blocks" + s, n, step);
             test<block, double, amgcl::backend::builtin_hybrid<block> >(world, "hybrid" + s, n, step);
+            test_patterns(world, "patterns" + s, n, step);
         }
     }
 

@@ -131,7 +131,7 @@ struct lair {
 
     std::shared_ptr<matrix>
     coarse_operator(const matrix &A, const matrix &P, const matrix &R) const {
-        return amgcl::coarsening::detail::galerkin(A, P, R);
+        return detail::galerkin(A, P, R);
     }
 
     /// Same as above, but reuses the sparsity patterns saved in the workspace.

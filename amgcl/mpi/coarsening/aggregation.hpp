@@ -107,7 +107,9 @@ struct aggregation {
             const distributed_matrix<Backend> &R
             ) const
     {
-        return amgcl::coarsening::detail::scaled_galerkin(A, P, R, 1 / prm.over_interp);
+        auto Ac = detail::galerkin(A, P, R);
+        scale(*Ac, 1 / prm.over_interp);
+        return Ac;
     }
 
     /// Same as above, but reuses the sparsity patterns saved in the workspace.

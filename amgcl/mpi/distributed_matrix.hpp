@@ -217,6 +217,18 @@ struct remote_product<Matrix,
 
 } // namespace detail
 
+/// Beginning of the range of rows or columns that belongs to each process.
+/**
+ * Has comm.size + 1 elements, the last one is the global size. Never changes, so
+ * is shared between the matrices.
+ */
+typedef std::shared_ptr< const std::vector<ptrdiff_t> > partition_ptr;
+
+/// Gathers the partition from the number of the local elements.
+inline partition_ptr make_partition(communicator comm, ptrdiff_t n) {
+    return std::make_shared< const std::vector<ptrdiff_t> >(comm.exclusive_sum(n));
+}
+
 template <class Backend>
 class comm_pattern {
     public:
@@ -258,77 +270,52 @@ class comm_pattern {
                 communicator comm,
                 ptrdiff_t n_loc_cols,
                 size_t n_rem_cols, const ptrdiff_t *p_rem_cols
-                ) : comm(comm), loc_cols(n_loc_cols)
+                ) : comm_pattern(comm, make_partition(comm, n_loc_cols), n_rem_cols, p_rem_cols)
+        {}
+
+        /// Use the known partition of the columns.
+        /**
+         * When total is set, it is replaced with its sum over the processes.
+         * This does not need any extra messages.
+         */
+        comm_pattern(
+                communicator comm, partition_ptr columns,
+                size_t n_rem_cols, const ptrdiff_t *p_rem_cols,
+                ptrdiff_t *total = nullptr
+                ) : comm(comm), col_part(columns)
         {
             AMGCL_TIC("communication pattern");
-            // Get domain boundaries
-            std::vector<ptrdiff_t> domain = comm.exclusive_sum(n_loc_cols);
-            loc_beg   = domain[comm.rank];
-            glob_cols = domain.back();
-
-            // Renumber remote columns,
-            // find out how many remote values we need from each process.
-            auto index = std::make_shared<detail::column_index>();
-            index->insert(n_rem_cols, p_rem_cols);
-            index->finalize();
-            idx = index;
+            init_columns(n_rem_cols, p_rem_cols);
 
             const std::vector<ptrdiff_t> &rem_cols = idx->columns();
 
-            ptrdiff_t ncols = rem_cols.size();
-            ptrdiff_t rnbr = 0, snbr = 0, send_size = 0;
-
             {
-                std::vector<int> rcounts(comm.size, 0);
-                std::vector<int> scounts(comm.size);
+                // How many values we need from each process, and the total.
+                std::vector<ptrdiff_t> rcounts(2 * comm.size, 0);
+                std::vector<ptrdiff_t> scounts(2 * comm.size);
 
-                // Count how many domains send us data and how much.
-                for(int i = 0, d = 0, last = -1; i < ncols; ++i) {
-                    while(rem_cols[i] >= domain[d + 1]) ++d;
+                for(size_t i = 0; i < recv.nbr.size(); ++i)
+                    rcounts[2 * recv.nbr[i]] = recv.ptr[i+1] - recv.ptr[i];
 
-                    ++rcounts[d];
+                if (total)
+                    for(int d = 0; d < comm.size; ++d) rcounts[2 * d + 1] = *total;
 
-                    if (last < d) {
-                        last = d;
-                        ++rnbr;
-                    }
-                }
+                MPI_Alltoall(
+                        rcounts.data(), 2, datatype<ptrdiff_t>(),
+                        scounts.data(), 2, datatype<ptrdiff_t>(), comm);
 
-                recv.val.resize(ncols);
-                recv.req.resize(rnbr);
+                if (total) *total = 0;
 
-                recv.nbr.reserve(rnbr);
-                recv.ptr.reserve(rnbr + 1); recv.ptr.push_back(0);
-
+                send.ptr.push_back(0);
                 for(int d = 0; d < comm.size; ++d) {
-                    if (rcounts[d]) {
-                        recv.nbr.push_back(d);
-                        recv.ptr.push_back(recv.ptr.back() + rcounts[d]);
-                    }
-                }
-
-                MPI_Alltoall(rcounts.data(), 1, MPI_INT, scounts.data(), 1, MPI_INT, comm);
-
-                for(ptrdiff_t d = 0; d < comm.size; ++d) {
-                    if (scounts[d]) {
-                        ++snbr;
-                        send_size += scounts[d];
-                    }
-                }
-
-                send.col.resize(send_size);
-                send.val.resize(send_size);
-                send.req.resize(snbr);
-
-                send.nbr.reserve(snbr);
-                send.ptr.reserve(snbr + 1); send.ptr.push_back(0);
-
-                for(ptrdiff_t d = 0; d < comm.size; ++d) {
-                    if (scounts[d]) {
+                    if (total) *total += scounts[2 * d + 1];
+                    if (scounts[2 * d]) {
                         send.nbr.push_back(d);
-                        send.ptr.push_back(send.ptr.back() + scounts[d]);
+                        send.ptr.push_back(send.ptr.back() + scounts[2 * d]);
                     }
                 }
+                send.col.resize(send.ptr.back());
+                init_send();
             }
 
             // What columns do you need from me?
@@ -352,10 +339,33 @@ class comm_pattern {
             AMGCL_TOC("communication pattern");
         }
 
+        /// Use the known partition of the columns, and the known list of the local columns to send.
+        /**
+         * Does not communicate. The columns for the process send_nbr[i] are in
+         * send_col[send_ptr[i]:send_ptr[i+1]], sorted and without duplicates,
+         * and have to match what that process expects.
+         */
+        comm_pattern(
+                communicator comm, partition_ptr columns,
+                size_t n_rem_cols, const ptrdiff_t *p_rem_cols,
+                std::vector<ptrdiff_t> send_nbr,
+                std::vector<ptrdiff_t> send_ptr,
+                std::vector<ptrdiff_t> send_col
+                ) : comm(comm), col_part(columns)
+        {
+            init_columns(n_rem_cols, p_rem_cols);
+
+            send.nbr = std::move(send_nbr);
+            send.ptr = std::move(send_ptr);
+            send.col = std::move(send_col);
+            init_send();
+        }
+
         template <class OtherBackend>
         comm_pattern(const comm_pattern<OtherBackend> &C) :
             comm(C.comm),
             idx(C.idx),
+            col_part(C.col_part),
             loc_beg(C.loc_beg),
             loc_cols(C.loc_cols),
             glob_cols(C.glob_cols)
@@ -480,6 +490,11 @@ class comm_pattern {
             return glob_cols;
         }
 
+        /// Beginning of the column range of each process.
+        partition_ptr col_partition() const {
+            return col_part;
+        }
+
     private:
         typedef typename Backend::gather Gather;
 
@@ -491,8 +506,41 @@ class comm_pattern {
 
         // The index does not change, and is shared between the copies.
         std::shared_ptr<const detail::column_index> idx;
+        partition_ptr col_part;
         std::shared_ptr<Gather> gather;
         ptrdiff_t loc_beg, loc_cols, glob_cols;
+
+        // Renumbers the remote columns, and finds who owns those.
+        void init_columns(size_t n, const ptrdiff_t *col) {
+            const std::vector<ptrdiff_t> &domain = *col_part;
+
+            loc_beg   = domain[comm.rank];
+            loc_cols  = domain[comm.rank + 1] - loc_beg;
+            glob_cols = domain.back();
+
+            auto index = std::make_shared<detail::column_index>();
+            index->insert(n, col);
+            index->finalize();
+            idx = index;
+
+            const std::vector<ptrdiff_t> &rem_cols = idx->columns();
+
+            const ptrdiff_t m = rem_cols.size();
+            recv.ptr.push_back(0);
+            for(ptrdiff_t i = 0, d = 0; i < m; recv.ptr.push_back(i)) {
+                while(rem_cols[i] >= domain[d + 1]) ++d;
+                recv.nbr.push_back(d);
+                while(i < m && rem_cols[i] < domain[d + 1]) ++i;
+            }
+
+            recv.val.resize(m);
+            recv.req.resize(recv.nbr.size());
+        }
+
+        void init_send() {
+            send.val.resize(send.col.size());
+            send.req.resize(send.nbr.size());
+        }
 
         int neighbor(ptrdiff_t i) const {
             return static_cast<int>(
@@ -549,27 +597,69 @@ class distributed_matrix {
                 )
             : a_loc(a_loc), a_rem(a_rem)
         {
-            if (c) {
-                C = c;
-            } else {
-                C = std::make_shared<CommPattern>(comm, a_loc->ncols, a_rem->nnz, a_rem->col);
-            }
-
-            a_rem->ncols = C->recv.count();
-
             n_loc_rows     = a_loc->nrows;
             n_loc_cols     = a_loc->ncols;
             n_loc_nonzeros = a_loc->nnz + a_rem->nnz;
 
-            n_glob_cols = C->glob_col_count();
-            count_global(comm);
+            partition_ptr cols;
+            gather_sizes(comm, cols);
+
+            C = c ? c : std::make_shared<CommPattern>(comm, cols, a_rem->nnz, a_rem->col);
+
+            a_rem->ncols = C->recv.count();
+            n_glob_cols  = C->glob_col_count();
+        }
+
+        /// Use the known partitions of the rows and the columns.
+        /**
+         * Needs a single collective operation.
+         */
+        distributed_matrix(
+                communicator comm, partition_ptr rows, partition_ptr cols,
+                std::shared_ptr<build_matrix> a_loc,
+                std::shared_ptr<build_matrix> a_rem
+                )
+            : a_loc(a_loc), a_rem(a_rem), row_part(rows)
+        {
+            n_loc_rows      = a_loc->nrows;
+            n_loc_cols      = a_loc->ncols;
+            n_loc_nonzeros  = a_loc->nnz + a_rem->nnz;
+            n_glob_rows     = rows->back();
+            n_glob_cols     = cols->back();
+            n_glob_nonzeros = n_loc_nonzeros;
+
+            C = std::make_shared<CommPattern>(comm, cols, a_rem->nnz, a_rem->col, &n_glob_nonzeros);
+
+            a_rem->ncols = C->recv.count();
+        }
+
+        /// Use the known communication pattern and the global number of nonzeros.
+        /**
+         * Does not communicate.
+         */
+        distributed_matrix(
+                partition_ptr rows, std::shared_ptr<CommPattern> c, ptrdiff_t glob_nonzeros,
+                std::shared_ptr<build_matrix> a_loc,
+                std::shared_ptr<build_matrix> a_rem
+                )
+            : C(c), a_loc(a_loc), a_rem(a_rem), row_part(rows)
+        {
+            n_loc_rows      = a_loc->nrows;
+            n_loc_cols      = a_loc->ncols;
+            n_loc_nonzeros  = a_loc->nnz + a_rem->nnz;
+            n_glob_rows     = rows->back();
+            n_glob_cols     = C->glob_col_count();
+            n_glob_nonzeros = glob_nonzeros;
+
+            a_rem->ncols = C->recv.count();
         }
 
         // Copy the distributed_matrix from another backend
         template <class OtherBackend>
         distributed_matrix(const distributed_matrix<OtherBackend> &A)
             : a_loc(std::make_shared<build_matrix>(*A.local())),
-              a_rem(std::make_shared<build_matrix>(*A.remote()))
+              a_rem(std::make_shared<build_matrix>(*A.remote())),
+              row_part(A.row_partition())
         {
             C = std::make_shared<CommPattern>(A.cpat());
 
@@ -593,12 +683,13 @@ class distributed_matrix {
               n_loc_nonzeros(backend::nonzeros(A))
         {
             // Get sizes of each domain in comm.
-            std::vector<ptrdiff_t> domain = comm.exclusive_sum(n_loc_cols);
-            ptrdiff_t loc_beg = domain[comm.rank];
-            ptrdiff_t loc_end = domain[comm.rank + 1];
+            partition_ptr cols;
+            gather_sizes(comm, cols);
 
-            n_glob_cols = domain.back();
-            count_global(comm);
+            ptrdiff_t loc_beg = (*cols)[comm.rank];
+            ptrdiff_t loc_end = (*cols)[comm.rank + 1];
+
+            n_glob_cols = cols->back();
 
             // Split the matrix into local and remote parts.
             a_loc = std::make_shared<build_matrix>();
@@ -646,7 +737,7 @@ class distributed_matrix {
                 }
             }
 
-            C = std::make_shared<CommPattern>(comm, n_loc_cols, a_rem->nnz, a_rem->col);
+            C = std::make_shared<CommPattern>(comm, cols, a_rem->nnz, a_rem->col);
             a_rem->ncols = C->recv.count();
         }
 
@@ -700,6 +791,16 @@ class distributed_matrix {
 
         const comm_pattern<Backend>& cpat() const {
             return *C;
+        }
+
+        /// Beginning of the row range of each process.
+        partition_ptr row_partition() const {
+            return row_part;
+        }
+
+        /// Beginning of the column range of each process.
+        partition_ptr col_partition() const {
+            return C->col_partition();
         }
 
         void set_local(std::shared_ptr<matrix> a) {
@@ -784,12 +885,28 @@ class distributed_matrix {
         ptrdiff_t n_loc_cols, n_glob_cols;
         ptrdiff_t n_loc_nonzeros, n_glob_nonzeros;
 
-        // Global numbers of rows and nonzeros.
-        void count_global(communicator comm) {
-            ptrdiff_t n[] = {n_loc_rows, n_loc_nonzeros};
-            MPI_Allreduce(MPI_IN_PLACE, n, 2, datatype<ptrdiff_t>(), MPI_SUM, comm);
-            n_glob_rows     = n[0];
-            n_glob_nonzeros = n[1];
+        partition_ptr row_part;
+
+        // Gets the partitions of the rows and the columns, and the global
+        // numbers of rows and nonzeros with a single collective operation.
+        void gather_sizes(communicator comm, partition_ptr &cols) {
+            const ptrdiff_t n[] = {n_loc_rows, n_loc_cols, n_loc_nonzeros};
+            std::vector<ptrdiff_t> s(3 * comm.size);
+            MPI_Allgather(n, 3, datatype<ptrdiff_t>(), s.data(), 3, datatype<ptrdiff_t>(), comm);
+
+            auto r = std::make_shared< std::vector<ptrdiff_t> >(comm.size + 1, 0);
+            auto c = std::make_shared< std::vector<ptrdiff_t> >(comm.size + 1, 0);
+
+            n_glob_nonzeros = 0;
+            for(int i = 0; i < comm.size; ++i) {
+                (*r)[i+1] = (*r)[i] + s[3 * i];
+                (*c)[i+1] = (*c)[i] + s[3 * i + 1];
+                n_glob_nonzeros += s[3 * i + 2];
+            }
+
+            n_glob_rows = r->back();
+            row_part = r;
+            cols = c;
         }
 };
 
@@ -812,7 +929,6 @@ transpose(const distributed_matrix<Backend> &A) {
     build_matrix &A_rem = *A.remote();
 
     ptrdiff_t nrows = A_loc.ncols;
-    ptrdiff_t ncols = A_loc.nrows;
 
     std::vector<MPI_Request> recv_cnt_req(C.send.req.size());
     std::vector<MPI_Request> recv_col_req(C.send.req.size());
@@ -839,8 +955,25 @@ transpose(const distributed_matrix<Backend> &A) {
     build_matrix &t_rem = *t_ptr;
 
     // Shift to global numbering:
-    std::vector<ptrdiff_t> domain = comm.exclusive_sum(ncols);
-    ptrdiff_t loc_beg = domain[comm.rank];
+    ptrdiff_t loc_beg = (*A.row_partition())[comm.rank];
+
+    // The processes that own our remote columns will need the rows where those
+    // columns are used. So the communication pattern is already known.
+    std::vector<ptrdiff_t> send_nbr, send_ptr(1, 0), send_col;
+    for(size_t i = 0; i < C.recv.nbr.size(); ++i) {
+        ptrdiff_t beg = t_rem.ptr[C.recv.ptr[i]];
+        ptrdiff_t end = t_rem.ptr[C.recv.ptr[i + 1]];
+        if (beg == end) continue;
+
+        send_nbr.push_back(C.recv.nbr[i]);
+        send_col.insert(send_col.end(), t_rem.col + beg, t_rem.col + end);
+
+        auto first = send_col.begin() + send_ptr.back();
+        std::sort(first, send_col.end());
+        send_col.erase(std::unique(first, send_col.end()), send_col.end());
+        send_ptr.push_back(send_col.size());
+    }
+
     for(size_t i = 0; i < t_rem.nnz; ++i)
         t_rem.col[i] += loc_beg;
 
@@ -948,16 +1081,22 @@ transpose(const distributed_matrix<Backend> &A) {
 
     AMGCL_TOC("MPI Transpose");
 
+    auto T_pat = std::make_shared<CommPattern>(
+            comm, A.row_partition(), T_rem.nnz, T_rem.col,
+            std::move(send_nbr), std::move(send_ptr), std::move(send_col));
+
     return std::make_shared< distributed_matrix<Backend> >(
-            comm, backend::transpose(A_loc), T_ptr);
+            A.col_partition(), T_pat, A.glob_nonzeros(),
+            backend::transpose(A_loc), T_ptr);
 }
 
 template <class Backend>
 std::shared_ptr< backend::crs<typename Backend::value_type> >
 remote_rows(
         const comm_pattern<Backend> &C,
-        const distributed_matrix<Backend> &B,
-        bool need_values = true
+        const backend::crs<typename Backend::value_type> &B_loc,
+        const backend::crs<typename Backend::value_type> &B_rem,
+        ptrdiff_t B_beg, bool need_values = true
         )
 {
     typedef typename Backend::value_type value_type;
@@ -969,10 +1108,6 @@ remote_rows(
 
     AMGCL_TIC("remote_rows");
     communicator comm = C.mpi_comm();
-
-    build_matrix &B_loc = *B.local();
-    build_matrix &B_rem = *B.remote();
-    ptrdiff_t B_beg = B.loc_col_shift();
 
     size_t nrecv = C.recv.nbr.size();
     size_t nsend = C.send.nbr.size();
@@ -1091,8 +1226,35 @@ remote_rows(
 }
 
 template <class Backend>
-std::shared_ptr< distributed_matrix<Backend> >
-product(const distributed_matrix<Backend> &A, const distributed_matrix<Backend> &B) {
+std::shared_ptr< backend::crs<typename Backend::value_type> >
+remote_rows(
+        const comm_pattern<Backend> &C,
+        const distributed_matrix<Backend> &B,
+        bool need_values = true
+        )
+{
+    return remote_rows(C, *B.local(), *B.remote(), B.loc_col_shift(), need_values);
+}
+
+namespace detail {
+
+/// Local and remote parts of the product A * B.
+/**
+ * The second matrix is given by its local and remote parts, and by the global
+ * number of its first local column, so its communication pattern is not needed.
+ */
+template <class Backend>
+std::pair<
+    std::shared_ptr< backend::crs<typename Backend::value_type> >,
+    std::shared_ptr< backend::crs<typename Backend::value_type> >
+    >
+product_parts(
+        const distributed_matrix<Backend> &A,
+        const backend::crs<typename Backend::value_type> &B_loc,
+        const backend::crs<typename Backend::value_type> &B_rem,
+        ptrdiff_t B_beg
+        )
+{
     typedef typename Backend::value_type value_type;
     typedef backend::crs<value_type>     build_matrix;
     AMGCL_TIC("product");
@@ -1101,21 +1263,17 @@ product(const distributed_matrix<Backend> &A, const distributed_matrix<Backend> 
 
     build_matrix &A_loc = *A.local();
     build_matrix &A_rem = *A.remote();
-    build_matrix &B_loc = *B.local();
-    build_matrix &B_rem = *B.remote();
 
     ptrdiff_t A_rows = A.loc_rows();
-    ptrdiff_t B_cols = B.loc_cols();
+    ptrdiff_t B_cols = B_loc.ncols;
+    ptrdiff_t B_end  = B_beg + B_cols;
 
-    ptrdiff_t B_beg = B.loc_col_shift();
-    ptrdiff_t B_end = B_beg + B_cols;
-
-    auto b_nbr = remote_rows(Acp, B);
+    auto b_nbr = remote_rows(Acp, B_loc, B_rem, B_beg);
     build_matrix &B_nbr = *b_nbr;
 
     // Build mapping from global to local column numbers in the remote part of
     // the product matrix.
-    detail::column_index rem_idx;
+    column_index rem_idx;
     rem_idx.insert(B_rem.nnz, B_rem.col);
     rem_idx.insert(B_nbr.nnz, B_nbr.col, B_beg, B_end);
     rem_idx.finalize();
@@ -1309,7 +1467,38 @@ product(const distributed_matrix<Backend> &A, const distributed_matrix<Backend> 
     AMGCL_TOC("compute");
     AMGCL_TOC("product");
 
-    return std::make_shared<distributed_matrix<Backend> >(A.comm(), c_loc, c_rem);
+    return std::make_pair(c_loc, c_rem);
+}
+
+} // namespace detail
+
+template <class Backend>
+std::shared_ptr< distributed_matrix<Backend> >
+product(const distributed_matrix<Backend> &A, const distributed_matrix<Backend> &B) {
+    auto c = detail::product_parts(A, *B.local(), *B.remote(), B.loc_col_shift());
+
+    return std::make_shared< distributed_matrix<Backend> >(
+            A.comm(), A.row_partition(), B.col_partition(), c.first, c.second);
+}
+
+/// Product of three matrices, A * (B * C).
+/**
+ * Same as product(A, *product(B, C)), but does not set up the communication
+ * pattern for the intermediate matrix.
+ */
+template <class Backend>
+std::shared_ptr< distributed_matrix<Backend> >
+product(
+        const distributed_matrix<Backend> &A,
+        const distributed_matrix<Backend> &B,
+        const distributed_matrix<Backend> &C
+        )
+{
+    auto t = detail::product_parts(B, *C.local(), *C.remote(), C.loc_col_shift());
+    auto d = detail::product_parts(A, *t.first, *t.second, C.loc_col_shift());
+
+    return std::make_shared< distributed_matrix<Backend> >(
+            A.comm(), A.row_partition(), C.col_partition(), d.first, d.second);
 }
 
 template <class Backend, class T>
