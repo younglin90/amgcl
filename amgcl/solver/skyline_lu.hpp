@@ -68,6 +68,7 @@ ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include <vector>
 #include <algorithm>
+#include <numeric>
 #include <type_traits>
 
 #include <amgcl/backend/interface.hpp>
@@ -95,8 +96,31 @@ class skyline_lu {
             return 3000 / math::static_rows<value_type>::value;
         }
 
+        /// The factorization is computed by a single process.
+        struct single_process {
+            int rank() const { return 0; }
+            int size() const { return 1; }
+            void gather(value_type*, const std::vector<int>&, const std::vector<int>&) const {}
+        };
+
         template <class Matrix>
-        skyline_lu(const Matrix &A, const params& = params())
+        skyline_lu(const Matrix &A, const params &prm = params())
+            : skyline_lu(A, prm, single_process()) {}
+
+        /// Splits the work on the factorization between several processes.
+        /**
+         * Each of the processes provides the same matrix and gets the complete
+         * set of factors. Team should have the following methods:
+         *
+         *   int rank() const;
+         *   int size() const;
+         *   // Collects the parts of buf from all processes on each of those.
+         *   void gather(value_type *buf,
+         *          const std::vector<int> &count,
+         *          const std::vector<int> &displ) const;
+         */
+        template <class Matrix, class Team>
+        skyline_lu(const Matrix &A, const params&, const Team &team)
             : n( backend::rows(A) ), perm(n), ptr(n + 1, 0), D(n, math::zero<value_type>()), y(n)
         {
             // Find the permutation for the ordering.
@@ -174,7 +198,7 @@ class skyline_lu {
                 }
             }
 
-            factorize();
+            factorize(team);
         }
 
         template <class Vec1, class Vec2>
@@ -449,27 +473,95 @@ class skyline_lu {
             }
         }
 
-        // Update the rows [r0, r1) of the diagonal block [k0, k1) with the
-        // already computed part of the factorization.
-        void update_diagonal(int k0, int k1, int r0, int r1) {
+        // Contribution of the already computed part of the factorization to the
+        // rows [r0, r1) of the dense diagonal block [k0, k1).
+        void update_diagonal(int k0, int k1, int r0, int r1, value_type *d) {
             value_type s[nr][nc];
             for(int c0 = k0; c0 < k1; c0 += nc) {
                 const int c1 = std::min(c0 + nc, k1);
                 product(r0, r1, c0, c1, k0, s);
 
-                for(int r = r0; r < r1; ++r) {
-                    for(int c = c0; c < c1; ++c) {
-                        if (r == c) {
-                            D[r] -= s[r - r0][c - c0];
-                        } else if (r < c) {
-                            if (r >= first(c)) col(c)[r] -= s[r - r0][c - c0];
-                        } else {
-                            if (c >= first(r)) row(r)[c] -= s[r - r0][c - c0];
-                        }
-                    }
-                }
+                for(int r = r0; r < r1; ++r)
+                    for(int c = c0; c < c1; ++c)
+                        d[(r - k0) * (k1 - k0) + c - k0] = s[r - r0][c - c0];
             }
         }
+
+        // Splits a sequence of tasks between the processes of the team.
+        template <class Team>
+        struct shared_work {
+            const Team &team;
+            std::vector<int>    size, first, count, displ;
+            std::vector<double> cost;
+            std::vector<value_type> buf;
+            bool active;
+
+            shared_work(const Team &team)
+                : team(team), first(team.size() + 1), count(team.size()), displ(team.size()), active(false) {}
+
+            void start(int n) {
+                size.assign(n, 0);
+                cost.assign(n, 0);
+            }
+
+            void add(int i, int values, double multiplications) {
+                size[i] = values;
+                cost[i] = multiplications;
+            }
+
+            // Contiguous chunks with about the same cost. The split only
+            // depends on the matrix structure, and is the same everywhere.
+            void split() {
+                const int n = static_cast<int>(size.size()), np = team.size();
+                const int m = math::static_rows<value_type>::value;
+
+                const double total = std::accumulate(cost.begin(), cost.end(), 0.0);
+
+                // It is faster to repeat a small amount of work than to
+                // exchange the results.
+                active = np > 1 && total * m * m * m > 1e5;
+
+                if (!active) {
+                    std::fill(first.begin(), first.end(), n);
+                    std::fill(first.begin(), first.begin() + team.rank() + 1, 0);
+                    return;
+                }
+
+                double sum = 0;
+                first[0] = 0;
+                for(int p = 1, i = 0; p <= np; ++p) {
+                    // A task goes to the process that owns its middle.
+                    while(i < n && (p == np || (sum + 0.5 * cost[i]) * np < p * total)) sum += cost[i++];
+                    first[p] = i;
+                }
+            }
+
+            int begin() const { return first[team.rank()]; }
+            int end()   const { return first[team.rank() + 1]; }
+
+            // data(i) points at the values computed by the i-th task.
+            template <class Data>
+            void exchange(Data data) {
+                if (!active) return;
+
+                int sum = 0;
+                for(int p = 0; p < team.size(); ++p) {
+                    displ[p] = sum;
+                    for(int i = first[p]; i < first[p + 1]; ++i) sum += size[i];
+                    count[p] = sum - displ[p];
+                }
+                buf.resize(sum);
+
+                value_type *b = buf.data() + displ[team.rank()];
+                for(int i = begin(); i < end(); ++i) b = std::copy_n(data(i), size[i], b);
+
+                team.gather(buf.data(), count, displ);
+
+                b = buf.data();
+                for(int i = 0; i < static_cast<int>(size.size()); b += size[i++])
+                    if (i < begin() || i >= end()) std::copy_n(b, size[i], data(i));
+            }
+        };
 
         // Factorize the diagonal block [k0, k1).
         void factorize_diagonal(int k0, int k1) {
@@ -518,35 +610,87 @@ class skyline_lu {
          *   3. factorize the diagonal block.
          * The dot products are computed for several rows and columns at once,
          * so that each element loaded from memory is used more than once.
+         *
+         * When there are several processes, those share the first two steps,
+         * and exchange the results after each step.
          */
-        void factorize() {
+        template <class Team>
+        void factorize(const Team &team) {
 #ifdef _OPENMP
             const size_t m = math::static_rows<value_type>::value;
             const bool parallel = L.size() * m * m * m > 100000;
 #endif
+            shared_work<Team> work(team);
+            std::vector<value_type> diag;
+
             for(int k0 = 0; k0 < n; k0 += block) {
                 const int k1 = std::min(k0 + block, n);
                 const int nu = (k1 - k0 + nc - 1) / nc;
                 const int nl = (k1 - k0 + nr - 1) / nr;
 
-#pragma omp parallel if (parallel)
-                {
-#pragma omp for schedule(dynamic, 1)
-                    for(int i = 0; i < nu + nl; ++i) {
-                        if (i < nu) {
-                            const int c = k0 + i * nc;
-                            solve_columns(k0, c, std::min(c + nc, k1));
-                        } else {
-                            const int r = k0 + (i - nu) * nr;
-                            solve_rows(k0, r, std::min(r + nr, k1));
-                        }
-                    }
+                // Values to compute at the first step and the cost of those.
+                work.start(nu + nl);
+                for(int i = 0; i < nu + nl; ++i) {
+                    const int w = i < nu ? nc : nr;
+                    const int beg = k0 + (i < nu ? i : i - nu) * w;
+                    const int end = std::min(beg + w, k1);
 
-#pragma omp for schedule(dynamic, 1)
-                    for(int i = 0; i < nl; ++i) {
-                        const int r = k0 + i * nr;
-                        update_diagonal(k0, k1, r, std::min(r + nr, k1));
+                    double cost = 0;
+                    for(int k = beg; k < end; ++k) {
+                        const double len = std::max(0, k0 - first(k));
+                        cost += len * len;
                     }
+                    work.add(i, ptr[end] - ptr[beg], cost);
+                }
+                work.split();
+
+#pragma omp parallel for schedule(dynamic, 1) if (parallel)
+                for(int i = work.begin(); i < work.end(); ++i) {
+                    if (i < nu) {
+                        const int c = k0 + i * nc;
+                        solve_columns(k0, c, std::min(c + nc, k1));
+                    } else {
+                        const int r = k0 + (i - nu) * nr;
+                        solve_rows(k0, r, std::min(r + nr, k1));
+                    }
+                }
+
+                // The rows of L and the columns of U are stored contiguously.
+                work.exchange([&](int i) {
+                        return i < nu
+                            ? U.data() + ptr[k0 + i * nc]
+                            : L.data() + ptr[k0 + (i - nu) * nr];
+                        });
+
+                // The diagonal block is updated row by row in a dense storage.
+                const int kb = k1 - k0;
+                diag.assign(kb * kb, math::zero<value_type>());
+
+                work.start(nl);
+                for(int i = 0; i < nl; ++i) {
+                    const int beg = k0 + i * nr, end = std::min(beg + nr, k1);
+
+                    double cost = 0;
+                    for(int k = beg; k < end; ++k)
+                        cost += 2.0 * kb * std::max(0, k0 - first(k));
+                    work.add(i, (end - beg) * kb, cost);
+                }
+                work.split();
+
+#pragma omp parallel for schedule(dynamic, 1) if (parallel)
+                for(int i = work.begin(); i < work.end(); ++i) {
+                    const int r = k0 + i * nr;
+                    update_diagonal(k0, k1, r, std::min(r + nr, k1), diag.data());
+                }
+
+                work.exchange([&](int i) { return diag.data() + i * nr * kb; });
+
+                for(int r = k0; r < k1; ++r) {
+                    const value_type *s = &diag[(r - k0) * kb];
+                    D[r] -= s[r - k0];
+                    for(int c = std::max(k0, first(r)); c < r; ++c) row(r)[c] -= s[c - k0];
+                    for(int c = r + 1; c < k1; ++c)
+                        if (r >= first(c)) col(c)[r] -= s[c - k0];
                 }
 
                 factorize_diagonal(k0, k1);
