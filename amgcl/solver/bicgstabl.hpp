@@ -306,10 +306,11 @@ class bicgstabl {
                     }
                 }
 
-                // Symmetrize MZa
+                // MZa(i, j) = (R[i], R[j]) is Hermitian, and the matrix of the
+                // normal equations below is its transpose.
                 for (int i = 0; i <= L; ++i) {
                     for (int j = i+1; j <= L; ++j) {
-                        MZa(i, j) = MZa(j, i) = math::adjoint(MZa(j, i));
+                        MZa(i, j) = math::adjoint(MZa(j, i));
                     }
                 }
 
@@ -318,17 +319,17 @@ class bicgstabl {
                 if (prm.convex || L == 1) {
                     Y0[0] = -one;
 
-                    qr.solve(L, L, MZa.stride(0), MZa.stride(1),
+                    qr.solve(L, L, MZa.stride(1), MZa.stride(0),
                             &MZa(1, 1), &MZb(0, 1), &Y0[1]);
                 } else {
                     Y0[0] = -one;
                     Y0[L] = zero;
-                    qr.solve(L-1, L-1, MZa.stride(0), MZa.stride(1),
+                    qr.solve(L-1, L-1, MZa.stride(1), MZa.stride(0),
                             &MZa(1, 1), &MZb(0, 1), &Y0[1]);
 
                     YL[0] = zero;
                     YL[L] = -one;
-                    qr.solve(L-1, L-1, MZa.stride(0), MZa.stride(1),
+                    qr.solve(L-1, L-1, MZa.stride(1), MZa.stride(0),
                             &MZa(1, 1), &MZb(L, 1), &YL[1], /*computed=*/true);
 
                     coef_type dot0 = zero;
@@ -339,27 +340,25 @@ class bicgstabl {
                         coef_type sL = zero;
 
                         for(int j = 0; j <= L; ++j) {
-                            coef_type M = MZb(i, j);
+                            coef_type M = MZb(j, i);
                             s0 += M * Y0[j];
                             sL += M * YL[j];
                         }
 
-                        dot0 += Y0[i] * s0;
-                        dotA += YL[i] * s0;
-                        dot1 += YL[i] * sL;
+                        dot0 += math::adjoint(Y0[i]) * s0;
+                        dotA += math::adjoint(YL[i]) * s0;
+                        dot1 += math::adjoint(YL[i]) * sL;
                     }
 
                     scalar_type kappa0 = sqrt(std::abs(std::real(dot0)));
                     scalar_type kappa1 = sqrt(std::abs(std::real(dot1)));
-                    scalar_type kappaA = std::real(dotA);
+                    scalar_type kappaA = std::abs(dotA);
 
                     if (!math::is_zero(kappa0) && !math::is_zero(kappa1)) {
-                        scalar_type ghat;
-                        if (kappaA < 0.7 * kappa0 * kappa1) {
-                            ghat = (kappaA < 0) ? -0.7 * kappa0 / kappa1 : 0.7 * kappa0 / kappa1;
-                        } else {
-                            ghat = kappaA / (kappa1 * kappa1);
-                        }
+                        // The absolute value is bounded from below, the sign
+                        // (or the complex argument) is the one of dotA.
+                        coef_type ghat = math::is_zero(kappaA) ? one : dotA / kappaA;
+                        ghat *= std::max<scalar_type>(kappaA / kappa1, 0.7 * kappa0) / kappa1;
 
                         for (int i = 0; i <= L; ++i)
                             Y0[i] -= ghat * YL[i];
