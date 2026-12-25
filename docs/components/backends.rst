@@ -29,6 +29,26 @@ computed with ``amgcl::backend::residual()`` and
 .. _OpenCL: https://www.khronos.org/opencl/
 .. _CUDA: https://developer.nvidia.com/cuda-toolkit
 
+Consecutive operations that share some of the vectors may be combined with
+``amgcl::backend::fuse()``:
+
+.. code-block:: cpp
+
+    namespace fused = amgcl::backend::fused;
+
+    // r = f - A x, e2 = (r, r)
+    backend::fuse(
+        fused::residual(f, A, x, r),
+        fused::dot(e2, r, r));
+
+The builtin backend processes the vectors in small blocks here, so that ``r``
+is loaded from the main memory once. The result is the same as with the
+separate calls (up to rounding when the compiler generates FMA instructions). The
+rest of the backends apply the operations one after
+another. A vector multiplied by a matrix should not be changed by the
+operations in the same call. The iterative solvers and the Chebyshev smoother
+use this internally.
+
 The backends currenly supported by AMGCL are listed below.
 
 OpenMP (builtin) backend

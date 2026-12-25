@@ -281,9 +281,10 @@ class bicgstabl {
                     for(int i = 0; i <= j; ++i)
                         backend::axpby(one, *R[i], -beta, *U[i]);
 
-                    preconditioner::spmv(prm.pside, P, A, *U[j], *U[j+1], *T);
-
-                    coef_type sigma = inner_product(*U[j+1], *Rt);
+                    coef_type sigma;
+                    preconditioner::fused_spmv<coef_type>(inner_product,
+                            prm.pside, P, A, *U[j], *U[j+1], *T,
+                            backend::fused::dot(sigma, *U[j+1], *Rt));
                     precondition(!math::is_zero(sigma),
                             "BiCGStab(L) breakdown: diverged (zero sigma)");
                     alpha = rho1 / sigma;

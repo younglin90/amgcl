@@ -149,10 +149,8 @@ class gmres {
               r( Backend::create_vector(n, backend_prm) ),
               inner_product(inner_product)
         {
-            if (prm.cgs2) {
-                h.resize(prm.M + 1);
-                c.resize(prm.M + 1);
-            }
+            h.resize(prm.M + 1);
+            if (prm.cgs2) c.resize(prm.M + 1);
 
             v.reserve(prm.M + 1);
             for(unsigned i = 0; i <= prm.M; ++i)
@@ -226,18 +224,16 @@ class gmres {
                     //     A V_{i-1} = V_{i} H
                     vector &v_new = *v[j+1];
 
-                    preconditioner::spmv(prm.pside, P, A, *v[j], v_new, *r);
-
                     if (prm.cgs2) {
+                        preconditioner::spmv(prm.pside, P, A, *v[j], v_new, *r);
                         H(j+1, j) = detail::cgs2(inner_product, v_new, j+1, v, h, c);
-                        for(unsigned k = 0; k <= j; ++k) H(k, j) = h[k];
                     } else {
-                        for(unsigned k = 0; k <= j; ++k) {
-                            H(k, j) = inner_product(v_new, *v[k]);
-                            backend::axpby(-H(k, j), *v[k], one, v_new);
-                        }
-                        H(j+1, j) = norm(v_new);
+                        preconditioner::fused_spmv<coef_type>(inner_product,
+                                prm.pside, P, A, *v[j], v_new, *r,
+                                backend::fused::dot(h[0], v_new, *v[0]));
+                        H(j+1, j) = detail::mgs(inner_product, v_new, j+1, v, h);
                     }
+                    for(unsigned k = 0; k <= j; ++k) H(k, j) = h[k];
 
                     backend::axpby(math::inverse(H(j+1, j)), v_new, zero, v_new);
 

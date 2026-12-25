@@ -58,6 +58,7 @@ add_amgcl_test(test_io                test_io.cpp)
 add_amgcl_test(test_rebuild           test_rebuild.cpp)
 add_amgcl_test(test_lair              test_lair.cpp)
 add_amgcl_test(test_performance_paths test_performance_paths.cpp)
+add_amgcl_test(test_fused             test_fused.cpp)
 add_amgcl_test(test_pointwise_aggregates test_pointwise_aggregates.cpp)
 add_amgcl_test(test_complex_krylov    test_complex_krylov.cpp)
 

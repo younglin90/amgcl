@@ -1184,9 +1184,15 @@ struct inner_product_impl<
         return static_cast<return_type>(simd_sum(px, py, n));
     }
 
-    static double simd_sum(const V *x, const V *y, ptrdiff_t n) {
-        const ptrdiff_t lanes = 16;
-        double s[lanes] = {0};
+    static const ptrdiff_t simd_lanes = 16;
+
+    // Adds the products to the lanes. A sum may be accumulated piecewise with
+    // the same result, as long as the size of each piece except for the last
+    // one is a multiple of the number of lanes.
+    static void simd_accumulate(const V *x, const V *y, ptrdiff_t n, double *sum) {
+        const ptrdiff_t lanes = simd_lanes;
+        double s[simd_lanes];
+        for(ptrdiff_t k = 0; k < lanes; ++k) s[k] = sum[k];
 
         const ptrdiff_t m = n - n % lanes;
         for(ptrdiff_t i = 0; i < m; i += lanes) {
@@ -1196,11 +1202,21 @@ struct inner_product_impl<
         for(ptrdiff_t i = m; i < n; ++i)
             s[i - m] += static_cast<double>(x[i]) * static_cast<double>(y[i]);
 
-        // Pairwise summation of the lanes.
-        for(ptrdiff_t w = lanes / 2; w > 0; w /= 2)
+        for(ptrdiff_t k = 0; k < lanes; ++k) sum[k] = s[k];
+    }
+
+    // Pairwise summation of the lanes.
+    static double simd_reduce(double *s) {
+        for(ptrdiff_t w = simd_lanes / 2; w > 0; w /= 2)
             for(ptrdiff_t k = 0; k < w; ++k) s[k] += s[k + w];
 
         return s[0];
+    }
+
+    static double simd_sum(const V *x, const V *y, ptrdiff_t n) {
+        double s[simd_lanes] = {0};
+        simd_accumulate(x, y, n, s);
+        return simd_reduce(s);
     }
 
     static return_type serial(const Vec1 &x, const Vec2 &y) {

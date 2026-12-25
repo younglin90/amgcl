@@ -243,11 +243,15 @@ class minres {
             while(iter < prm.maxiter && res_norm > eps) {
                 // Lanczos step.
                 backend::axpby(one / beta, *y, zero, *v);
-                backend::spmv(one, A, *v,
-                        iter ? coef_type(-(beta / beta_old) * one) : zero, *z_old);
+
+                coef_type zv;
+                detail::fuse<coef_type>(inner_product,
+                        backend::fused::spmv(one, A, *v,
+                            iter ? coef_type(-(beta / beta_old) * one) : zero, *z_old),
+                        backend::fused::dot(zv, *z_old, *v));
 
                 // This is real for a Hermitian matrix.
-                scalar_type alpha = std::real(inner_product(*z_old, *v));
+                scalar_type alpha = std::real(zv);
 
                 backend::axpby(-(alpha / beta) * one, *z, one, *z_old);
                 std::swap(z_old, z);
@@ -288,12 +292,13 @@ class minres {
                 phibar = sn * phibar;
 
                 // Update the solution.
-                backend::axpbypcz(
-                        one / gamma, *v,
-                        -(delta / gamma) * one, *w,
-                        -(epsln_old / gamma) * one, *w_old);
+                backend::fuse(
+                        backend::fused::axpbypcz(
+                            one / gamma, *v,
+                            -(delta / gamma) * one, *w,
+                            -(epsln_old / gamma) * one, *w_old),
+                        backend::fused::axpby(phi * one, *w_old, one, x));
                 std::swap(w_old, w);
-                backend::axpby(phi * one, *w, one, x);
 
                 ++iter;
 
@@ -304,9 +309,9 @@ class minres {
                     const scalar_type a = phibar * cs / beta;
                     const scalar_type b = sn * sn;
 
-                    backend::axpby(-a * one, *z, b * one, *r);
-
                     if (fewer_reductions) {
+                        backend::axpby(-a * one, *z, b * one, *r);
+
                         const scalar_type rr = b * b * math::norm(dot[1]);
                         const scalar_type zz = a * a * math::norm(dot[3]);
                         const scalar_type s  = rr + zz - 2 * a * b * std::real(dot[2]);
@@ -316,7 +321,11 @@ class minres {
                         res_norm = s > small * (rr + zz) && std::sqrt(s) > eps
                             ? std::sqrt(s) : norm(*r);
                     } else {
-                        res_norm = norm(*r);
+                        coef_type rr;
+                        detail::fuse<coef_type>(inner_product,
+                                backend::fused::axpby(-a * one, *z, b * one, *r),
+                                backend::fused::dot(rr, *r, *r));
+                        res_norm = std::sqrt(math::norm(rr));
                     }
                 } else {
                     res_norm = null;

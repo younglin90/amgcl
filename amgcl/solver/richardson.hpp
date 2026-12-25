@@ -36,6 +36,7 @@ THE SOFTWARE.
 
 #include <amgcl/backend/interface.hpp>
 #include <amgcl/solver/detail/default_inner_product.hpp>
+#include <amgcl/solver/detail/inner_products.hpp>
 #include <amgcl/util.hpp>
 
 namespace amgcl {
@@ -169,8 +170,12 @@ class richardson {
             for(; iter < prm.maxiter && math::norm(res_norm) > eps; ++iter) {
                 P.apply(*r, *s);
                 backend::axpby( prm.damping, *s, one,  x);
-                backend::residual(rhs, A, x, *r);
-                res_norm = norm(*r);
+
+                coef_type rr;
+                detail::fuse<coef_type>(inner_product,
+                        backend::fused::residual(rhs, A, x, *r),
+                        backend::fused::dot(rr, *r, *r));
+                res_norm = sqrt(math::norm(rr));
 
                 if (prm.verbose && iter % 5 == 0)
                     std::cout << iter << "\t" << std::scientific << res_norm / norm_rhs << std::endl;

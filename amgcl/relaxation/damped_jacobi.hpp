@@ -109,6 +109,15 @@ struct damped_jacobi {
         backend::vmul(prm.damping, *dia, tmp, math::identity<scalar_type>(), x);
     }
 
+    /// Same as apply_pre() with zero initial guess.
+    template <class Matrix, class VectorRHS, class VectorX, class VectorTMP>
+    void apply_pre_zero(
+            const Matrix &, const VectorRHS &rhs, VectorX &x, VectorTMP &
+            ) const
+    {
+        backend::vmul(prm.damping, *dia, rhs, math::zero<scalar_type>(), x);
+    }
+
     /// Apply post-relaxation
     /**
      * \param A   System matrix.

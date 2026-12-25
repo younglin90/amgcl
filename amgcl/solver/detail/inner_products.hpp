@@ -42,6 +42,8 @@ THE SOFTWARE.
 
 #include <amgcl/backend/interface.hpp>
 #include <amgcl/backend/builtin.hpp>
+#include <amgcl/backend/fused.hpp>
+#include <amgcl/solver/detail/default_inner_product.hpp>
 #include <amgcl/value_type/interface.hpp>
 
 namespace amgcl {
@@ -64,33 +66,81 @@ struct has_batched_sum {
     typedef decltype(test<InnerProduct>(0)) type;
 };
 
-template <class InnerProduct, class T>
-void local_products(const InnerProduct&, T*) {}
+// Inner product provided by the user, can not be fused with other operations.
+template <class InnerProduct, class T, class Vec1, class Vec2>
+struct custom_dot_op : backend::fused::stateless_op {
+    static const bool fusable = false;
 
-template <class InnerProduct, class T, class V1, class V2, class... Tail>
-void local_products(const InnerProduct &ip, T *v, const V1 &x, const V2 &y, const Tail&... tail) {
-    *v = backend::inner_product(x, y);
-    local_products(ip, v + 1, tail...);
+    const InnerProduct &ip; T &v; const Vec1 &x; const Vec2 &y;
+
+    custom_dot_op(const InnerProduct &ip, T &v, const Vec1 &x, const Vec2 &y)
+        : ip(ip), v(v), x(x), y(y) {}
+
+    size_t size() const { return x.size(); }
+
+    void apply() { v = ip(x, y); }
+    void run(local&, ptrdiff_t, ptrdiff_t) {}
+};
+
+template <class InnerProduct, class Op>
+Op bind_product(const InnerProduct&, const Op &op) { return op; }
+
+template <class InnerProduct, class T, class Vec1, class Vec2>
+custom_dot_op<InnerProduct, T, Vec1, Vec2>
+bind_product(const InnerProduct &ip, const backend::fused::dot_op<T, Vec1, Vec2> &op) {
+    return custom_dot_op<InnerProduct, T, Vec1, Vec2>(ip, op.v, op.x, op.y);
 }
 
-template <class InnerProduct, class T>
-void separate_products(const InnerProduct&, T*) {}
+// Copies the products to (or from) a contiguous array.
+template <bool load, class T>
+int transfer_products(T*) { return 0; }
 
-template <class InnerProduct, class T, class V1, class V2, class... Tail>
-void separate_products(const InnerProduct &ip, T *v, const V1 &x, const V2 &y, const Tail&... tail) {
-    *v = ip(x, y);
-    separate_products(ip, v + 1, tail...);
+template <bool load, class T, class Op, class... Tail>
+int transfer_products(T *buf, const Op &op, const Tail&... tail);
+
+template <bool load, class T, class V, class Vec1, class Vec2, class... Tail>
+int transfer_products(T *buf, const backend::fused::dot_op<V, Vec1, Vec2> &op, const Tail&... tail) {
+    if (load) op.v = buf[0]; else buf[0] = op.v;
+    return 1 + transfer_products<load>(buf + 1, tail...);
 }
 
-template <class InnerProduct, class T, class... Vecs>
-void inner_products(std::true_type, const InnerProduct &ip, T *v, const Vecs&... x) {
-    local_products(ip, v, x...);
-    ip.sum(v, static_cast<int>(sizeof...(Vecs) / 2));
+template <bool load, class T, class Op, class... Tail>
+int transfer_products(T *buf, const Op&, const Tail&... tail) {
+    return transfer_products<load>(buf, tail...);
 }
 
-template <class InnerProduct, class T, class... Vecs>
-void inner_products(std::false_type, const InnerProduct &ip, T *v, const Vecs&... x) {
-    separate_products(ip, v, x...);
+// Global inner products with a single reduction.
+template <class T, class InnerProduct, class... Ops>
+void fuse_global(std::true_type, const InnerProduct &ip, const Ops&... ops) {
+    backend::fuse(ops...);
+
+    T buf[sizeof...(Ops)];
+    const int n = transfer_products<false>(buf, ops...);
+    if (n) {
+        ip.sum(buf, n);
+        transfer_products<true>(buf, ops...);
+    }
+}
+
+template <class T, class InnerProduct, class... Ops>
+void fuse_global(std::false_type, const InnerProduct &ip, const Ops&... ops) {
+    backend::fuse(bind_product(ip, ops)...);
+}
+
+template <class T, class... Ops>
+void fuse_global(std::false_type, const default_inner_product&, const Ops&... ops) {
+    backend::fuse(ops...);
+}
+
+/// Applies the operations in a single pass over the memory when possible.
+/**
+ * Same as backend::fuse(), but the products computed with
+ * backend::fused::dot() are the ones defined by the inner product functor. All
+ * of them should have the same type T.
+ */
+template <class T, class InnerProduct, class... Ops>
+void fuse(const InnerProduct &ip, const Ops&... ops) {
+    fuse_global<T>(typename has_batched_sum<InnerProduct, T>::type(), ip, ops...);
 }
 
 /// Tells if the global reductions are worth saving.
@@ -102,10 +152,64 @@ template <class InnerProduct>
 struct prefer_fewer_reductions : has_batched_sum<InnerProduct, double>::type {};
 
 /// v[0] = (x0, y0), v[1] = (x1, y1), ...
-template <class InnerProduct, class T, class... Vecs>
-void inner_products(const InnerProduct &ip, T *v, const Vecs&... x) {
-    static_assert(sizeof...(Vecs) % 2 == 0, "Vectors should come in pairs");
-    inner_products(typename has_batched_sum<InnerProduct, T>::type(), ip, v, x...);
+template <class InnerProduct, class T, class X0, class Y0>
+void inner_products(const InnerProduct &ip, T *v,
+        const X0 &x0, const Y0 &y0)
+{
+    fuse<T>(ip,
+            backend::fused::dot(v[0], x0, y0));
+}
+
+template <class InnerProduct, class T, class X0, class Y0, class X1, class Y1>
+void inner_products(const InnerProduct &ip, T *v,
+        const X0 &x0, const Y0 &y0,
+        const X1 &x1, const Y1 &y1)
+{
+    fuse<T>(ip,
+            backend::fused::dot(v[0], x0, y0),
+            backend::fused::dot(v[1], x1, y1));
+}
+
+template <class InnerProduct, class T, class X0, class Y0, class X1, class Y1, class X2, class Y2>
+void inner_products(const InnerProduct &ip, T *v,
+        const X0 &x0, const Y0 &y0,
+        const X1 &x1, const Y1 &y1,
+        const X2 &x2, const Y2 &y2)
+{
+    fuse<T>(ip,
+            backend::fused::dot(v[0], x0, y0),
+            backend::fused::dot(v[1], x1, y1),
+            backend::fused::dot(v[2], x2, y2));
+}
+
+template <class InnerProduct, class T, class X0, class Y0, class X1, class Y1, class X2, class Y2, class X3, class Y3>
+void inner_products(const InnerProduct &ip, T *v,
+        const X0 &x0, const Y0 &y0,
+        const X1 &x1, const Y1 &y1,
+        const X2 &x2, const Y2 &y2,
+        const X3 &x3, const Y3 &y3)
+{
+    fuse<T>(ip,
+            backend::fused::dot(v[0], x0, y0),
+            backend::fused::dot(v[1], x1, y1),
+            backend::fused::dot(v[2], x2, y2),
+            backend::fused::dot(v[3], x3, y3));
+}
+
+template <class InnerProduct, class T, class X0, class Y0, class X1, class Y1, class X2, class Y2, class X3, class Y3, class X4, class Y4>
+void inner_products(const InnerProduct &ip, T *v,
+        const X0 &x0, const Y0 &y0,
+        const X1 &x1, const Y1 &y1,
+        const X2 &x2, const Y2 &y2,
+        const X3 &x3, const Y3 &y3,
+        const X4 &x4, const Y4 &y4)
+{
+    fuse<T>(ip,
+            backend::fused::dot(v[0], x0, y0),
+            backend::fused::dot(v[1], x1, y1),
+            backend::fused::dot(v[2], x2, y2),
+            backend::fused::dot(v[3], x3, y3),
+            backend::fused::dot(v[4], x4, y4));
 }
 
 template <class InnerProduct, class T, class Vec, class Basis>
@@ -298,6 +402,34 @@ template <class InnerProduct, class T, class Vec, class Basis>
 void ortho_step(std::false_type, const InnerProduct &ip, Vec &w, unsigned n, const Basis &v, const T *h, T *c) {
     if (h) block_step(std::false_type(), w, n, v, h, static_cast<T*>(0));
     if (c) project(std::false_type(), ip, w, n, v, c, true);
+}
+
+/// Modified Gram-Schmidt process.
+/**
+ * Makes w orthogonal to v[0], ..., v[n-1], and returns the norm of the result.
+ * The projection coefficients are stored in h[0], ..., h[n-1]. The first of
+ * them, h[0] = (w, v[0]), should be computed by the caller, so that it may be
+ * fused with the operation that produces w.
+ */
+template <class InnerProduct, class T, class Vec, class Basis>
+typename math::scalar_of<T>::type
+mgs(const InnerProduct &ip, Vec &w, unsigned n, const Basis &v, std::vector<T> &h)
+{
+    namespace fused = backend::fused;
+    const typename math::scalar_of<T>::type one = math::identity<typename math::scalar_of<T>::type>();
+
+    for(unsigned k = 0; k + 1 < n; ++k) {
+        fuse<T>(ip,
+                fused::axpby(-h[k], *v[k], one, w),
+                fused::dot(h[k+1], w, *v[k+1]));
+    }
+
+    T ww = math::zero<T>();
+    fuse<T>(ip,
+            fused::axpby(-h[n-1], *v[n-1], one, w),
+            fused::dot(ww, w, w));
+
+    return std::abs(sqrt(ww));
 }
 
 /// Classical Gram-Schmidt process with reorthogonalization (CGS2).

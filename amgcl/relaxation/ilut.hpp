@@ -191,6 +191,17 @@ struct ilut {
         backend::axpby(prm.damping, tmp, math::identity<scalar_type>(), x);
     }
 
+    /// Same as apply_pre() with zero initial guess.
+    template <class Matrix, class VectorRHS, class VectorX, class VectorTMP>
+    void apply_pre_zero(
+            const Matrix &, const VectorRHS &rhs, VectorX &x, VectorTMP &tmp
+            ) const
+    {
+        backend::copy(rhs, tmp);
+        ilu->solve(tmp);
+        backend::axpby(prm.damping, tmp, math::zero<scalar_type>(), x);
+    }
+
     /// \copydoc amgcl::relaxation::damped_jacobi::apply_post
     template <class Matrix, class VectorRHS, class VectorX, class VectorTMP>
     void apply_post(

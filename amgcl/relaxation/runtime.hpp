@@ -50,6 +50,7 @@ THE SOFTWARE.
 #include <amgcl/relaxation/spai0.hpp>
 #include <amgcl/relaxation/spai1.hpp>
 #include <amgcl/relaxation/chebyshev.hpp>
+#include <amgcl/relaxation/detail/zero_guess.hpp>
 
 namespace amgcl {
 namespace runtime {
@@ -223,6 +224,36 @@ struct wrapper {
     }
 
     template <class Matrix, class VectorRHS, class VectorX, class VectorTMP>
+    void apply_pre_zero(
+            const Matrix &A, const VectorRHS &rhs, VectorX &x, VectorTMP &tmp
+            ) const
+    {
+        switch(r) {
+
+#define AMGCL_RUNTIME_RELAXATION(type) \
+            case type: \
+                call_apply_pre_zero<amgcl::relaxation::type>(A, rhs, x, tmp); \
+                break
+
+            AMGCL_RUNTIME_RELAXATION(gauss_seidel);
+            AMGCL_RUNTIME_RELAXATION(ilu0);
+            AMGCL_RUNTIME_RELAXATION(ilu0_chow_patel);
+            AMGCL_RUNTIME_RELAXATION(iluk);
+            AMGCL_RUNTIME_RELAXATION(ilup);
+            AMGCL_RUNTIME_RELAXATION(ilut);
+            AMGCL_RUNTIME_RELAXATION(damped_jacobi);
+            AMGCL_RUNTIME_RELAXATION(spai0);
+            AMGCL_RUNTIME_RELAXATION(spai1);
+            AMGCL_RUNTIME_RELAXATION(chebyshev);
+
+#undef AMGCL_RUNTIME_RELAXATION
+
+            default:
+                throw std::invalid_argument("Unsupported relaxation type");
+        }
+    }
+
+    template <class Matrix, class VectorRHS, class VectorX, class VectorTMP>
     void apply_post(
             const Matrix &A, const VectorRHS &rhs, VectorX &x, VectorTMP &tmp
             ) const
@@ -343,6 +374,27 @@ struct wrapper {
         void
     >::type
     call_apply_pre(const Matrix&, const VectorRHS&, VectorX&, VectorTMP&) const {
+        throw std::logic_error("The relaxation is not supported by the backend");
+    }
+
+    template <template <class> class Relaxation, class Matrix, class VectorRHS, class VectorX, class VectorTMP>
+    typename std::enable_if<
+        backend::relaxation_is_supported<Backend, Relaxation>::value,
+        void
+    >::type
+    call_apply_pre_zero(
+            const Matrix &A, const VectorRHS &rhs, VectorX &x, VectorTMP &tmp) const
+    {
+        amgcl::relaxation::detail::apply_pre_zero(
+                *static_cast<Relaxation<Backend>*>(handle), A, rhs, x, tmp);
+    }
+
+    template <template <class> class Relaxation, class Matrix, class VectorRHS, class VectorX, class VectorTMP>
+    typename std::enable_if<
+        !backend::relaxation_is_supported<Backend, Relaxation>::value,
+        void
+    >::type
+    call_apply_pre_zero(const Matrix&, const VectorRHS&, VectorX&, VectorTMP&) const {
         throw std::logic_error("The relaxation is not supported by the backend");
     }
 
