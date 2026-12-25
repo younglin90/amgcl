@@ -38,6 +38,11 @@ namespace amgcl {
 namespace mpi {
 namespace relaxation {
 
+/// Hybrid Gauss-Seidel relaxation.
+/**
+ * Does Gauss-Seidel sweeps over the local points, and uses the values from the
+ * previous iteration for the points that belong to other processes.
+ */
 template <class Backend>
 struct gauss_seidel : public amgcl::relaxation::gauss_seidel<Backend> {
     typedef Backend backend_type;
@@ -55,14 +60,16 @@ struct gauss_seidel : public amgcl::relaxation::gauss_seidel<Backend> {
     template <class Matrix, class VectorRHS, class VectorX, class VectorTMP>
     void apply_pre(const Matrix &A, const VectorRHS &rhs, VectorX &x, VectorTMP &t) const
     {
-        Base::apply_pre(*A.local_backend(), rhs, x, t);
+        A.remote_residual(rhs, x, t);
+        Base::apply_pre(*A.local_backend(), t, x, t);
     }
 
     /// \copydoc amgcl::relaxation::damped_jacobi::apply_post
     template <class Matrix, class VectorRHS, class VectorX, class VectorTMP>
     void apply_post(const Matrix &A, const VectorRHS &rhs, VectorX &x, VectorTMP &t) const
     {
-        Base::apply_post(*A.local_backend(), rhs, x, t);
+        A.remote_residual(rhs, x, t);
+        Base::apply_post(*A.local_backend(), t, x, t);
     }
 
     template <class Matrix, class VectorRHS, class VectorX>

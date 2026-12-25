@@ -533,6 +533,19 @@ class distributed_matrix {
                 backend::spmv(alpha, *A_rem, *C->x_rem, one, y);
         }
 
+        /// Computes r = f - A_rem * x, where A_rem is the remote part of the matrix.
+        template <class Vec1, class Vec2, class Vec3>
+        void remote_residual(const Vec1 &f, const Vec2 &x, Vec3 &r) const {
+            const auto one = math::identity<scalar_type>();
+
+            C->start_exchange(x);
+            backend::copy(f, r);
+            C->finish_exchange();
+
+            if (C->needs_remote())
+                backend::spmv(-one, *A_rem, *C->x_rem, one, r);
+        }
+
         template <class Vec1, class Vec2, class Vec3>
         void residual(const Vec1 &f, const Vec2 &x, Vec3 &r) const {
             const auto one = math::identity<scalar_type>();
