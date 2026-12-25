@@ -158,20 +158,12 @@ struct pmis {
 
         // Build mapping from global to local column numbers in the remote part of
         // the square matrix.
-        std::vector<ptrdiff_t> rem_cols(A_rem.nnz + A_nbr.nnz);
+        mpi::detail::column_index rem_idx;
+        rem_idx.insert(A_rem.nnz, A_rem.col);
+        rem_idx.insert(A_nbr.nnz, A_nbr.col, A_beg, A_end);
+        rem_idx.finalize();
 
-        std::copy(A_nbr.col, A_nbr.col + A_nbr.nnz,
-                std::copy(A_rem.col, A_rem.col + A_rem.nnz, rem_cols.begin()));
-
-        std::sort(rem_cols.begin(), rem_cols.end());
-        rem_cols.erase(std::unique(rem_cols.begin(), rem_cols.end()), rem_cols.end());
-
-        ptrdiff_t n_rem_cols = 0;
-        std::unordered_map<ptrdiff_t, int> rem_idx(2 * rem_cols.size());
-        for(ptrdiff_t c : rem_cols) {
-            if (c >= A_beg && c < A_end) continue;
-            rem_idx[c] = n_rem_cols++;
-        }
+        const ptrdiff_t n_rem_cols = rem_idx.size();
 
         // Build the product.
         auto s_loc = std::make_shared<bool_matrix>();
@@ -211,7 +203,7 @@ struct pmis {
                                 ++loc_cols;
                             }
                         } else {
-                            cb = rem_idx[cb];
+                            cb = rem_idx.find(cb);
 
                             if (rem_marker[cb] != ia) {
                                 rem_marker[cb]  = ia;
@@ -225,7 +217,7 @@ struct pmis {
                     ptrdiff_t  ca = A_loc.col[ja];
 
                     for(ptrdiff_t jb = A_rem.ptr[ca], eb = A_rem.ptr[ca+1]; jb < eb; ++jb) {
-                        ptrdiff_t  cb = rem_idx[A_rem.col[jb]];
+                        ptrdiff_t  cb = rem_idx.find(A_rem.col[jb]);
 
                         if (rem_marker[cb] != ia) {
                             rem_marker[cb]  = ia;
@@ -290,7 +282,7 @@ struct pmis {
 
                     for(ptrdiff_t jb = A_rem.ptr[ca], eb = A_rem.ptr[ca+1]; jb < eb; ++jb) {
                         ptrdiff_t  gb = A_rem.col[jb];
-                        ptrdiff_t  cb = rem_idx[gb];
+                        ptrdiff_t  cb = rem_idx.find(gb);
 
                         if (rem_marker[cb] < rem_beg) {
                             rem_marker[cb] = rem_end;
@@ -315,7 +307,7 @@ struct pmis {
                                 ++loc_end;
                             }
                         } else {
-                            ptrdiff_t cb = rem_idx[gb];
+                            ptrdiff_t cb = rem_idx.find(gb);
 
                             if (rem_marker[cb] < rem_beg) {
                                 rem_marker[cb] = rem_end;
@@ -667,15 +659,12 @@ struct pmis {
                 send_pts[i].clear();
             }
 
-            for (auto p = Sp.remote_begin(); p!= Sp.remote_end(); ++p) {
-                ptrdiff_t c = p->first;
-
-                int d, k;
-                std::tie(d, k) = p->second;
-
-                if (rem_owner[k] == comm.rank && rem_state[k] >= 0) {
-                    send_pts[d].push_back(c);
-                    send_pts[d].push_back(new_id[rem_state[k]]);
+            for(size_t d = 0; d < Sp.recv.nbr.size(); ++d) {
+                for(ptrdiff_t k = Sp.recv.ptr[d]; k < Sp.recv.ptr[d+1]; ++k) {
+                    if (rem_owner[k] == comm.rank && rem_state[k] >= 0) {
+                        send_pts[d].push_back(Sp.remote_columns()[k]);
+                        send_pts[d].push_back(new_id[rem_state[k]]);
+                    }
                 }
             }
 
@@ -953,12 +942,12 @@ struct pmis {
                 if (d == comm.rank) {
                     auto col = &P_loc.col[P_loc.ptr[i]];
                     for (int j = 0; j < null_cols; ++j) {
-                        col[j] = null_cols * s / prm.block_size + j;
+                        col[j] = null_cols * (s / prm.block_size) + j;
                     }
                 } else {
                     auto col = &P_rem.col[P_rem.ptr[i]];
                     for (int j = 0; j < null_cols; ++j) {
-                        col[j] = null_cols * (s + cdom[d]) / prm.block_size + j;
+                        col[j] = null_cols * ((s + cdom[d]) / prm.block_size) + j;
                     }
                 }
             }

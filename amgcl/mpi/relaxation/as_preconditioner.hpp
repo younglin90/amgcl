@@ -57,7 +57,7 @@ struct as_preconditioner {
             const params &prm = params(),
             const backend_params &bprm = backend_params()
        ) : A(std::make_shared<matrix>(comm, A, backend::rows(A))),
-           S(A, prm, bprm)
+           S(*this->A, prm, bprm)
     {
         this->A->move_to_backend(bprm);
     }

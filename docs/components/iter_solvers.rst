@@ -93,6 +93,12 @@ CG
 
          Target absolute residual error :math:`\varepsilon = ||f - Ax||`
 
+      .. cpp:member:: bool single_reduction = false
+
+         Use the version of the method that computes all inner products of an
+         iteration with a single global reduction (Chronopoulos and Gear)
+         instead of three. Enabled by default in the distributed solvers.
+
       .. cpp:member:: bool ns_search = false
 
          Ignore the trivial solution ``x=0`` when the RHS is zero.
@@ -148,6 +154,12 @@ BiCGStab
       .. cpp:member:: scalar_type abstol = std::numeric_limits<scalar_type>::min()
 
          Target absolute residual error :math:`\varepsilon = ||f - Ax||`
+
+      .. cpp:member:: bool fewer_reductions = false
+
+         Use the version of the method with two global reductions per iteration
+         instead of four. Needs two more local inner products. Enabled by default
+         in the distributed solvers.
 
       .. cpp:member:: bool ns_search = false
 
@@ -276,6 +288,14 @@ GMRES
 
          Target absolute residual error :math:`\varepsilon = ||f - Ax||`
 
+      .. cpp:member:: bool cgs2 = false
+
+         Orthogonalize the basis with the classical Gram-Schmidt process with
+         reorthogonalization instead of the modified one. Needs at most
+         two global reductions per iteration for any size of the basis, but up to
+         twice the number of vector operations. Enabled by default in the
+         distributed solvers.
+
       .. cpp:member:: bool ns_search = false
 
          Ignore the trivial solution ``x=0`` when the RHS is zero.
@@ -355,6 +375,14 @@ GMRES
          Ignore the trivial solution ``x=0`` when the RHS is zero.
          Useful when searching for the null-space vectors of the system.
 
+      .. cpp:member:: bool cgs2 = false
+
+         Orthogonalize the basis with the classical Gram-Schmidt process with
+         reorthogonalization instead of the modified one. Needs at most
+         two global reductions per iteration for any size of the basis, but up to
+         twice the number of vector operations. Enabled by default in the
+         distributed solvers.
+
       .. cpp:member:: bool verbose = false
 
          Output the current iteration number and relative residual during
@@ -407,6 +435,14 @@ Flexible GMRES (FGMRES)
       .. cpp:member:: scalar_type abstol = std::numeric_limits<scalar_type>::min()
 
          Target absolute residual error :math:`\varepsilon = ||f - Ax||`
+
+      .. cpp:member:: bool cgs2 = false
+
+         Orthogonalize the basis with the classical Gram-Schmidt process with
+         reorthogonalization instead of the modified one. Needs at most
+         two global reductions per iteration for any size of the basis, but up to
+         twice the number of vector operations. Enabled by default in the
+         distributed solvers.
 
       .. cpp:member:: bool ns_search = false
 

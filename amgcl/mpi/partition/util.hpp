@@ -38,6 +38,7 @@ THE SOFTWARE.
 #include <tuple>
 
 #include <amgcl/backend/interface.hpp>
+#include <amgcl/coarsening/tentative_prolongation.hpp>
 #include <amgcl/value_type/interface.hpp>
 #include <amgcl/mpi/util.hpp>
 #include <amgcl/mpi/distributed_matrix.hpp>
@@ -315,6 +316,75 @@ std::shared_ptr< distributed_matrix<Backend> > graph_perm_matrix(
 
     AMGCL_TOC("perm matrix");
     return std::make_shared< distributed_matrix<Backend> >(comm, i_loc, i_rem);
+}
+
+/// Moves the near null-space vectors together with the rows of the matrix.
+/**
+ * I is the matrix returned by a partitioner. The vectors are stored in the
+ * row-major order, and may have several rows per each row of the matrix (when
+ * the matrix is block-valued).
+ */
+template <class Backend>
+void move_nullspace(const distributed_matrix<Backend> &I, amgcl::coarsening::nullspace_params &ns)
+{
+    if (ns.cols <= 0) return;
+
+    communicator comm = I.comm();
+
+    const auto &I_loc = *I.local();
+    const auto &I_rem = *I.remote();
+
+    const ptrdiff_t n = I.loc_rows();
+    const ptrdiff_t m = I.loc_cols();
+
+    // Number of values per matrix row (is not known where there are no rows).
+    const int width = comm.reduce(MPI_MAX, static_cast<int>(n ? ns.B.size() / n : 0));
+
+    std::vector<ptrdiff_t> dom = comm.exclusive_sum(m);
+    std::vector<int> owner(n), scnt(comm.size, 0), rcnt(comm.size);
+    std::vector<int> sptr(comm.size + 1, 0), rptr(comm.size + 1, 0);
+
+    auto column = [&](ptrdiff_t i) -> ptrdiff_t {
+        return I_loc.ptr[i+1] > I_loc.ptr[i]
+            ? I_loc.col[I_loc.ptr[i]] + dom[comm.rank]
+            : I_rem.col[I_rem.ptr[i]];
+    };
+
+    for(ptrdiff_t i = 0; i < n; ++i) {
+        owner[i] = std::upper_bound(dom.begin(), dom.end(), column(i)) - dom.begin() - 1;
+        ++scnt[owner[i]];
+    }
+
+    MPI_Alltoall(scnt.data(), 1, MPI_INT, rcnt.data(), 1, MPI_INT, comm);
+    std::partial_sum(scnt.begin(), scnt.end(), sptr.begin() + 1);
+    std::partial_sum(rcnt.begin(), rcnt.end(), rptr.begin() + 1);
+
+    std::vector<ptrdiff_t> scol(n), rcol(m);
+    std::vector<double> sval(n * width), rval(m * width);
+    std::vector<int> pos(sptr.begin(), sptr.end());
+
+    for(ptrdiff_t i = 0; i < n; ++i) {
+        const ptrdiff_t k = pos[owner[i]]++;
+        scol[k] = column(i) - dom[owner[i]];
+        std::copy_n(ns.B.begin() + i * width, width, sval.begin() + k * width);
+    }
+
+    MPI_Alltoallv(
+            scol.data(), scnt.data(), sptr.data(), datatype<ptrdiff_t>(),
+            rcol.data(), rcnt.data(), rptr.data(), datatype<ptrdiff_t>(), comm);
+
+    for(int i = 0; i < comm.size; ++i) {
+        scnt[i] *= width; sptr[i] *= width;
+        rcnt[i] *= width; rptr[i] *= width;
+    }
+
+    MPI_Alltoallv(
+            sval.data(), scnt.data(), sptr.data(), MPI_DOUBLE,
+            rval.data(), rcnt.data(), rptr.data(), MPI_DOUBLE, comm);
+
+    ns.B.resize(m * width);
+    for(ptrdiff_t k = 0; k < m; ++k)
+        std::copy_n(rval.begin() + k * width, width, ns.B.begin() + rcol[k] * width);
 }
 
 } // namespace partition

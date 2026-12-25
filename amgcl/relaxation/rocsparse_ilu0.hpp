@@ -65,10 +65,13 @@ struct hip_mat_descr_deleter {
 
 template <class Backend> struct ilu0;
 
-template <typename real>
-struct ilu0< backend::hip<real> > {
-    typedef real value_type;
-    typedef backend::hip<real> Backend;
+namespace detail {
+
+// Works for scalar matrices with 32bit indices.
+template <class Backend>
+struct rocsparse_ilu0 {
+    typedef typename Backend::value_type value_type;
+    typedef value_type real;
 
     struct params {
         /// Damping factor.
@@ -91,7 +94,7 @@ struct ilu0< backend::hip<real> > {
 
     /// \copydoc amgcl::relaxation::damped_jacobi::damped_jacobi
     template <class Matrix>
-    ilu0( const Matrix &A, const params &prm, const typename Backend::params &bprm)
+    rocsparse_ilu0( const Matrix &A, const params &prm, const typename Backend::params &bprm)
         : prm(prm), handle(bprm.hipsparse_handle),
           n(backend::rows(A)), nnz(backend::nonzeros(A)),
           ptr(A.ptr, A.ptr + n+1),
@@ -361,6 +364,7 @@ struct ilu0< backend::hip<real> > {
             backend::bytes(col) +
             backend::bytes(val) +
             backend::bytes(y) +
+            backend::bytes(tmp) +
             backend::bytes(bufL) +
             backend::bytes(bufU)
             ;
@@ -372,15 +376,23 @@ struct ilu0< backend::hip<real> > {
 
         thrust::device_vector<int> ptr, col;
         thrust::device_vector<value_type> val;
-        mutable thrust::device_vector<value_type> y;
+        mutable thrust::device_vector<value_type> y, tmp;
 
         std::shared_ptr<std::remove_pointer<hipsparseSpMatDescr_t>::type> descr_L, descr_U;
         std::shared_ptr<std::remove_pointer<hipsparseSpSVDescr_t>::type>  descr_SL, descr_SU;
         std::shared_ptr<std::remove_pointer<hipsparseDnVecDescr_t>::type> descr_y;
         mutable thrust::device_vector<char> bufL, bufU;
 
-        template <class VectorX>
-        void solve(VectorX &x) const {
+        // The precision of the vector differs from the precision of the matrix.
+        template <typename T>
+        void solve(thrust::device_vector<T> &x) const {
+            tmp.resize(x.size());
+            thrust::copy(x.begin(), x.end(), tmp.begin());
+            solve(tmp);
+            thrust::copy(tmp.begin(), tmp.end(), x.begin());
+        }
+
+        void solve(thrust::device_vector<value_type> &x) const {
             value_type alpha = 1;
 
             std::shared_ptr<std::remove_pointer<hipsparseDnVecDescr_t>::type> descr_x(
@@ -487,6 +499,24 @@ struct ilu0< backend::hip<real> > {
                 csrSortedValA_valM, csrSortedRowPtrA, csrSortedColIndA, info,
                 policy, pBuffer);
         }
+};
+
+} // namespace detail
+
+template <class DirectSolver>
+struct ilu0< backend::hip<float, DirectSolver, int, int> >
+    : detail::rocsparse_ilu0< backend::hip<float, DirectSolver, int, int> >
+{
+    typedef detail::rocsparse_ilu0< backend::hip<float, DirectSolver, int, int> > Base;
+    using Base::Base;
+};
+
+template <class DirectSolver>
+struct ilu0< backend::hip<double, DirectSolver, int, int> >
+    : detail::rocsparse_ilu0< backend::hip<double, DirectSolver, int, int> >
+{
+    typedef detail::rocsparse_ilu0< backend::hip<double, DirectSolver, int, int> > Base;
+    using Base::Base;
 };
 
 } // namespace relaxation

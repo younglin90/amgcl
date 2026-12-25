@@ -61,6 +61,14 @@ struct inner_product {
         return sum;
     }
 
+    /// Replaces n local inner products with the global ones.
+    template <class T>
+    void sum(T *v, int n) const {
+        AMGCL_TIC("inner product");
+        MPI_Allreduce(MPI_IN_PLACE, v, n, datatype<T>(), MPI_SUM, comm);
+        AMGCL_TOC("inner product");
+    }
+
     int rank() const {
         return comm.rank;
     }

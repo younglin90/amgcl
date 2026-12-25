@@ -240,6 +240,15 @@ struct smoothed_aggregation {
     coarse_operator(const Matrix &A, const Matrix &P, const Matrix &R) const {
         return detail::galerkin(A, P, R);
     }
+
+    /// Same as above, but reuses the sparsity patterns saved in the workspace.
+    template <class Matrix>
+    std::shared_ptr<Matrix>
+    coarse_operator(const Matrix &A, const Matrix &P, const Matrix &R,
+            detail::galerkin_workspace<Matrix> &w) const
+    {
+        return detail::galerkin(A, P, R, w);
+    }
 };
 
 } // namespace coarsening

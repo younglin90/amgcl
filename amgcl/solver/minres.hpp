@@ -76,6 +76,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include <amgcl/backend/interface.hpp>
 #include <amgcl/solver/detail/default_inner_product.hpp>
+#include <amgcl/solver/detail/inner_products.hpp>
 #include <amgcl/util.hpp>
 
 namespace amgcl {
@@ -189,6 +190,11 @@ class minres {
             static const coef_type   zero = math::zero<coef_type>();
             static const scalar_type null = math::zero<scalar_type>();
 
+            // The number of correct digits in a difference is halved when the
+            // result is that much smaller than the terms.
+            static const scalar_type small = std::sqrt(std::numeric_limits<scalar_type>::epsilon());
+            static const bool fewer_reductions = detail::prefer_fewer_reductions<InnerProduct>::value;
+
             ios_saver ss(std::cout);
 
             scalar_type norm_rhs = norm(rhs);
@@ -215,7 +221,7 @@ class minres {
             backend::copy(*r, *z);
             P.apply(*z, *y);
 
-            scalar_type beta     = pnorm(*z, *y);
+            scalar_type beta     = pnorm(inner_product(*z, *y), *z, *y);
             scalar_type beta_old = null;
 
             precondition(beta > 0, "Zero preconditioned residual in MINRES");
@@ -249,7 +255,16 @@ class minres {
                 P.apply(*z, *y);
 
                 beta_old = beta;
-                beta     = pnorm(*z, *y);
+
+                // (z, y), and the products for the residual norm below, so that
+                // those do not need a separate global reduction.
+                coef_type dot[4];
+                if (fewer_reductions) {
+                    detail::inner_products(inner_product, dot, *z, *y, *r, *r, *r, *z, *z, *z);
+                } else {
+                    dot[0] = inner_product(*z, *y);
+                }
+                beta = pnorm(dot[0], *z, *y);
 
                 // Apply the previous reflection, compute the next one.
                 scalar_type epsln_old = epsln;
@@ -286,8 +301,23 @@ class minres {
                 // Update the residual itself, so that the same convergence
                 // criterion is used here as in the rest of the solvers.
                 if (beta > 0) {
-                    backend::axpby(-(phibar * cs / beta) * one, *z, (sn * sn) * one, *r);
-                    res_norm = norm(*r);
+                    const scalar_type a = phibar * cs / beta;
+                    const scalar_type b = sn * sn;
+
+                    backend::axpby(-a * one, *z, b * one, *r);
+
+                    if (fewer_reductions) {
+                        const scalar_type rr = b * b * math::norm(dot[1]);
+                        const scalar_type zz = a * a * math::norm(dot[3]);
+                        const scalar_type s  = rr + zz - 2 * a * b * std::real(dot[2]);
+
+                        // Compute explicitly in case of cancellation, or when
+                        // the solution seems to be found.
+                        res_norm = s > small * (rr + zz) && std::sqrt(s) > eps
+                            ? std::sqrt(s) : norm(*r);
+                    } else {
+                        res_norm = norm(*r);
+                    }
                 } else {
                     res_norm = null;
                 }
@@ -358,8 +388,8 @@ class minres {
 
         // Norm of z induced by the preconditioner P, where y = P z.
         template <class Vec>
-        scalar_type pnorm(const Vec &z, const Vec &y) const {
-            scalar_type s = std::real(inner_product(z, y));
+        scalar_type pnorm(coef_type zy, const Vec &z, const Vec &y) const {
+            scalar_type s = std::real(zy);
 
             if (s < 0) {
                 // Tell the roundoff at the end of the Lanczos process from the

@@ -44,6 +44,7 @@ THE SOFTWARE.
 #include <amgcl/util.hpp>
 #include <amgcl/backend/interface.hpp>
 #include <amgcl/coarsening/ruge_stuben.hpp>
+#include <amgcl/coarsening/lair.hpp>
 #include <amgcl/coarsening/aggregation.hpp>
 #include <amgcl/coarsening/smoothed_aggregation.hpp>
 #include <amgcl/coarsening/smoothed_aggr_emin.hpp>
@@ -59,7 +60,8 @@ enum type {
     ruge_stuben,            ///< Ruge-Stueben coarsening
     aggregation,            ///< Aggregation
     smoothed_aggregation,   ///< Smoothed aggregation
-    smoothed_aggr_emin      ///< Smoothed aggregation with energy minimization
+    smoothed_aggr_emin,     ///< Smoothed aggregation with energy minimization
+    lair                    ///< Local approximate ideal restriction
 };
 
 inline std::ostream& operator<<(std::ostream &os, type c) {
@@ -72,6 +74,8 @@ inline std::ostream& operator<<(std::ostream &os, type c) {
             return os << "smoothed_aggregation";
         case smoothed_aggr_emin:
             return os << "smoothed_aggr_emin";
+        case lair:
+            return os << "lair";
         default:
             return os << "???";
     }
@@ -90,9 +94,11 @@ inline std::istream& operator>>(std::istream &in, type &c)
         c = smoothed_aggregation;
     else if (val == "smoothed_aggr_emin")
         c = smoothed_aggr_emin;
+    else if (val == "lair")
+        c = lair;
     else
         throw std::invalid_argument("Invalid coarsening value. Valid choices are: "
-                "ruge_stuben, aggregation, smoothed_aggregation, smoothed_aggr_emin.");
+                "ruge_stuben, aggregation, smoothed_aggregation, smoothed_aggr_emin, lair.");
 
     return in;
 }
@@ -116,6 +122,7 @@ struct wrapper {
         as_scalar = (
                 block_value_type &&
                 c != ruge_stuben &&
+                c != lair &&
                 prm.get("nullspace.cols", 0) > 0
                 );
 
@@ -134,6 +141,7 @@ struct wrapper {
             AMGCL_RUNTIME_COARSENING(aggregation);
             AMGCL_RUNTIME_COARSENING(smoothed_aggregation);
             AMGCL_RUNTIME_COARSENING(smoothed_aggr_emin);
+            AMGCL_RUNTIME_COARSENING(lair);
 
 #undef AMGCL_RUNTIME_COARSENING
 
@@ -158,6 +166,7 @@ struct wrapper {
             AMGCL_RUNTIME_COARSENING(aggregation);
             AMGCL_RUNTIME_COARSENING(smoothed_aggregation);
             AMGCL_RUNTIME_COARSENING(smoothed_aggr_emin);
+            AMGCL_RUNTIME_COARSENING(lair);
 
 #undef AMGCL_RUNTIME_COARSENING
         }
@@ -182,6 +191,7 @@ struct wrapper {
             AMGCL_RUNTIME_COARSENING(aggregation);
             AMGCL_RUNTIME_COARSENING(smoothed_aggregation);
             AMGCL_RUNTIME_COARSENING(smoothed_aggr_emin);
+            AMGCL_RUNTIME_COARSENING(lair);
 
 #undef AMGCL_RUNTIME_COARSENING
 
@@ -206,6 +216,34 @@ struct wrapper {
             AMGCL_RUNTIME_COARSENING(aggregation);
             AMGCL_RUNTIME_COARSENING(smoothed_aggregation);
             AMGCL_RUNTIME_COARSENING(smoothed_aggr_emin);
+            AMGCL_RUNTIME_COARSENING(lair);
+
+#undef AMGCL_RUNTIME_COARSENING
+
+            default:
+                throw std::invalid_argument("Unsupported coarsening type");
+        }
+    }
+
+    template <class Matrix>
+    std::shared_ptr<Matrix>
+    coarse_operator(const Matrix &A, const Matrix &P, const Matrix &R,
+            amgcl::coarsening::detail::galerkin_workspace<Matrix> &w) const
+    {
+        switch(c) {
+
+#define AMGCL_RUNTIME_COARSENING(t) \
+            case t: \
+                if (as_scalar) { \
+                    return make_coarse<amgcl::coarsening::as_scalar<amgcl::coarsening::t>::type>(A, P, R, w); \
+                } \
+                return make_coarse<amgcl::coarsening::t>(A, P, R, w)
+
+            AMGCL_RUNTIME_COARSENING(ruge_stuben);
+            AMGCL_RUNTIME_COARSENING(aggregation);
+            AMGCL_RUNTIME_COARSENING(smoothed_aggregation);
+            AMGCL_RUNTIME_COARSENING(smoothed_aggr_emin);
+            AMGCL_RUNTIME_COARSENING(lair);
 
 #undef AMGCL_RUNTIME_COARSENING
 
@@ -288,6 +326,28 @@ struct wrapper {
         std::shared_ptr<Matrix>
     >::type
     make_coarse(const Matrix&, const Matrix&, const Matrix&) const {
+        throw std::logic_error("The coarsening is not supported by the backend");
+    }
+
+    template <template <class> class Coarsening, class Matrix>
+    typename std::enable_if<
+        backend::coarsening_is_supported<Backend, Coarsening>::value,
+        std::shared_ptr<Matrix>
+    >::type
+    make_coarse(const Matrix &A, const Matrix &P, const Matrix &R,
+            amgcl::coarsening::detail::galerkin_workspace<Matrix> &w) const
+    {
+        return static_cast<Coarsening<Backend>*>(handle)->coarse_operator(A, P, R, w);
+    }
+
+    template <template <class> class Coarsening, class Matrix>
+    typename std::enable_if<
+        !backend::coarsening_is_supported<Backend, Coarsening>::value,
+        std::shared_ptr<Matrix>
+    >::type
+    make_coarse(const Matrix&, const Matrix&, const Matrix&,
+            amgcl::coarsening::detail::galerkin_workspace<Matrix>&) const
+    {
         throw std::logic_error("The coarsening is not supported by the backend");
     }
 };

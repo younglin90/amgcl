@@ -73,6 +73,7 @@ THE SOFTWARE.
 
 #include <amgcl/backend/interface.hpp>
 #include <amgcl/solver/detail/default_inner_product.hpp>
+#include <amgcl/solver/detail/inner_products.hpp>
 #include <amgcl/solver/detail/givens_rotations.hpp>
 #include <amgcl/solver/precond_side.hpp>
 #include <amgcl/util.hpp>
@@ -142,6 +143,15 @@ class lgmres {
             //** Useful for searching for the null-space vectors of the system */
             bool ns_search;
 
+            /// Use classical Gram-Schmidt process with reorthogonalization.
+            /** Needs at most two global reductions per iteration independent of
+             * the size of the basis, where the modified Gram-Schmidt process
+             * needs one for each basis vector. The price is up to twice the
+             * number of vector operations, so this is only enabled by default
+             * for the distributed solvers.
+             */
+            bool cgs2;
+
             /// Verbose output (show iterations and error)
             bool verbose;
 
@@ -149,7 +159,7 @@ class lgmres {
                 : M(30), K(3), always_reset(true),
                   pside(preconditioner::side::right), maxiter(100), tol(1e-8),
                   abstol(std::numeric_limits<scalar_type>::min()),
-                  ns_search(false), verbose(false)
+                  ns_search(false), cgs2(detail::prefer_fewer_reductions<InnerProduct>::value), verbose(false)
             { }
 
 #ifndef AMGCL_NO_BOOST
@@ -162,10 +172,11 @@ class lgmres {
                   AMGCL_PARAMS_IMPORT_VALUE(p, tol),
                   AMGCL_PARAMS_IMPORT_VALUE(p, abstol),
                   AMGCL_PARAMS_IMPORT_VALUE(p, ns_search),
+                  AMGCL_PARAMS_IMPORT_VALUE(p, cgs2),
                   AMGCL_PARAMS_IMPORT_VALUE(p, verbose)
             {
                 check_params(p, {"pside", "M", "K", "always_reset", "maxiter",
-                        "tol", "abstol", "ns_search", "verbose"});
+                        "tol", "abstol", "ns_search", "cgs2", "verbose"});
             }
 
             void get(boost::property_tree::ptree &p, const std::string &path) const {
@@ -177,6 +188,7 @@ class lgmres {
                 AMGCL_PARAMS_EXPORT_VALUE(p, path, tol);
                 AMGCL_PARAMS_EXPORT_VALUE(p, path, abstol);
                 AMGCL_PARAMS_EXPORT_VALUE(p, path, ns_search);
+                AMGCL_PARAMS_EXPORT_VALUE(p, path, cgs2);
                 AMGCL_PARAMS_EXPORT_VALUE(p, path, verbose);
             }
 #endif
@@ -197,6 +209,11 @@ class lgmres {
               ws(M), outer_v(prm.K),
               inner_product(inner_product)
         {
+            if (prm.cgs2) {
+                h.resize(M + 1);
+                c.resize(M + 1);
+            }
+
             outer_v_data.reserve(prm.K);
             for(unsigned i = 0; i < prm.K; ++i)
                 outer_v_data.push_back(Backend::create_vector(n, bprm));
@@ -314,11 +331,16 @@ class lgmres {
 
                     preconditioner::spmv(prm.pside, P, A, *z, v_new, *r);
 
-                    for(unsigned k = 0; k <= j; ++k) {
-                        H0(k, j) = H(k, j) = inner_product(v_new, *vs[k]);
-                        backend::axpby(-H(k, j), *vs[k], one, v_new);
+                    if (prm.cgs2) {
+                        H0(j+1, j) = H(j+1, j) = detail::cgs2(inner_product, v_new, j+1, vs, h, c);
+                        for(unsigned k = 0; k <= j; ++k) H0(k, j) = H(k, j) = h[k];
+                    } else {
+                        for(unsigned k = 0; k <= j; ++k) {
+                            H0(k, j) = H(k, j) = inner_product(v_new, *vs[k]);
+                            backend::axpby(-H(k, j), *vs[k], one, v_new);
+                        }
+                        H0(j+1, j) = H(j+1, j) = norm(v_new);
                     }
-                    H0(j+1, j) = H(j+1, j) = norm(v_new);
 
                     backend::axpby(math::inverse(H(j+1, j)), v_new, zero, v_new);
 
@@ -422,7 +444,7 @@ class lgmres {
         size_t n, M;
 
         mutable multi_array<coef_type, 2> H, H0;
-        mutable std::vector<coef_type> s, cs, sn;
+        mutable std::vector<coef_type> s, cs, sn, h, c;
         std::shared_ptr<vector> r;
         mutable std::vector< std::shared_ptr<vector> > vs, ws;
         mutable std::vector< std::shared_ptr<vector> > outer_v_data;

@@ -14,3 +14,4 @@ AMGCL defines the following algorithmic components:
     components/relaxation
     components/coarsening
     components/coupled_solvers
+   components/mpi

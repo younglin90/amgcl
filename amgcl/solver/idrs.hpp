@@ -49,6 +49,7 @@ Bi-orthogonality Properties. ACM Transactions on Mathematical Software, Vol.
 
 #include <amgcl/backend/interface.hpp>
 #include <amgcl/solver/detail/default_inner_product.hpp>
+#include <amgcl/solver/detail/inner_products.hpp>
 #include <amgcl/util.hpp>
 
 #ifdef MPI_VERSION
@@ -170,7 +171,7 @@ class idrs {
              )
             : prm(prm), n(n), inner_product(inner_product),
               M(prm.s, prm.s),
-              f(prm.s), c(prm.s),
+              f(prm.s), c(prm.s), m(prm.s),
               r(Backend::create_vector(n, bprm)),
               v(Backend::create_vector(n, bprm)),
               t(Backend::create_vector(n, bprm))
@@ -299,8 +300,7 @@ class idrs {
             size_t iter = 0;
             while(iter < prm.maxiter && res_norm > eps) {
                 // New righ-hand size for small system:
-                for(unsigned i = 0; i < prm.s; ++i)
-                    f[i] = inner_product(*r, *P[i]);
+                detail::inner_products(inner_product, *r, prm.s, P, f.data());
 
                 for(unsigned k = 0; k < prm.s; ++k) {
                     // Compute new v
@@ -327,17 +327,25 @@ class idrs {
                     // Compute new G[k], G[k] is in space G_j
                     backend::spmv(one, A, *U[k], zero, *G[k]);
 
-                    // Bi-Orthogonalise the new basis vectors:
+                    // Bi-Orthogonalise the new basis vectors, and find the new
+                    // column of M = P'*G (first k-1 entries are zero).
+                    // P'*G[i] is already known for i < k, so that
+                    // the products with the original G[k] are enough, and those
+                    // only need a single global reduction.
+                    detail::inner_products(inner_product, *G[k], prm.s, P, m.data());
+
                     for(unsigned i = 0; i < k; ++i) {
-                        coef_type alpha = inner_product(*G[k], *P[i]) / M(i, i);
+                        coef_type alpha = m[i] / M(i, i);
+
+                        for(unsigned j = i + 1; j < prm.s; ++j)
+                            m[j] -= alpha * M(j, i);
 
                         backend::axpby(-alpha, *G[i], one, *G[k]);
                         backend::axpby(-alpha, *U[i], one, *U[k]);
                     }
 
-                    // New column of M = P'*G  (first k-1 entries are zero)
                     for(unsigned i = k; i < prm.s; ++i)
-                        M(i, k) = inner_product(*G[k], *P[i]);
+                        M(i, k) = m[i];
 
                     precondition(!math::is_zero(M(k, k)), "IDR(s) breakdown: zero M[k,k]");
 
@@ -351,7 +359,7 @@ class idrs {
                     // Smoothing
                     if (prm.smoothing) {
                         backend::axpbypcz(one, *r_s, -one, *r, zero, *t);
-                        coef_type gamma = inner_product(*t, *r_s) / inner_product(*t, *t);
+                        coef_type gamma = smoothing_step(*t, *r_s);
                         backend::axpby(-gamma, *t, one, *r_s);
                         backend::axpbypcz(-gamma, *x_s, gamma, x, one, *x_s);
                         res_norm = norm(*r_s);
@@ -389,7 +397,7 @@ class idrs {
                 // Smoothing.
                 if (prm.smoothing) {
                     backend::axpbypcz(one, *r_s, -one, *r, zero, *t);
-                    coef_type gamma = inner_product(*t, *r_s) / inner_product(*t, *t);
+                    coef_type gamma = smoothing_step(*t, *r_s);
                     backend::axpby(-gamma, *t, one, *r_s);
                     backend::axpbypcz(-gamma, *x_s, gamma, x, one, *x_s);
                     res_norm = norm(*r_s);
@@ -428,6 +436,7 @@ class idrs {
 
             b += backend::bytes(f);
             b += backend::bytes(c);
+            b += backend::bytes(m);
 
             b += backend::bytes(*r);
             b += backend::bytes(*v);
@@ -457,7 +466,7 @@ class idrs {
         InnerProduct inner_product;
 
         mutable multi_array<coef_type,2> M;
-        mutable std::vector<coef_type> f, c;
+        mutable std::vector<coef_type> f, c, m;
 
         std::shared_ptr<vector> r, v, t;
         std::shared_ptr<vector> x_s;
@@ -472,11 +481,21 @@ class idrs {
         }
 
         template <class Vector1, class Vector2>
-        coef_type omega(const Vector1 &t, const Vector2 &s) const {
-            scalar_type norm_t = norm(t);
-            scalar_type norm_s = norm(s);
+        coef_type smoothing_step(const Vector1 &t, const Vector2 &r) const {
+            coef_type p[2];
+            detail::inner_products(inner_product, p, r, t, t, t);
+            return p[0] / p[1];
+        }
 
-            coef_type   ts  = inner_product(t, s);
+        template <class Vector1, class Vector2>
+        coef_type omega(const Vector1 &t, const Vector2 &s) const {
+            coef_type p[3];
+            detail::inner_products(inner_product, p, t, t, s, s, s, t);
+
+            scalar_type norm_t = std::abs(sqrt(p[0]));
+            scalar_type norm_s = std::abs(sqrt(p[1]));
+
+            coef_type   ts  = p[2];
             scalar_type rho = math::norm(ts / (norm_t * norm_s));
             coef_type   om  = ts / (norm_t * norm_t);
 

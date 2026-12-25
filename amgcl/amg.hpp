@@ -38,6 +38,7 @@ THE SOFTWARE.
 
 #include <amgcl/backend/builtin.hpp>
 #include <amgcl/solver/detail/default_inner_product.hpp>
+#include <amgcl/coarsening/detail/galerkin.hpp>
 #include <amgcl/util.hpp>
 
 /// Primary namespace.
@@ -325,6 +326,10 @@ class amg {
             std::shared_ptr<build_matrix> bP;
             std::shared_ptr<build_matrix> bR;
 
+            // Sparsity patterns of the coarse operator. Filled during the
+            // first rebuild, so nothing is stored if rebuild() is not used.
+            coarsening::detail::galerkin_workspace<build_matrix> rap;
+
             std::shared_ptr< typename Backend::direct_solver > solve;
 
             std::shared_ptr<relax_type> relax;
@@ -342,6 +347,8 @@ class amg {
 
                 if (solve) b += backend::bytes(*solve);
                 if (relax) b += backend::bytes(*relax);
+
+                if (rap.AP) b += backend::bytes(*rap.AP);
 
                 return b;
             }
@@ -443,12 +450,33 @@ class amg {
 
                 if (bP && bR) {
                     AMGCL_TIC("coarse operator");
-                    A = C.coarse_operator(*A, *bP, *bR);
-                    sort_rows(*A);
+                    A = rebuild_coarse(C, *A, *bP, *bR, rap, 0);
                     AMGCL_TOC("coarse operator");
                 }
 
                 return A;
+            }
+
+            // The coarsening is able to reuse the known sparsity patterns.
+            template <class C>
+            static auto rebuild_coarse(const C &c,
+                    const build_matrix &A, const build_matrix &P, const build_matrix &R,
+                    coarsening::detail::galerkin_workspace<build_matrix> &w, int
+                    ) -> decltype(c.coarse_operator(A, P, R, w))
+            {
+                return c.coarse_operator(A, P, R, w);
+            }
+
+            // Fallback for the user-defined coarsenings.
+            template <class C>
+            static std::shared_ptr<build_matrix> rebuild_coarse(const C &c,
+                    const build_matrix &A, const build_matrix &P, const build_matrix &R,
+                    coarsening::detail::galerkin_workspace<build_matrix>&, long
+                    )
+            {
+                auto Ac = c.coarse_operator(A, P, R);
+                sort_rows(*Ac);
+                return Ac;
             }
 
             size_t rows() const {

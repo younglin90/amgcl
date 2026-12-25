@@ -49,6 +49,48 @@ Ruge-Stuben
 
          Truncation parameter :math:`\varepsilon_{tr}`.
 
+Local approximate ideal restriction (lAIR)
+------------------------------------------
+
+.. cpp:class:: template <class Backend> \
+               amgcl::coarsening::lair
+
+   .. rubric:: Include ``<amgcl/coarsening/lair.hpp>``
+
+   Reduction-based coarsening for nonsymmetric (convection-dominated) problems
+   (Manteuffel, Muenzenmaier, Ruge, Southworth, *Nonsymmetric reduction-based
+   algebraic multigrid*, SIAM J. Sci. Comput. 41, 2019). The restriction is
+   computed from small dense systems around each of the coarse points, and is
+   not the transpose of the interpolation. The coarse matrices are nonsymmetric
+   even if the system matrix is symmetric, so the method should not be used
+   with the CG solver. Supports scalar, complex, and block value types. The
+   distributed version (``<amgcl/mpi/coarsening/lair.hpp>``) constructs the same
+   operators for any number of MPI processes.
+
+   .. cpp:class:: params
+
+      .. cpp:member:: float eps_strong = 0.25
+
+         Strength threshold for the C/F splitting and the interpolation. The
+         connection is strong when :math:`|a_{ij}| \geq \varepsilon_{str}
+         \max_{k \neq i}|a_{ik}|`.
+
+      .. cpp:member:: float eps_restrict = 0.05
+
+         Strength threshold for the restriction.
+
+      .. cpp:member:: unsigned degree = 1
+
+         Maximum distance (1 or 2) between a coarse point and the fine points
+         that contribute to its row of the restriction. Distance 2 improves the
+         convergence, but makes the setup and the coarse matrices more
+         expensive, especially in 3D.
+
+      .. cpp:member:: bool one_point = false
+
+         Interpolate from the strongest coarse neighbor only. This is cheaper
+         and sufficient for advection-dominated problems.
+
 Aggregation-based coarsening
 ----------------------------
 

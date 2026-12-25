@@ -81,7 +81,7 @@ OpenMP (builtin) hybrid backend
 NVIDIA CUDA backend
 -------------------
 
-.. cpp:class:: template <class ValueType> \
+.. cpp:class:: template <class ValueType, class DirectSolver = amgcl::solver::cuda_skyline_lu<ValueType>, class Col = int, class Ptr = Col> \
                 amgcl::backend::cuda
 
    Include ``<amgcl/backend/cuda.hpp>``.
@@ -93,6 +93,22 @@ NVIDIA CUDA backend
    `cusparseCreate()` function and pass the returned handle to AMGCL in the
    backend parameters.
 
+   The value type is either a scalar (``float`` or ``double``), or a square
+   ``amgcl::static_matrix``. The vectors are always stored as
+   ``thrust::device_vector`` of scalars. Scalar matrix-vector products are
+   performed by cuSPARSE_. Products with block-valued matrices, and those where
+   the matrix and the vectors have different precision, use the kernels provided
+   by the backend, so a single precision preconditioner may be combined with a
+   double precision solver.
+
+   ``Col`` and ``Ptr`` are the types of the column indices and of the row
+   pointers. The default 32bit types are the most efficient. ``Ptr`` should be
+   set to a 64bit type when a matrix has more than :math:`2^{31}-1` nonzeros.
+
+   The coarsest level is solved on the CPU by default. Setting ``DirectSolver``
+   to ``amgcl::solver::cudss<ValueType>`` (include ``<amgcl/solver/cudss.hpp>``)
+   keeps the solution on the GPU with the help of the cuDSS_ library.
+
    .. cpp:class:: params
 
       The backend parameters
@@ -103,13 +119,14 @@ NVIDIA CUDA backend
 
 .. _Thrust: https://docs.nvidia.com/cuda/thrust/index.html
 .. _cuSPARSE: https://docs.nvidia.com/cuda/cusparse/index.html
+.. _cuDSS: https://docs.nvidia.com/cudss/index.html
 .. _nvcc: https://docs.nvidia.com/cuda/cuda-compiler-driver-nvcc/index.html
 .. _cusparseCreate(): https://docs.nvidia.com/cuda/cusparse/index.html#cusparseCreate
 
 AMD HIP backend
 ---------------
 
-.. cpp:class:: template <class ValueType> \
+.. cpp:class:: template <class ValueType, class DirectSolver = amgcl::solver::hip_skyline_lu<ValueType>, class Col = int, class Ptr = Col> \
                 amgcl::backend::hip
 
    Include ``<amgcl/backend/hip.hpp>``.

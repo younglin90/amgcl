@@ -83,9 +83,16 @@ class chebyshev {
             // Scale the system matrix
             bool scale;
 
+            // Kind of the Chebyshev polynomials to use (1 or 4).
+            // The fourth-kind polynomials only need the upper bound for the
+            // spectrum, so that `lower` is ignored. See
+            //      J. Lottes, Optimal polynomial smoothers for multigrid
+            //      V-cycles, https://arxiv.org/abs/2202.08830.
+            int kind;
+
             params()
                 : degree(5), higher(1.0f), lower(1.0f / 30), power_iters(0),
-                  scale(false)
+                  scale(false), kind(1)
             {}
 
 #ifndef AMGCL_NO_BOOST
@@ -94,9 +101,10 @@ class chebyshev {
                   AMGCL_PARAMS_IMPORT_VALUE(p, higher),
                   AMGCL_PARAMS_IMPORT_VALUE(p, lower),
                   AMGCL_PARAMS_IMPORT_VALUE(p, power_iters),
-                  AMGCL_PARAMS_IMPORT_VALUE(p, scale)
+                  AMGCL_PARAMS_IMPORT_VALUE(p, scale),
+                  AMGCL_PARAMS_IMPORT_VALUE(p, kind)
             {
-                check_params(p, {"degree", "higher", "lower", "power_iters", "scale"});
+                check_params(p, {"degree", "higher", "lower", "power_iters", "scale", "kind"});
             }
 
             void get(boost::property_tree::ptree &p, const std::string &path) const {
@@ -105,6 +113,7 @@ class chebyshev {
                 AMGCL_PARAMS_EXPORT_VALUE(p, path, lower);
                 AMGCL_PARAMS_EXPORT_VALUE(p, path, power_iters);
                 AMGCL_PARAMS_EXPORT_VALUE(p, path, scale);
+                AMGCL_PARAMS_EXPORT_VALUE(p, path, kind);
             }
 #endif
         } prm;
@@ -118,6 +127,9 @@ class chebyshev {
                 p( Backend::create_vector(rows(A), backend_prm) ),
                 r( Backend::create_vector(rows(A), backend_prm) )
         {
+            precondition(prm.kind == 1 || prm.kind == 4,
+                    "Chebyshev polynomials should be of the first or the fourth kind");
+
             scalar_type hi, lo;
 
             using backend::spectral_radius;
@@ -137,6 +149,9 @@ class chebyshev {
 
             // Semi-major axis of ellipse containing the eigenvalues of A:
             c = 0.5 * (hi - lo);
+
+            // Upper bound for the eigenvalues of A:
+            rho = hi;
         }
 
         template <class Matrix, class VectorRHS, class VectorX, class VectorTMP>
@@ -172,7 +187,7 @@ class chebyshev {
         std::shared_ptr<typename Backend::matrix_diagonal> M;
         mutable std::shared_ptr<vector> p, r;
 
-        scalar_type c, d;
+        scalar_type c, d, rho;
 
         template <class Matrix, class VectorB, class VectorX>
         void solve(const Matrix &A, const VectorB &b, VectorX &x) const
@@ -187,7 +202,10 @@ class chebyshev {
 
                 if (prm.scale) backend::vmul(one, *M, *r, zero, *r);
 
-                if (k == 0) {
+                if (prm.kind == 4) {
+                    alpha = static_cast<scalar_type>(8 * k + 4) / (static_cast<scalar_type>(2 * k + 3) * rho);
+                    beta  = k ? static_cast<scalar_type>(2 * k - 1) / static_cast<scalar_type>(2 * k + 3) : zero;
+                } else if (k == 0) {
                     alpha = math::inverse(d);
                     beta  = zero;
                 } else if (k == 1) {

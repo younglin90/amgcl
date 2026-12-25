@@ -149,9 +149,11 @@ struct wrapper {
                 call_apply_pre<amgcl::relaxation::type>(A, rhs, x, tmp); \
                 break;
 
+// Local sweep that takes the current values of other processes into account.
 #define AMGCL_RELAX_LOCAL_LOCAL(type) \
             case runtime::relaxation::type: \
-                call_apply_pre<amgcl::relaxation::type>(*A.local_backend(), rhs, x, tmp); \
+                A.remote_residual(rhs, x, tmp); \
+                call_apply_pre<amgcl::relaxation::type>(*A.local_backend(), tmp, x, tmp); \
                 break;
 
             AMGCL_RELAX_DISTR(spai0);
@@ -188,9 +190,11 @@ struct wrapper {
                 call_apply_post<amgcl::relaxation::type>(A, rhs, x, tmp); \
                 break;
 
+// Local sweep that takes the current values of other processes into account.
 #define AMGCL_RELAX_LOCAL_LOCAL(type) \
             case runtime::relaxation::type: \
-                call_apply_post<amgcl::relaxation::type>(*A.local_backend(), rhs, x, tmp); \
+                A.remote_residual(rhs, x, tmp); \
+                call_apply_post<amgcl::relaxation::type>(*A.local_backend(), tmp, x, tmp); \
                 break;
 
             AMGCL_RELAX_DISTR(spai0);

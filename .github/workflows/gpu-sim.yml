@@ -12,9 +12,12 @@ on:
     branches: [ master ]
     paths:
       - 'amgcl/backend/cuda.hpp'
+      - 'amgcl/backend/detail/thrust_ops.hpp'
       - 'amgcl/relaxation/cusparse_ilu0.hpp'
       - 'amgcl/solver/skyline_lu.hpp'
       - 'examples/**'
+      - 'tests/CMakeLists.txt'
+      - 'tests/test_solver_gpu.cpp'
       - 'CMakeLists.txt'
       - '.github/workflows/gpu-sim.yml'
 
@@ -59,10 +62,11 @@ jobs:
             -DCMAKE_PREFIX_PATH=/usr/local/cuda-13.0 \
             -DCUDA_TARGET_ARCH=90 \
             -DCMAKE_CUDA_RUNTIME_LIBRARY=Shared \
-            -DAMGCL_BUILD_EXAMPLES=ON
+            -DAMGCL_BUILD_EXAMPLES=ON \
+            -DAMGCL_BUILD_TESTS=ON
 
       - name: Build
-        run: cmake --build build -j3 --target solver_cuda schur_pressure_correction_cuda cpr_drs_cuda
+        run: cmake --build build -j3 --target solver_cuda schur_pressure_correction_cuda cpr_drs_cuda test_solver_cuda
 
       - name: Solver example (built-in Poisson problem)
         working-directory: build
@@ -73,6 +77,11 @@ jobs:
           vgpu run ./examples/solver_cuda -n 32 -p solver.type=gmres -p precond.relax.type=ilu0
           vgpu run ./examples/solver_cuda -n 32 -p solver.type=bicgstabl -p precond.relax.type=damped_jacobi
           vgpu run ./examples/solver_cuda -n 32 -p solver.type=idrs -p precond.relax.type=iluk
+
+      # Block values, mixed precision, 64bit indices, and the cuSPARSE ILU(0)
+      - name: Backend tests
+        working-directory: build
+        run: vgpu run ./tests/test_solver_cuda --log_level=message
 
       # The two coupled-system examples need input files, so a small
       # two-unknowns-per-node system (2D grid, 4608 unknowns) is generated.

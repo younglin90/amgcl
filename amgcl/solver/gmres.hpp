@@ -39,6 +39,7 @@ THE SOFTWARE.
 
 #include <amgcl/backend/interface.hpp>
 #include <amgcl/solver/detail/default_inner_product.hpp>
+#include <amgcl/solver/detail/inner_products.hpp>
 #include <amgcl/solver/detail/givens_rotations.hpp>
 #include <amgcl/solver/precond_side.hpp>
 #include <amgcl/util.hpp>
@@ -89,12 +90,21 @@ class gmres {
             //** Useful for searching for the null-space vectors of the system */
             bool ns_search;
 
+            /// Use classical Gram-Schmidt process with reorthogonalization.
+            /** Needs at most two global reductions per iteration independent of
+             * the size of the basis, where the modified Gram-Schmidt process
+             * needs one for each basis vector. The price is up to twice the
+             * number of vector operations, so this is only enabled by default
+             * for the distributed solvers.
+             */
+            bool cgs2;
+
             /// Verbose output (show iterations and error)
             bool verbose;
 
             params()
                 : M(30), pside(preconditioner::side::right), maxiter(100), tol(1e-8),
-                  abstol(std::numeric_limits<scalar_type>::min()), ns_search(false),
+                  abstol(std::numeric_limits<scalar_type>::min()), ns_search(false), cgs2(detail::prefer_fewer_reductions<InnerProduct>::value),
                   verbose(false)
             { }
 
@@ -106,10 +116,11 @@ class gmres {
                   AMGCL_PARAMS_IMPORT_VALUE(p, tol),
                   AMGCL_PARAMS_IMPORT_VALUE(p, abstol),
                   AMGCL_PARAMS_IMPORT_VALUE(p, ns_search),
+                  AMGCL_PARAMS_IMPORT_VALUE(p, cgs2),
                   AMGCL_PARAMS_IMPORT_VALUE(p, verbose)
             {
                 check_params(p, {"M", "pside", "maxiter", "tol", "abstol",
-                        "ns_search", "verbose"});
+                        "ns_search", "cgs2", "verbose"});
             }
 
             void get(boost::property_tree::ptree &p, const std::string &path) const {
@@ -119,6 +130,7 @@ class gmres {
                 AMGCL_PARAMS_EXPORT_VALUE(p, path, tol);
                 AMGCL_PARAMS_EXPORT_VALUE(p, path, abstol);
                 AMGCL_PARAMS_EXPORT_VALUE(p, path, ns_search);
+                AMGCL_PARAMS_EXPORT_VALUE(p, path, cgs2);
                 AMGCL_PARAMS_EXPORT_VALUE(p, path, verbose);
             }
 #endif
@@ -137,6 +149,11 @@ class gmres {
               r( Backend::create_vector(n, backend_prm) ),
               inner_product(inner_product)
         {
+            if (prm.cgs2) {
+                h.resize(prm.M + 1);
+                c.resize(prm.M + 1);
+            }
+
             v.reserve(prm.M + 1);
             for(unsigned i = 0; i <= prm.M; ++i)
                 v.push_back( Backend::create_vector(n, backend_prm) );
@@ -211,11 +228,16 @@ class gmres {
 
                     preconditioner::spmv(prm.pside, P, A, *v[j], v_new, *r);
 
-                    for(unsigned k = 0; k <= j; ++k) {
-                        H(k, j) = inner_product(v_new, *v[k]);
-                        backend::axpby(-H(k, j), *v[k], one, v_new);
+                    if (prm.cgs2) {
+                        H(j+1, j) = detail::cgs2(inner_product, v_new, j+1, v, h, c);
+                        for(unsigned k = 0; k <= j; ++k) H(k, j) = h[k];
+                    } else {
+                        for(unsigned k = 0; k <= j; ++k) {
+                            H(k, j) = inner_product(v_new, *v[k]);
+                            backend::axpby(-H(k, j), *v[k], one, v_new);
+                        }
+                        H(j+1, j) = norm(v_new);
                     }
-                    H(j+1, j) = norm(v_new);
 
                     backend::axpby(math::inverse(H(j+1, j)), v_new, zero, v_new);
 
@@ -304,7 +326,7 @@ class gmres {
         size_t n;
 
         mutable multi_array<coef_type, 2> H;
-        mutable std::vector<coef_type> s, cs, sn;
+        mutable std::vector<coef_type> s, cs, sn, h, c;
         std::shared_ptr<vector> r;
         std::vector< std::shared_ptr<vector> > v;
 

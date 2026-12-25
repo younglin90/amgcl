@@ -32,6 +32,9 @@ THE SOFTWARE.
  */
 
 #include <memory>
+#include <numeric>
+#include <vector>
+#include <algorithm>
 
 #include <amgcl/backend/interface.hpp>
 #include <amgcl/value_type/interface.hpp>
@@ -49,12 +52,21 @@ struct merge {
     typedef distributed_matrix<Backend>  matrix;
 
     struct params {
+        /// Enable the repartitioning.
         bool      enable;
+
+        /// Merge the domains when there are fewer rows per process on average.
+        /**
+         * The time of exchanging the messages dominates the work on small
+         * domains, so it is faster to leave some of the processes idle.
+         */
         ptrdiff_t min_per_proc;
+
+        /// The number of consecutive processes to merge into one.
         int       shrink_ratio;
 
         params() :
-            enable(false), min_per_proc(10000), shrink_ratio(8)
+            enable(true), min_per_proc(200), shrink_ratio(8)
         {}
 
 #ifndef AMGCL_NO_BOOST
@@ -88,16 +100,10 @@ struct merge {
         std::vector<ptrdiff_t> row_dom = comm.exclusive_sum(n);
 
         int non_empty = 0;
-        ptrdiff_t min_n = std::numeric_limits<ptrdiff_t>::max();
-        for(int i = 0; i < comm.size; ++i) {
-            ptrdiff_t m = row_dom[i+1] - row_dom[i];
-            if (m) {
-                min_n = std::min(min_n, m);
-                ++non_empty;
-            }
-        }
+        for(int i = 0; i < comm.size; ++i)
+            if (row_dom[i+1] > row_dom[i]) ++non_empty;
 
-        return (non_empty > 1) && (min_n <= prm.min_per_proc);
+        return (non_empty > 1) && (row_dom.back() <= prm.min_per_proc * non_empty);
     }
 
     std::shared_ptr<matrix> operator()(const matrix &A, unsigned /*block_size*/ = 1) const {
@@ -105,21 +111,19 @@ struct merge {
         ptrdiff_t nrows = A.loc_rows();
 
         std::vector<ptrdiff_t> row_dom = comm.exclusive_sum(nrows);
-        std::vector<ptrdiff_t> col_dom(comm.size + 1);
+        std::vector<ptrdiff_t> col_dom(comm.size + 1, 0);
 
-        for(int i = 0; i <= comm.size; ++i)
-            col_dom[i] = row_dom[std::min<int>(i * prm.shrink_ratio, comm.size)];
-
-        int old_domains = 0;
-        int new_domains = 0;
-
-        for(int i = 0; i < comm.size; ++i) {
-            if (row_dom[i+1] > row_dom[i]) ++old_domains;
-            if (col_dom[i+1] > col_dom[i]) ++new_domains;
+        // Each group of the consecutive non-empty domains is merged into the
+        // first one, so that the rows stay as close as possible to where they
+        // were, and the remaining domains are spread among the compute nodes.
+        const int ratio = std::max(2, prm.shrink_ratio);
+        for(int i = 0, active = 0, leader = 0; i < comm.size; ++i) {
+            const ptrdiff_t m = row_dom[i+1] - row_dom[i];
+            if (!m) continue;
+            if (active++ % ratio == 0) leader = i;
+            col_dom[leader + 1] += m;
         }
-
-        if (comm.rank == 0)
-            std::cout << "Partitioning[MERGE] " << old_domains << " -> " << new_domains << std::endl;
+        std::partial_sum(col_dom.begin(), col_dom.end(), col_dom.begin());
 
         ptrdiff_t row_beg = row_dom[comm.rank];
         ptrdiff_t col_beg = col_dom[comm.rank];

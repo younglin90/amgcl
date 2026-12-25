@@ -75,13 +75,20 @@ struct spai1 {
         {
             std::vector<ptrdiff_t> marker(m, -1);
             std::vector<ptrdiff_t> I, J;
-            std::vector<value_type> B, ek;
+            std::vector<value_type> B, ek, H, w(m, math::zero<value_type>());
             amgcl::detail::QR<value_type> qr;
 
-#pragma omp for
+#pragma omp for schedule(dynamic, 256)
             for(ptrdiff_t i = 0; i < static_cast<ptrdiff_t>(n); ++i) {
                 ptrdiff_t row_beg = A.ptr[i];
                 ptrdiff_t row_end = A.ptr[i + 1];
+
+                // Each row of the approximate inverse is the solution of
+                // a small least squares problem. The normal equations are
+                // several times cheaper than the QR decomposition, because
+                // the matrix of the problem is mostly zeros. The latter is only
+                // needed when the problem is not well conditioned.
+                if (solve_normal(A, i, H, w, Ainv->val + row_beg)) continue;
 
                 I.assign(A.col + row_beg, A.col + row_end);
 
@@ -154,6 +161,81 @@ struct spai1 {
     }
 
     std::shared_ptr<typename Backend::matrix> M;
+
+    private:
+        // Finds x, such that x * A(I,:) is as close as possible to the i-th row
+        // of the identity matrix, where I are the nonzero columns of A(i,:).
+        // Solves the normal equations with the LDL' decomposition.
+        // Returns false if the equations are not well conditioned.
+        // w should be filled with zeros, and is left in the same state.
+        template <class Matrix, class V>
+        static bool solve_normal(
+                const Matrix &A, ptrdiff_t i, std::vector<V> &H, std::vector<V> &w, V *x)
+        {
+            typedef typename math::scalar_of<V>::type S;
+
+            const V zero = math::zero<V>();
+            const S eps  = std::sqrt(amgcl::detail::eps<S>(1));
+
+            const auto      *I = A.col + A.ptr[i];
+            const ptrdiff_t  m = A.ptr[i + 1] - A.ptr[i];
+
+            H.resize(m * m);
+
+            // Lower triangle of H, H(p,q) = (A(I[q],:), A(I[p],:)),
+            // and the right-hand side.
+            for(ptrdiff_t p = 0; p < m; ++p) {
+                const ptrdiff_t beg = A.ptr[I[p]], end = A.ptr[I[p] + 1];
+
+                for(ptrdiff_t j = beg; j < end; ++j) w[A.col[j]] = math::adjoint(A.val[j]);
+
+                for(ptrdiff_t q = 0; q <= p; ++q) {
+                    V sum = zero;
+                    for(ptrdiff_t j = A.ptr[I[q]], e = A.ptr[I[q] + 1]; j < e; ++j)
+                        sum += A.val[j] * w[A.col[j]];
+                    H[p * m + q] = sum;
+                }
+
+                x[p] = w[i];
+
+                for(ptrdiff_t j = beg; j < end; ++j) w[A.col[j]] = zero;
+            }
+
+            // The strict lower triangle of H is replaced with adjoint(L), the
+            // diagonal with inverted D.
+            for(ptrdiff_t p = 0; p < m; ++p) {
+                V *hp = &H[p * m];
+                const S scale = math::norm(hp[p]);
+
+                for(ptrdiff_t q = 0; q < p; ++q) {
+                    const V *hq = &H[q * m];
+                    V sum = hp[q];
+                    for(ptrdiff_t k = 0; k < q; ++k) sum -= hp[k] * hq[k];
+                    hp[q] = sum;
+                }
+
+                // Here hp[q] = L(p,q) * D(q), and hq[k] = adjoint(L(q,k)).
+                V d = hp[p];
+                for(ptrdiff_t q = 0; q < p; ++q) {
+                    const V l = hp[q] * H[q * m + q];
+                    d -= hp[q] * math::adjoint(l);
+                    x[p] -= l * x[q];
+                    hp[q] = math::adjoint(l);
+                }
+
+                if (!(math::norm(d) > eps * scale)) return false;
+                hp[p] = math::inverse(d);
+            }
+
+            for(ptrdiff_t p = 0; p < m; ++p) x[p] = H[p * m + p] * x[p];
+
+            for(ptrdiff_t p = m; p --> 0; ) {
+                const V *hp = &H[p * m];
+                for(ptrdiff_t q = 0; q < p; ++q) x[q] -= hp[q] * x[p];
+            }
+
+            return true;
+        }
 };
 
 } // namespace relaxation

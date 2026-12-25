@@ -32,10 +32,14 @@ THE SOFTWARE.
  */
 
 #include <tuple>
+#include <cmath>
+#include <complex>
+#include <limits>
 #include <iostream>
 
 #include <amgcl/backend/interface.hpp>
 #include <amgcl/solver/detail/default_inner_product.hpp>
+#include <amgcl/solver/detail/inner_products.hpp>
 #include <amgcl/solver/precond_side.hpp>
 #include <amgcl/util.hpp>
 
@@ -89,13 +93,24 @@ class bicgstab {
             //** Useful for searching for the null-space vectors of the system */
             bool ns_search;
 
+            /// Use the version of the method with fewer global reductions.
+            /** Needs two global reductions per iteration instead of four, at
+             * the price of two extra local inner products. The residual norms
+             * are found by recurrences, and are only computed explicitly in
+             * case of cancellation or when the solution has converged. Enabled
+             * by default for the distributed solvers.
+             */
+            bool fewer_reductions;
+
             /// Verbose output (show iterations and error)
             bool verbose;
 
             params()
                 : pside(preconditioner::side::right), maxiter(100), tol(1e-8),
                   abstol(std::numeric_limits<scalar_type>::min()),
-                  check_after(false), ns_search(false), verbose(false)
+                  check_after(false), ns_search(false),
+                  fewer_reductions(detail::prefer_fewer_reductions<InnerProduct>::value),
+                  verbose(false)
             {}
 
 #ifndef AMGCL_NO_BOOST
@@ -106,10 +121,11 @@ class bicgstab {
                   AMGCL_PARAMS_IMPORT_VALUE(p, abstol),
                   AMGCL_PARAMS_IMPORT_VALUE(p, check_after),
                   AMGCL_PARAMS_IMPORT_VALUE(p, ns_search),
+                  AMGCL_PARAMS_IMPORT_VALUE(p, fewer_reductions),
                   AMGCL_PARAMS_IMPORT_VALUE(p, verbose)
             {
                 check_params(p, {"pside", "maxiter", "tol", "abstol",
-                        "check_after", "ns_search", "verbose"});
+                        "check_after", "ns_search", "fewer_reductions", "verbose"});
             }
 
             void get(boost::property_tree::ptree &p, const std::string &path) const {
@@ -119,6 +135,7 @@ class bicgstab {
                 AMGCL_PARAMS_EXPORT_VALUE(p, path, abstol);
                 AMGCL_PARAMS_EXPORT_VALUE(p, path, check_after);
                 AMGCL_PARAMS_EXPORT_VALUE(p, path, ns_search);
+                AMGCL_PARAMS_EXPORT_VALUE(p, path, fewer_reductions);
                 AMGCL_PARAMS_EXPORT_VALUE(p, path, verbose);
             }
 #endif
@@ -184,7 +201,15 @@ class bicgstab {
             backend::copy(*r, *rh);
 
             scalar_type eps = std::max(norm_rhs * prm.tol, prm.abstol);
+
+            if (prm.fewer_reductions)
+                return solve_fewer_reductions(A, P, x, norm_rhs, eps);
+
             scalar_type res = prm.check_after ? 2 * eps : norm(*r);
+
+            // Products that belong to the same iteration are computed together
+            // in order to reduce the number of global reductions.
+            coef_type dot[2] = {zero, zero};
 
             coef_type rho1  = zero;
             coef_type rho2  = zero;
@@ -195,7 +220,9 @@ class bicgstab {
             for(bool first = true; res > eps && iter < prm.maxiter; ++iter) {
 
                 rho2 = rho1;
-                rho1 = inner_product(*r, *rh);
+                // On all other iterations comes along with the residual norm.
+                if (first) dot[1] = inner_product(*r, *rh);
+                rho1 = dot[1];
 
                 if (first) {
                     backend::copy(*r, *p);
@@ -208,7 +235,7 @@ class bicgstab {
 
                 preconditioner::spmv(prm.pside, P, A, *p, *v, *T);
 
-                alpha = rho1 / inner_product(*rh, *v);
+                alpha = rho1 / inner_product(*v, *rh);
 
                 if (prm.pside == side::left) {
                     backend::axpby(alpha, *p, one, x);
@@ -221,7 +248,8 @@ class bicgstab {
                 if ((res = norm(*s)) > eps) {
                     preconditioner::spmv(prm.pside, P, A, *s, *t, *T);
 
-                    omega = inner_product(*t, *s) / inner_product(*t, *t);
+                    detail::inner_products(inner_product, dot, *s, *t, *t, *t);
+                    omega = dot[0] / dot[1];
 
                     precondition(!math::is_zero(omega), "Zero omega in BiCGStab");
 
@@ -233,7 +261,8 @@ class bicgstab {
 
                     backend::axpbypcz(one, *s, -omega, *t, zero, *r);
 
-                    res = norm(*r);
+                    detail::inner_products(inner_product, dot, *r, *r, *r, *rh);
+                    res = sqrt(math::norm(dot[0]));
                 }
 
                 if (prm.verbose && iter % 5 == 0)
@@ -290,6 +319,103 @@ class bicgstab {
         std::shared_ptr<vector> T;
 
         InnerProduct inner_product;
+
+        // On input: r is the initial residual, rh is a copy of r.
+        template <class Matrix, class Precond, class Vec>
+        std::tuple<size_t, scalar_type> solve_fewer_reductions(
+                const Matrix &A, const Precond &P, Vec &x,
+                scalar_type norm_rhs, scalar_type eps) const
+        {
+            namespace side = preconditioner::side;
+
+            static const coef_type one  = math::identity<coef_type>();
+            static const coef_type zero = math::zero<coef_type>();
+
+            // The recurrences lose about half of the significant digits when
+            // the result is that much smaller than the terms.
+            static const scalar_type small = std::sqrt(std::numeric_limits<scalar_type>::epsilon());
+
+            coef_type dot[5];
+
+            coef_type rho1  = inner_product(*r, *rh);
+            coef_type rho2  = zero;
+            coef_type alpha = zero;
+            coef_type omega = zero;
+
+            scalar_type rr  = math::norm(rho1);
+            scalar_type res = prm.check_after ? 2 * eps : sqrt(rr);
+
+            size_t iter = 0;
+            for(; res > eps && iter < prm.maxiter; ++iter) {
+                if (iter == 0) {
+                    backend::copy(*r, *p);
+                } else {
+                    precondition(!math::is_zero(rho2), "Zero rho in BiCGStab");
+                    coef_type beta = (rho1 * alpha) / (rho2 * omega);
+                    backend::axpbypcz(one, *r, -beta * omega, *v, beta, *p);
+                }
+
+                preconditioner::spmv(prm.pside, P, A, *p, *v, *T);
+
+                detail::inner_products(inner_product, dot, *v, *rh, *r, *v, *v, *v);
+                alpha = rho1 / dot[0];
+
+                if (prm.pside == side::left) {
+                    backend::axpby(alpha, *p, one, x);
+                } else {
+                    backend::axpby(alpha, *T, one, x);
+                }
+
+                backend::axpbypcz(one, *r, -alpha, *v, zero, *s);
+
+                // |s|^2 = |r - alpha v|^2
+                scalar_type ss = rr
+                    - 2 * (std::real(alpha) * std::real(dot[1]) + std::imag(alpha) * std::imag(dot[1]))
+                    + math::norm(alpha) * math::norm(alpha) * math::norm(dot[2]);
+
+                if (!(ss > sqrt(small) * rr && sqrt(ss) > eps))
+                    ss = math::norm(inner_product(*s, *s));
+
+                if ((res = sqrt(ss)) > eps) {
+                    preconditioner::spmv(prm.pside, P, A, *s, *t, *T);
+
+                    detail::inner_products(inner_product, dot,
+                            *s, *t, *t, *t, *s, *s, *s, *rh, *t, *rh);
+
+                    omega = dot[0] / dot[1];
+
+                    precondition(!math::is_zero(omega), "Zero omega in BiCGStab");
+
+                    if (prm.pside == side::left) {
+                        backend::axpby(omega, *s, one, x);
+                    } else {
+                        backend::axpby(omega, *T, one, x);
+                    }
+
+                    backend::axpbypcz(one, *s, -omega, *t, zero, *r);
+
+                    // |r|^2 = |s - omega t|^2, where omega minimizes the norm,
+                    // and (r, rh) = (s - omega t, rh).
+                    ss   = math::norm(dot[2]);
+                    rr   = ss - math::norm(omega) * math::norm(dot[0]);
+                    rho2 = rho1;
+                    rho1 = dot[3] - omega * dot[4];
+
+                    if (!(rr > small * ss && sqrt(rr) > eps && math::norm(rho1) > small * math::norm(dot[3]))) {
+                        detail::inner_products(inner_product, dot, *r, *r, *r, *rh);
+                        rr   = math::norm(dot[0]);
+                        rho1 = dot[1];
+                    }
+
+                    res = sqrt(rr);
+                }
+
+                if (prm.verbose && iter % 5 == 0)
+                    std::cout << iter << "\t" << std::scientific << res / norm_rhs << std::endl;
+            }
+
+            return std::make_tuple(iter, res / norm_rhs);
+        }
 
         template <class Vec>
         scalar_type norm(const Vec &x) const {

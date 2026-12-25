@@ -40,6 +40,7 @@ THE SOFTWARE.
 #include <amgcl/value_type/interface.hpp>
 #include <amgcl/mpi/util.hpp>
 #include <amgcl/mpi/distributed_matrix.hpp>
+#include <amgcl/mpi/coarsening/detail/galerkin.hpp>
 #include <amgcl/mpi/direct_solver/skyline_lu.hpp>
 #include <amgcl/mpi/partition/merge.hpp>
 
@@ -259,6 +260,11 @@ class amg {
             int active_procs;
 
             std::shared_ptr<matrix>       A, P, R;
+
+            // Sparsity patterns of the coarse operator. Filled during the
+            // first rebuild, so nothing is stored if rebuild() is not used.
+            coarsening::detail::galerkin_workspace<Backend> rap;
+
             std::shared_ptr<vector>       f, u, t;
             std::shared_ptr<Relaxation>   relax;
             std::shared_ptr<DirectSolver> solve;
@@ -294,7 +300,18 @@ class amg {
                 }
             }
 
-            std::shared_ptr<matrix> step_down(Coarsening &C, const Repartition &repart)
+            // Some of the coarsenings keep the near null-space vectors that
+            // should follow the rows of the coarse matrix.
+            template <class C>
+            static auto move_nullspace(C &c, const matrix &I, int) -> decltype(near_nullspace(c), void())
+            {
+                if (auto ns = near_nullspace(c)) partition::move_nullspace(I, *ns);
+            }
+
+            template <class C>
+            static void move_nullspace(C&, const matrix&, long) {}
+
+            std::shared_ptr<matrix> step_down(Coarsening &C, const Repartition &repart, const params &prm)
             {
                 AMGCL_TIC("transfer operators");
                 std::tie(P, R) = C.transfer_operators(*A);
@@ -315,7 +332,10 @@ class amg {
                 auto Ac = C.coarse_operator(*A, *P, *R);
                 AMGCL_TOC("coarse operator");
 
-                if (repart.is_needed(*Ac)) {
+                // The direct solver takes care of the data distribution itself.
+                const bool coarsest = prm.direct_coarse && Ac->glob_rows() <= prm.coarse_enough;
+
+                if (!coarsest && repart.is_needed(*Ac)) {
                     AMGCL_TIC("partition");
                     auto I = repart(*Ac, block_size(C));
                     auto J = transpose(*I);
@@ -323,6 +343,8 @@ class amg {
                     P  = product(*P, *I);
                     R  = product(*J, *R);
                     Ac = product(*J, *product(*Ac, *I));
+
+                    move_nullspace(C, *I, 0);
                     AMGCL_TOC("partition");
                 }
 
@@ -336,6 +358,10 @@ class amg {
                     const backend_params &bprm
                     )
             {
+                // The coarse operator is not sorted by the matrix product,
+                // and some smoothers (e.g. ILU) rely on the sorted rows.
+                sort_rows(*A);
+
                 if (relax) {
                     relax = std::make_shared<Relaxation>(*A, prm.relax, bprm);
                 }
@@ -349,7 +375,7 @@ class amg {
                 }
 
                 if (P && R) {
-                    A = C.coarse_operator(*A, *P, *R);
+                    A = rebuild_coarse(C, *A, *P, *R, rap, 0);
                 }
 
                 if (this->A) {
@@ -357,6 +383,25 @@ class amg {
                 }
 
                 return A;
+            }
+
+            template <class C>
+            static auto rebuild_coarse(const C &c,
+                    const matrix &A, const matrix &P, const matrix &R,
+                    coarsening::detail::galerkin_workspace<Backend> &w, int
+                    ) -> decltype(c.coarse_operator(A, P, R, w))
+            {
+                return c.coarse_operator(A, P, R, w);
+            }
+
+            // Fallback for the user-defined coarsenings.
+            template <class C>
+            static std::shared_ptr<matrix> rebuild_coarse(const C &c,
+                    const matrix &A, const matrix &P, const matrix &R,
+                    coarsening::detail::galerkin_workspace<Backend>&, long
+                    )
+            {
+                return c.coarse_operator(A, P, R);
             }
 
             void move_to_backend(const backend_params &bprm, bool keep_src = false) {
@@ -399,7 +444,7 @@ class amg {
                     break;
                 }
 
-                A = levels.back().step_down(C, repart);
+                A = levels.back().step_down(C, repart, prm);
                 levels.back().move_to_backend(bprm, prm.allow_rebuild);
 
                 if (!A) {

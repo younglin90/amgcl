@@ -1020,8 +1020,8 @@ struct is_builtin_vector< numa_vector<V> > : std::true_type {};
 //---------------------------------------------------------------------------
 // Specialization of backend interface
 //---------------------------------------------------------------------------
-template <typename T1, typename T2>
-struct backends_compatible< builtin<T1>, builtin<T2> > : std::true_type {};
+template <typename T1, typename T2, typename C, typename P>
+struct backends_compatible< builtin<T1, C, P>, builtin<T2, C, P> > : std::true_type {};
 
 template < typename V, typename C, typename P >
 struct rows_impl< crs<V, C, P> > {
@@ -1123,6 +1123,11 @@ struct inner_product_impl<
         // Also used with one thread and without OpenMP; serial() sums in a different order.
         return deterministic(x, y);
 #else
+#ifndef AMGCL_COMPENSATED_REDUCTIONS
+        if (use_simd::value) {
+            return simd(x, y, use_simd());
+        }
+#endif
 #ifdef _OPENMP
         if (omp_get_max_threads() > 1) {
             return parallel(x, y);
@@ -1132,6 +1137,70 @@ struct inner_product_impl<
             return serial(x, y);
         }
 #endif
+    }
+
+    // Compensated (Kahan) summation can not be vectorized. For the plain float
+    // and double vectors the sum is accumulated in double precision over
+    // several independent lanes instead, which is several times faster.
+    // Define AMGCL_COMPENSATED_REDUCTIONS to get the compensated sums back.
+    typedef std::integral_constant<bool,
+            (std::is_same<V, float>::value || std::is_same<V, double>::value) &&
+            std::is_same<V, typename value_type<Vec2>::type>::value
+            > use_simd;
+
+    static return_type simd(const Vec1&, const Vec2&, std::false_type) {
+        return math::zero<return_type>();
+    }
+
+    static return_type simd(const Vec1 &x, const Vec2 &y, std::true_type) {
+        const ptrdiff_t n = static_cast<ptrdiff_t>(x.size());
+        if (n == 0) return math::zero<return_type>();
+
+        const V *px = &x[0];
+        const V *py = &y[0];
+
+#ifdef _OPENMP
+        const int nt = omp_get_max_threads();
+        if (nt > 1) {
+            // The partial sums are combined in the thread order, so that the
+            // result is reproducible for a fixed number of threads.
+            std::vector<double> sum(nt, 0.0);
+
+#pragma omp parallel
+            {
+                const ptrdiff_t tid   = omp_get_thread_num();
+                const ptrdiff_t team  = omp_get_num_threads();
+                const ptrdiff_t chunk = n / team;
+                const ptrdiff_t extra = n % team;
+                const ptrdiff_t beg   = tid * chunk + (std::min)(tid, extra);
+                const ptrdiff_t end   = beg + chunk + (tid < extra ? 1 : 0);
+
+                sum[tid] = simd_sum(px + beg, py + beg, end - beg);
+            }
+
+            return static_cast<return_type>(std::accumulate(sum.begin(), sum.end(), 0.0));
+        }
+#endif
+        return static_cast<return_type>(simd_sum(px, py, n));
+    }
+
+    static double simd_sum(const V *x, const V *y, ptrdiff_t n) {
+        const ptrdiff_t lanes = 16;
+        double s[lanes] = {0};
+
+        const ptrdiff_t m = n - n % lanes;
+        for(ptrdiff_t i = 0; i < m; i += lanes) {
+            for(ptrdiff_t k = 0; k < lanes; ++k)
+                s[k] += static_cast<double>(x[i+k]) * static_cast<double>(y[i+k]);
+        }
+        for(ptrdiff_t i = m; i < n; ++i)
+            s[i - m] += static_cast<double>(x[i]) * static_cast<double>(y[i]);
+
+        // Pairwise summation of the lanes.
+        for(ptrdiff_t w = lanes / 2; w > 0; w /= 2)
+            for(ptrdiff_t k = 0; k < w; ++k) s[k] += s[k + w];
+
+        return s[0];
     }
 
     static return_type serial(const Vec1 &x, const Vec2 &y) {

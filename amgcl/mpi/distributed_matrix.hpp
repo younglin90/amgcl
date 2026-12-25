@@ -29,7 +29,6 @@ THE SOFTWARE.
 #include <algorithm>
 
 #include <memory>
-#include <unordered_map>
 #include <random>
 
 #include <mpi.h>
@@ -37,6 +36,7 @@ THE SOFTWARE.
 #include <amgcl/backend/builtin.hpp>
 #include <amgcl/util.hpp>
 #include <amgcl/mpi/util.hpp>
+#include <amgcl/mpi/detail/column_index.hpp>
 
 /**
  * \file   amgcl/mpi/distributed_matrix.hpp
@@ -46,6 +46,95 @@ THE SOFTWARE.
 
 namespace amgcl {
 namespace mpi {
+
+namespace detail {
+
+/// Persistent requests for the exchange of the ghost values.
+/**
+ * The requests are bound to the buffers of the owner, so a copy starts empty.
+ */
+struct persistent_requests {
+    std::vector<MPI_Request> req;
+    bool ready = false;
+
+    persistent_requests() {}
+    persistent_requests(const persistent_requests&) {}
+    persistent_requests& operator=(const persistent_requests&) { return *this; }
+
+    ~persistent_requests() {
+        // The matrices may outlive the MPI environment.
+        int finalized = 0;
+        MPI_Finalized(&finalized);
+        if (!finalized)
+            for(MPI_Request &r : req) MPI_Request_free(&r);
+    }
+
+    void start() {
+        if (!req.empty())
+            MPI_Startall(static_cast<int>(req.size()), req.data());
+    }
+
+    void wait() {
+        if (!req.empty())
+            MPI_Waitall(static_cast<int>(req.size()), req.data(), MPI_STATUSES_IGNORE);
+    }
+};
+
+/// Halo buffers in the host memory.
+/**
+ * The values are gathered to the host memory before they are sent, and are
+ * copied to the backend after they are received.
+ */
+template <class Vector, class rhs_type, class Enable = void>
+struct halo_buffers {
+    template <class Backend, class Params>
+    void init(size_t, size_t, const Params&) {}
+
+    template <class Gather, class X>
+    void pack(const Gather &gather, const X &x, std::vector<rhs_type> &val) {
+        gather(x, val);
+    }
+
+    void unpack(const std::vector<rhs_type> &val, Vector &x) {
+        backend::copy(val, x);
+    }
+
+    rhs_type* send_ptr(std::vector<rhs_type> &val) { return val.data(); }
+    rhs_type* recv_ptr(std::vector<rhs_type> &val, Vector&) { return val.data(); }
+};
+
+#ifdef AMGCL_GPU_AWARE_MPI
+/// Halo buffers in the device memory, needs a GPU-aware MPI library.
+template <class Vector, class rhs_type>
+struct halo_buffers<Vector, rhs_type,
+    typename std::enable_if<backend::device_pointer<Vector>::value>::type
+    >
+{
+    std::shared_ptr<Vector> buf;
+
+    template <class Backend, class Params>
+    void init(size_t send_size, size_t /*recv_size*/, const Params &prm) {
+        buf = Backend::create_vector(send_size, prm);
+    }
+
+    template <class Gather, class X>
+    void pack(const Gather &gather, const X &x, std::vector<rhs_type>&) {
+        gather(x, *buf);
+    }
+
+    void unpack(const std::vector<rhs_type>&, Vector&) {}
+
+    rhs_type* send_ptr(std::vector<rhs_type>&) {
+        return reinterpret_cast<rhs_type*>(backend::device_pointer<Vector>::get(*buf));
+    }
+
+    rhs_type* recv_ptr(std::vector<rhs_type>&, Vector &x) {
+        return reinterpret_cast<rhs_type*>(backend::device_pointer<Vector>::get(x));
+    }
+};
+#endif
+
+} // namespace detail
 
 template <class Backend>
 class comm_pattern {
@@ -93,14 +182,17 @@ class comm_pattern {
             AMGCL_TIC("communication pattern");
             // Get domain boundaries
             std::vector<ptrdiff_t> domain = comm.exclusive_sum(n_loc_cols);
-            loc_beg = domain[comm.rank];
+            loc_beg   = domain[comm.rank];
+            glob_cols = domain.back();
 
             // Renumber remote columns,
             // find out how many remote values we need from each process.
-            std::vector<ptrdiff_t> rem_cols(p_rem_cols, p_rem_cols + n_rem_cols);
+            auto index = std::make_shared<detail::column_index>();
+            index->insert(n_rem_cols, p_rem_cols);
+            index->finalize();
+            idx = index;
 
-            std::sort(rem_cols.begin(), rem_cols.end());
-            rem_cols.erase(std::unique(rem_cols.begin(), rem_cols.end()), rem_cols.end());
+            const std::vector<ptrdiff_t> &rem_cols = idx->columns();
 
             ptrdiff_t ncols = rem_cols.size();
             ptrdiff_t rnbr = 0, snbr = 0, send_size = 0;
@@ -109,9 +201,7 @@ class comm_pattern {
                 std::vector<int> rcounts(comm.size, 0);
                 std::vector<int> scounts(comm.size);
 
-                // Build index for column renumbering;
-                // count how many domains send us data and how much.
-                idx.reserve(2 * ncols);
+                // Count how many domains send us data and how much.
                 for(int i = 0, d = 0, last = -1; i < ncols; ++i) {
                     while(rem_cols[i] >= domain[d + 1]) ++d;
 
@@ -121,9 +211,6 @@ class comm_pattern {
                         last = d;
                         ++rnbr;
                     }
-
-                    idx.insert(idx.end(), std::make_pair(
-                                rem_cols[i], std::make_tuple(rnbr-1,i)));
                 }
 
                 recv.val.resize(ncols);
@@ -170,7 +257,7 @@ class comm_pattern {
 
             // Here is what I need from you:
             for(size_t i = 0; i < recv.nbr.size(); ++i)
-                MPI_Isend(&rem_cols[recv.ptr[i]], recv.ptr[i+1] - recv.ptr[i],
+                MPI_Isend(const_cast<ptrdiff_t*>(&rem_cols[recv.ptr[i]]), recv.ptr[i+1] - recv.ptr[i],
                         datatype<ptrdiff_t>(), recv.nbr[i], tag_exc_cols, comm, &recv.req[i]);
 
             AMGCL_TIC("MPI Wait");
@@ -189,7 +276,8 @@ class comm_pattern {
             comm(C.comm),
             idx(C.idx),
             loc_beg(C.loc_beg),
-            loc_cols(C.loc_cols)
+            loc_cols(C.loc_cols),
+            glob_cols(C.glob_cols)
         {
             send.nbr = C.send.nbr;
             send.ptr = C.send.ptr;
@@ -210,34 +298,33 @@ class comm_pattern {
 
             if (!gather) {
                 gather = std::make_shared<Gather>(loc_cols, send.col, bprm);
+                halo.template init<Backend>(send.count(), recv.count(), bprm);
             }
         }
 
+        /// Position (in recv.nbr) of the process that owns the remote column.
         int domain(ptrdiff_t col) const {
-            return std::get<0>(idx.at(col));
+            return neighbor(idx->at(col));
         }
 
+        /// Position of the remote column among the received values.
         int local_index(ptrdiff_t col) const {
-            return std::get<1>(idx.at(col));
+            return static_cast<int>(idx->at(col));
         }
 
         std::tuple<int, int> remote_info(ptrdiff_t col) const {
-            return idx.at(col);
+            const int i = local_index(col);
+            return std::make_tuple(neighbor(i), i);
         }
 
-        std::unordered_map<ptrdiff_t, std::tuple<int, int> >::const_iterator
-        remote_begin() const {
-            return idx.cbegin();
-        }
-
-        std::unordered_map<ptrdiff_t, std::tuple<int, int> >::const_iterator
-        remote_end() const {
-            return idx.cend();
+        /// Global numbers of the remote columns in the order those are received.
+        const std::vector<ptrdiff_t>& remote_columns() const {
+            return idx->columns();
         }
 
         size_t renumber(size_t n, ptrdiff_t *col) const {
             for(size_t i = 0; i < n; ++i)
-                col[i] = std::get<1>(idx.at(col[i]));
+                col[i] = idx->at(col[i]);
             return recv.count();
         }
 
@@ -247,29 +334,21 @@ class comm_pattern {
 
         template <class Vector>
         void start_exchange(const Vector &x) const {
-            // Start receiving ghost values from our neighbours.
-            for(size_t i = 0; i < recv.nbr.size(); ++i)
-                MPI_Irecv(&recv.val[recv.ptr[i]], recv.ptr[i+1] - recv.ptr[i],
-                        datatype<rhs_type>(), recv.nbr[i], tag_exc_vals, comm, &recv.req[i]);
+            if (!requests.ready) init_requests();
 
-            // Start sending our data to neighbours.
-            if (!send.val.empty()) {
-                (*gather)(x, send.val);
+            // The data has to be ready before the sends are started.
+            if (!send.val.empty()) halo.pack(*gather, x, send.val);
 
-                for(size_t i = 0; i < send.nbr.size(); ++i)
-                    MPI_Isend(&send.val[send.ptr[i]], send.ptr[i+1] - send.ptr[i],
-                            datatype<rhs_type>(), send.nbr[i], tag_exc_vals, comm, &send.req[i]);
-            }
+            requests.start();
         }
 
         void finish_exchange() const {
             AMGCL_TIC("MPI Wait");
-            MPI_Waitall(recv.req.size(), recv.req.data(), MPI_STATUSES_IGNORE);
-            MPI_Waitall(send.req.size(), send.req.data(), MPI_STATUSES_IGNORE);
+            requests.wait();
             AMGCL_TOC("MPI Wait");
 
             if (!recv.val.empty())
-                backend::copy(recv.val, *x_rem);
+                halo.unpack(recv.val, *x_rem);
         }
 
         template <typename T>
@@ -288,12 +367,36 @@ class comm_pattern {
             AMGCL_TOC("MPI Wait");
         }
 
+        /// Exchange in the opposite direction: ghosts are sent to their owners.
+        /**
+         * Receives send.count() values corresponding to send.col.
+         */
+        template <typename T>
+        void reverse_exchange(const T *ghost_val, T *owner_val) const {
+            for(size_t i = 0; i < send.nbr.size(); ++i)
+                MPI_Irecv(&owner_val[send.ptr[i]], send.ptr[i+1] - send.ptr[i],
+                        datatype<T>(), send.nbr[i], tag_exc_vals, comm, &send.req[i]);
+
+            for(size_t i = 0; i < recv.nbr.size(); ++i)
+                MPI_Isend(const_cast<T*>(&ghost_val[recv.ptr[i]]), recv.ptr[i+1] - recv.ptr[i],
+                        datatype<T>(), recv.nbr[i], tag_exc_vals, comm, &recv.req[i]);
+
+            AMGCL_TIC("MPI Wait");
+            MPI_Waitall(send.req.size(), send.req.data(), MPI_STATUSES_IGNORE);
+            MPI_Waitall(recv.req.size(), recv.req.data(), MPI_STATUSES_IGNORE);
+            AMGCL_TOC("MPI Wait");
+        }
+
         communicator mpi_comm() const {
             return comm;
         }
 
         ptrdiff_t loc_col_shift() const {
             return loc_beg;
+        }
+
+        ptrdiff_t glob_col_count() const {
+            return glob_cols;
         }
 
     private:
@@ -305,9 +408,42 @@ class comm_pattern {
 
         communicator comm;
 
-        std::unordered_map<ptrdiff_t, std::tuple<int, int> > idx;
+        // The index does not change, and is shared between the copies.
+        std::shared_ptr<const detail::column_index> idx;
         std::shared_ptr<Gather> gather;
-        ptrdiff_t loc_beg, loc_cols;
+        ptrdiff_t loc_beg, loc_cols, glob_cols;
+
+        int neighbor(ptrdiff_t i) const {
+            return static_cast<int>(
+                    std::upper_bound(recv.ptr.begin(), recv.ptr.end(), i) - recv.ptr.begin() - 1);
+        }
+
+        mutable detail::halo_buffers<vector, rhs_type> halo;
+        mutable detail::persistent_requests requests;
+
+        void init_requests() const {
+            rhs_type *recv_ptr = recv.val.empty() ? nullptr : halo.recv_ptr(recv.val, *x_rem);
+            rhs_type *send_ptr = send.val.empty() ? nullptr : halo.send_ptr(send.val);
+
+            requests.req.reserve(recv.nbr.size() + send.nbr.size());
+
+            // Receives go first, so that those are posted before the sends.
+            for(size_t i = 0; i < recv.nbr.size(); ++i) {
+                MPI_Request r;
+                MPI_Recv_init(recv_ptr + recv.ptr[i], recv.ptr[i+1] - recv.ptr[i],
+                        datatype<rhs_type>(), recv.nbr[i], tag_exc_vals, comm, &r);
+                requests.req.push_back(r);
+            }
+
+            for(size_t i = 0; i < send.nbr.size(); ++i) {
+                MPI_Request r;
+                MPI_Send_init(send_ptr + send.ptr[i], send.ptr[i+1] - send.ptr[i],
+                        datatype<rhs_type>(), send.nbr[i], tag_exc_vals, comm, &r);
+                requests.req.push_back(r);
+            }
+
+            requests.ready = true;
+        }
 
         template <class B>
         friend class comm_pattern;
@@ -344,9 +480,8 @@ class distributed_matrix {
             n_loc_cols     = a_loc->ncols;
             n_loc_nonzeros = a_loc->nnz + a_rem->nnz;
 
-            n_glob_rows     = comm.reduce(MPI_SUM, n_loc_rows);
-            n_glob_cols     = comm.reduce(MPI_SUM, n_loc_cols);
-            n_glob_nonzeros = comm.reduce(MPI_SUM, n_loc_nonzeros);
+            n_glob_cols = C->glob_col_count();
+            count_global(comm);
         }
 
         // Copy the distributed_matrix from another backend
@@ -381,9 +516,8 @@ class distributed_matrix {
             ptrdiff_t loc_beg = domain[comm.rank];
             ptrdiff_t loc_end = domain[comm.rank + 1];
 
-            n_glob_cols     = domain.back();
-            n_glob_rows     = comm.reduce(MPI_SUM, n_loc_rows);
-            n_glob_nonzeros = comm.reduce(MPI_SUM, n_loc_nonzeros);
+            n_glob_cols = domain.back();
+            count_global(comm);
 
             // Split the matrix into local and remote parts.
             a_loc = std::make_shared<build_matrix>();
@@ -533,6 +667,19 @@ class distributed_matrix {
                 backend::spmv(alpha, *A_rem, *C->x_rem, one, y);
         }
 
+        /// r = f - A_rem x: moves the known contributions of other processes to the right-hand side.
+        template <class Vec1, class Vec2, class Vec3>
+        void remote_residual(const Vec1 &f, const Vec2 &x, Vec3 &r) const {
+            const auto one = math::identity<scalar_type>();
+
+            C->start_exchange(x);
+            backend::copy(f, r);
+            C->finish_exchange();
+
+            if (C->needs_remote())
+                backend::spmv(-one, *A_rem, *C->x_rem, one, r);
+        }
+
         template <class Vec1, class Vec2, class Vec3>
         void residual(const Vec1 &f, const Vec2 &x, Vec3 &r) const {
             const auto one = math::identity<scalar_type>();
@@ -554,6 +701,14 @@ class distributed_matrix {
         ptrdiff_t n_loc_rows, n_glob_rows;
         ptrdiff_t n_loc_cols, n_glob_cols;
         ptrdiff_t n_loc_nonzeros, n_glob_nonzeros;
+
+        // Global numbers of rows and nonzeros.
+        void count_global(communicator comm) {
+            ptrdiff_t n[] = {n_loc_rows, n_loc_nonzeros};
+            MPI_Allreduce(MPI_IN_PLACE, n, 2, datatype<ptrdiff_t>(), MPI_SUM, comm);
+            n_glob_rows     = n[0];
+            n_glob_nonzeros = n[1];
+        }
 };
 
 template <class Backend>
@@ -878,19 +1033,31 @@ product(const distributed_matrix<Backend> &A, const distributed_matrix<Backend> 
 
     // Build mapping from global to local column numbers in the remote part of
     // the product matrix.
-    std::vector<ptrdiff_t> rem_cols(B_rem.nnz + B_nbr.nnz);
+    detail::column_index rem_idx;
+    rem_idx.insert(B_rem.nnz, B_rem.col);
+    rem_idx.insert(B_nbr.nnz, B_nbr.col, B_beg, B_end);
+    rem_idx.finalize();
 
-    std::copy(B_nbr.col, B_nbr.col + B_nbr.nnz,
-            std::copy(B_rem.col, B_rem.col + B_rem.nnz, rem_cols.begin()));
+    const ptrdiff_t n_rem_cols = rem_idx.size();
+    const std::vector<ptrdiff_t> &rem_cols = rem_idx.columns();
 
-    std::sort(rem_cols.begin(), rem_cols.end());
-    rem_cols.erase(std::unique(rem_cols.begin(), rem_cols.end()), rem_cols.end());
+    // Each row of B is usually needed several times,
+    // so renumber its columns beforehand.
+    // Remote columns of B_nbr are shifted by B_cols.
+    std::vector<ptrdiff_t> B_rem_col(B_rem.nnz);
+    std::vector<ptrdiff_t> B_nbr_col(B_nbr.nnz);
 
-    ptrdiff_t n_rem_cols = 0;
-    std::unordered_map<ptrdiff_t, int> rem_idx(2 * rem_cols.size());
-    for(ptrdiff_t c : rem_cols) {
-        if (c >= B_beg && c < B_end) continue;
-        rem_idx[c] = n_rem_cols++;
+#pragma omp parallel
+    {
+#pragma omp for nowait
+        for(ptrdiff_t j = 0; j < static_cast<ptrdiff_t>(B_rem.nnz); ++j)
+            B_rem_col[j] = rem_idx.find(B_rem.col[j]);
+
+#pragma omp for nowait
+        for(ptrdiff_t j = 0; j < static_cast<ptrdiff_t>(B_nbr.nnz); ++j) {
+            const ptrdiff_t c = B_nbr.col[j];
+            B_nbr_col[j] = (c >= B_beg && c < B_end) ? c - B_beg : B_cols + rem_idx.find(c);
+        }
     }
 
     // Build the product.
@@ -914,8 +1081,8 @@ product(const distributed_matrix<Backend> &A, const distributed_matrix<Backend> 
 
 #pragma omp for
         for(ptrdiff_t ia = 0; ia < A_rows; ++ia) {
-            ptrdiff_t loc_cols = 0;
-            ptrdiff_t rem_cols = 0;
+            ptrdiff_t loc_width = 0;
+            ptrdiff_t rem_width = 0;
 
             for(ptrdiff_t ja = A_loc.ptr[ia], ea = A_loc.ptr[ia + 1]; ja < ea; ++ja) {
                 ptrdiff_t  ca = A_loc.col[ja];
@@ -925,16 +1092,16 @@ product(const distributed_matrix<Backend> &A, const distributed_matrix<Backend> 
 
                     if (loc_marker[cb] != ia) {
                         loc_marker[cb]  = ia;
-                        ++loc_cols;
+                        ++loc_width;
                     }
                 }
 
                 for(ptrdiff_t jb = B_rem.ptr[ca], eb = B_rem.ptr[ca+1]; jb < eb; ++jb) {
-                    ptrdiff_t  cb = rem_idx[B_rem.col[jb]];
+                    ptrdiff_t  cb = B_rem_col[jb];
 
                     if (rem_marker[cb] != ia) {
                         rem_marker[cb]  = ia;
-                        ++rem_cols;
+                        ++rem_width;
                     }
                 }
             }
@@ -943,28 +1110,26 @@ product(const distributed_matrix<Backend> &A, const distributed_matrix<Backend> 
                 ptrdiff_t  ca = Acp.local_index(A_rem.col[ja]);
 
                 for(ptrdiff_t jb = B_nbr.ptr[ca], eb = B_nbr.ptr[ca+1]; jb < eb; ++jb) {
-                    ptrdiff_t  cb = B_nbr.col[jb];
+                    ptrdiff_t  cb = B_nbr_col[jb];
 
-                    if (cb >= B_beg && cb < B_end) {
-                        cb -= B_beg;
-
+                    if (cb < B_cols) {
                         if (loc_marker[cb] != ia) {
                             loc_marker[cb]  = ia;
-                            ++loc_cols;
+                            ++loc_width;
                         }
                     } else {
-                        cb = rem_idx[cb];
+                        cb -= B_cols;
 
                         if (rem_marker[cb] != ia) {
                             rem_marker[cb]  = ia;
-                            ++rem_cols;
+                            ++rem_width;
                         }
                     }
                 }
             }
 
-            C_loc.ptr[ia + 1] = loc_cols;
-            C_rem.ptr[ia + 1] = rem_cols;
+            C_loc.ptr[ia + 1] = loc_width;
+            C_rem.ptr[ia + 1] = rem_width;
         }
     }
     AMGCL_TOC("analyze");
@@ -1006,14 +1171,13 @@ product(const distributed_matrix<Backend> &A, const distributed_matrix<Backend> 
                 }
 
                 for(ptrdiff_t jb = B_rem.ptr[ca], eb = B_rem.ptr[ca+1]; jb < eb; ++jb) {
-                    ptrdiff_t  gb = B_rem.col[jb];
-                    ptrdiff_t  cb = rem_idx[gb];
+                    ptrdiff_t  cb = B_rem_col[jb];
                     value_type vb = B_rem.val[jb];
 
                     if (rem_marker[cb] < rem_beg) {
                         rem_marker[cb] = rem_end;
 
-                        C_rem.col[rem_end] = gb;
+                        C_rem.col[rem_end] = rem_cols[cb];
                         C_rem.val[rem_end] = va * vb;
 
                         ++rem_end;
@@ -1028,12 +1192,10 @@ product(const distributed_matrix<Backend> &A, const distributed_matrix<Backend> 
                 value_type va = A_rem.val[ja];
 
                 for(ptrdiff_t jb = B_nbr.ptr[ca], eb = B_nbr.ptr[ca+1]; jb < eb; ++jb) {
-                    ptrdiff_t  gb = B_nbr.col[jb];
+                    ptrdiff_t  cb = B_nbr_col[jb];
                     value_type vb = B_nbr.val[jb];
 
-                    if (gb >= B_beg && gb < B_end) {
-                        ptrdiff_t cb = gb - B_beg;
-
+                    if (cb < B_cols) {
                         if (loc_marker[cb] < loc_beg) {
                             loc_marker[cb] = loc_end;
 
@@ -1045,12 +1207,12 @@ product(const distributed_matrix<Backend> &A, const distributed_matrix<Backend> 
                             C_loc.val[loc_marker[cb]] += va * vb;
                         }
                     } else {
-                        ptrdiff_t cb = rem_idx[gb];
+                        cb -= B_cols;
 
                         if (rem_marker[cb] < rem_beg) {
                             rem_marker[cb] = rem_end;
 
-                            C_rem.col[rem_end] = gb;
+                            C_rem.col[rem_end] = rem_cols[cb];
                             C_rem.val[rem_end] = va * vb;
 
                             ++rem_end;

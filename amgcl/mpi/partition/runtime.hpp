@@ -118,15 +118,7 @@ struct wrapper {
     type t;
     void *handle;
 
-    wrapper(params prm = params()) : t(prm.get("type",
-#if defined(AMGCL_HAVE_SCOTCH)
-                ptscotch
-#elif defined(AMGCL_HAVE_PARMETIS)
-                parmetis
-#else
-                merge
-#endif
-                )), handle(0)
+    wrapper(params prm = params()) : t(prm.get("type", default_type(prm))), handle(0)
     {
         if (!prm.erase("type")) AMGCL_PARAM_MISSING("type");
 
@@ -238,6 +230,21 @@ struct wrapper {
                 throw std::invalid_argument("Unsupported partition type");
         }
     }
+
+    private:
+        // Graph partitioners do not change the coarse levels of AMG unless
+        // shrinking is enabled. Merging of the small domains does not need that.
+        static type default_type(const params &prm) {
+            if (!prm.get("shrink", false)) return merge;
+
+#if defined(AMGCL_HAVE_SCOTCH)
+            return ptscotch;
+#elif defined(AMGCL_HAVE_PARMETIS)
+            return parmetis;
+#else
+            return merge;
+#endif
+        }
 };
 
 } // namespace partition

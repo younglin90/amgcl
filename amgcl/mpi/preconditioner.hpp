@@ -40,6 +40,9 @@ THE SOFTWARE.
 #include <boost/property_tree/ptree.hpp>
 
 #include <amgcl/mpi/amg.hpp>
+#include <amgcl/mpi/dummy.hpp>
+#include <amgcl/mpi/make_solver.hpp>
+#include <amgcl/mpi/solver/runtime.hpp>
 #include <amgcl/mpi/coarsening/runtime.hpp>
 #include <amgcl/mpi/relaxation/runtime.hpp>
 #include <amgcl/mpi/direct_solver/runtime.hpp>
@@ -56,7 +59,9 @@ namespace mpi {
 namespace precond_class {
 enum type {
     amg,            ///< AMG
-    relaxation      ///< Single-level relaxation
+    relaxation,     ///< Single-level relaxation
+    dummy,          ///< Identity matrix as preconditioner.
+    nested          ///< Nested solver as preconditioner.
 };
 
 inline std::ostream& operator<<(std::ostream &os, type p) {
@@ -65,6 +70,10 @@ inline std::ostream& operator<<(std::ostream &os, type p) {
             return os << "amg";
         case relaxation:
             return os << "relaxation";
+        case dummy:
+            return os << "dummy";
+        case nested:
+            return os << "nested";
         default:
             return os << "???";
     }
@@ -79,9 +88,13 @@ inline std::istream& operator>>(std::istream &in, type &p)
         p = amg;
     else if (val == "relaxation")
         p = relaxation;
+    else if (val == "dummy")
+        p = dummy;
+    else if (val == "nested")
+        p = nested;
     else
         throw std::invalid_argument("Invalid preconditioner class. "
-                "Valid choices are: amg, relaxation");
+                "Valid choices are: amg, relaxation, dummy, nested");
 
     return in;
 }
@@ -118,37 +131,26 @@ class preconditioner {
         }
 
         ~preconditioner() {
-            switch (_class) {
+            switch(_class) {
                 case precond_class::amg:
-                    {
-                        typedef
-                            amgcl::mpi::amg<
-                                Backend,
-                                amgcl::runtime::mpi::coarsening::wrapper<Backend>,
-                                amgcl::runtime::mpi::relaxation::wrapper<Backend>,
-                                amgcl::runtime::mpi::direct::solver<value_type>,
-                                amgcl::runtime::mpi::partition::wrapper<Backend>
-                                >
-                            Precond;
-
-                        delete static_cast<Precond*>(handle);
-                    }
+                    delete static_cast<AMG*>(handle);
                     break;
                 case precond_class::relaxation:
-                    {
-                        typedef
-                            amgcl::mpi::relaxation::as_preconditioner<
-                                amgcl::runtime::mpi::relaxation::wrapper<Backend>
-                                >
-                            Precond;
-
-                        delete static_cast<Precond*>(handle);
-                    }
+                    delete static_cast<Relaxation*>(handle);
+                    break;
+                case precond_class::dummy:
+                    delete static_cast<Dummy*>(handle);
+                    break;
+                case precond_class::nested:
+                    delete static_cast<Nested*>(handle);
                     break;
                 default:
                     break;
             }
         }
+
+        preconditioner(const preconditioner&) = delete;
+        preconditioner& operator=(const preconditioner&) = delete;
 
         template <class Matrix>
         void rebuild(
@@ -158,19 +160,10 @@ class preconditioner {
         {
             switch (_class) {
                 case precond_class::amg:
-                    {
-                        typedef
-                            amgcl::mpi::amg<
-                                Backend,
-                                amgcl::runtime::mpi::coarsening::wrapper<Backend>,
-                                amgcl::runtime::mpi::relaxation::wrapper<Backend>,
-                                amgcl::runtime::mpi::direct::solver<value_type>,
-                                amgcl::runtime::mpi::partition::wrapper<Backend>
-                                >
-                            Precond;
-
-                        static_cast<Precond*>(handle)->rebuild(A, bprm);
-                    }
+                    static_cast<AMG*>(handle)->rebuild(A, bprm);
+                    break;
+                case precond_class::nested:
+                    static_cast<Nested*>(handle)->precond().rebuild(A, bprm);
                     break;
                 default:
                     std::cerr << "rebuild is a noop unless the preconditioner is AMG" << std::endl;
@@ -182,30 +175,16 @@ class preconditioner {
         void apply(const Vec1 &rhs, Vec2 &&x) const {
             switch(_class) {
                 case precond_class::amg:
-                    {
-                        typedef
-                            amgcl::mpi::amg<
-                                Backend,
-                                amgcl::runtime::mpi::coarsening::wrapper<Backend>,
-                                amgcl::runtime::mpi::relaxation::wrapper<Backend>,
-                                amgcl::runtime::mpi::direct::solver<value_type>,
-                                amgcl::runtime::mpi::partition::wrapper<Backend>
-                                >
-                            Precond;
-
-                        static_cast<Precond*>(handle)->apply(rhs, x);
-                    }
+                    static_cast<AMG*>(handle)->apply(rhs, x);
                     break;
                 case precond_class::relaxation:
-                    {
-                        typedef
-                            amgcl::mpi::relaxation::as_preconditioner<
-                                amgcl::runtime::mpi::relaxation::wrapper<Backend>
-                                >
-                            Precond;
-
-                        static_cast<Precond*>(handle)->apply(rhs, x);
-                    }
+                    static_cast<Relaxation*>(handle)->apply(rhs, x);
+                    break;
+                case precond_class::dummy:
+                    static_cast<Dummy*>(handle)->apply(rhs, x);
+                    break;
+                case precond_class::nested:
+                    static_cast<Nested*>(handle)->apply(rhs, x);
                     break;
                 default:
                     throw std::invalid_argument("Unsupported preconditioner class");
@@ -216,29 +195,13 @@ class preconditioner {
         std::shared_ptr<matrix> system_matrix_ptr() const {
             switch(_class) {
                 case precond_class::amg:
-                    {
-                        typedef
-                            amgcl::mpi::amg<
-                                Backend,
-                                amgcl::runtime::mpi::coarsening::wrapper<Backend>,
-                                amgcl::runtime::mpi::relaxation::wrapper<Backend>,
-                                amgcl::runtime::mpi::direct::solver<value_type>,
-                                amgcl::runtime::mpi::partition::wrapper<Backend>
-                                >
-                            Precond;
-
-                        return static_cast<Precond*>(handle)->system_matrix_ptr();
-                    }
+                    return static_cast<AMG*>(handle)->system_matrix_ptr();
                 case precond_class::relaxation:
-                    {
-                        typedef
-                            amgcl::mpi::relaxation::as_preconditioner<
-                                amgcl::runtime::mpi::relaxation::wrapper<Backend>
-                                >
-                            Precond;
-
-                        return static_cast<Precond*>(handle)->system_matrix_ptr();
-                    }
+                    return static_cast<Relaxation*>(handle)->system_matrix_ptr();
+                case precond_class::dummy:
+                    return static_cast<Dummy*>(handle)->system_matrix_ptr();
+                case precond_class::nested:
+                    return static_cast<Nested*>(handle)->system_matrix_ptr();
                 default:
                     throw std::invalid_argument("Unsupported preconditioner class");
             }
@@ -251,35 +214,44 @@ class preconditioner {
         friend std::ostream& operator<<(std::ostream &os, const preconditioner &p) {
             switch(p._class) {
                 case precond_class::amg:
-                    {
-                        typedef
-                            amgcl::mpi::amg<
-                                Backend,
-                                amgcl::runtime::mpi::coarsening::wrapper<Backend>,
-                                amgcl::runtime::mpi::relaxation::wrapper<Backend>,
-                                amgcl::runtime::mpi::direct::solver<value_type>,
-                                amgcl::runtime::mpi::partition::wrapper<Backend>
-                                >
-                            Precond;
-
-                        return os << *static_cast<Precond*>(p.handle);
-                    }
+                    return os << *static_cast<AMG*>(p.handle);
                 case precond_class::relaxation:
-                    {
-                        typedef
-                            amgcl::mpi::relaxation::as_preconditioner<
-                                amgcl::runtime::mpi::relaxation::wrapper<Backend>
-                                >
-                            Precond;
-
-                        return os << *static_cast<Precond*>(p.handle);
-                    }
+                    return os << *static_cast<Relaxation*>(p.handle);
+                case precond_class::dummy:
+                    return os << *static_cast<Dummy*>(p.handle);
+                case precond_class::nested:
+                    return os << *static_cast<Nested*>(p.handle);
                 default:
                     throw std::invalid_argument("Unsupported preconditioner class");
             }
         }
 
     private:
+        typedef
+            amgcl::mpi::amg<
+                Backend,
+                amgcl::runtime::mpi::coarsening::wrapper<Backend>,
+                amgcl::runtime::mpi::relaxation::wrapper<Backend>,
+                amgcl::runtime::mpi::direct::solver<value_type>,
+                amgcl::runtime::mpi::partition::wrapper<Backend>
+                >
+            AMG;
+
+        typedef
+            amgcl::mpi::relaxation::as_preconditioner<
+                amgcl::runtime::mpi::relaxation::wrapper<Backend>
+                >
+            Relaxation;
+
+        typedef amgcl::mpi::dummy<Backend> Dummy;
+
+        typedef
+            amgcl::mpi::make_solver<
+                preconditioner,
+                amgcl::runtime::mpi::solver::wrapper<Backend>
+                >
+            Nested;
+
         precond_class::type _class;
         void *handle;
 
@@ -288,30 +260,16 @@ class preconditioner {
 
             switch(_class) {
                 case precond_class::amg:
-                    {
-                        typedef
-                            amgcl::mpi::amg<
-                                Backend,
-                                amgcl::runtime::mpi::coarsening::wrapper<Backend>,
-                                amgcl::runtime::mpi::relaxation::wrapper<Backend>,
-                                amgcl::runtime::mpi::direct::solver<value_type>,
-                                amgcl::runtime::mpi::partition::wrapper<Backend>
-                                >
-                            Precond;
-
-                        handle = static_cast<void*>(new Precond(A->comm(), A, prm, bprm));
-                    }
+                    handle = static_cast<void*>(new AMG(A->comm(), A, prm, bprm));
                     break;
                 case precond_class::relaxation:
-                    {
-                        typedef
-                            amgcl::mpi::relaxation::as_preconditioner<
-                                amgcl::runtime::mpi::relaxation::wrapper<Backend>
-                                >
-                            Precond;
-
-                        handle = static_cast<void*>(new Precond(A->comm(), A, prm, bprm));
-                    }
+                    handle = static_cast<void*>(new Relaxation(A->comm(), A, prm, bprm));
+                    break;
+                case precond_class::dummy:
+                    handle = static_cast<void*>(new Dummy(A->comm(), A, prm, bprm));
+                    break;
+                case precond_class::nested:
+                    handle = static_cast<void*>(new Nested(A->comm(), A, prm, bprm));
                     break;
                 default:
                     throw std::invalid_argument("Unsupported preconditioner class");

@@ -1,0 +1,438 @@
+// Checks the distributed coarsenings, and compares those with the shared
+// memory versions where the results should be the same.
+#include <algorithm>
+#include <cmath>
+#include <iostream>
+#include <string>
+#include <tuple>
+#include <vector>
+
+#include <boost/property_tree/ptree.hpp>
+
+#include <amgcl/backend/builtin.hpp>
+#include <amgcl/value_type/static_matrix.hpp>
+#include <amgcl/adapter/crs_tuple.hpp>
+#include <amgcl/adapter/block_matrix.hpp>
+#include <amgcl/coarsening/lair.hpp>
+#include <amgcl/coarsening/ruge_stuben.hpp>
+#include <amgcl/mpi/coarsening/rigid_body_modes.hpp>
+#include <amgcl/mpi/distributed_matrix.hpp>
+#include <amgcl/mpi/make_solver.hpp>
+#include <amgcl/mpi/amg.hpp>
+#include <amgcl/mpi/coarsening/runtime.hpp>
+#include <amgcl/mpi/relaxation/runtime.hpp>
+#include <amgcl/mpi/direct_solver/runtime.hpp>
+#include <amgcl/mpi/partition/runtime.hpp>
+#include <amgcl/mpi/solver/runtime.hpp>
+#include <amgcl/profiler.hpp>
+
+namespace amgcl { profiler<> prof; }
+
+typedef boost::property_tree::ptree ptree;
+typedef amgcl::backend::builtin<double> Backend;
+
+static int failed = 0;
+
+static void check(const amgcl::mpi::communicator &comm, bool ok, const std::string &what) {
+    if (!comm.reduce(MPI_MIN, static_cast<int>(ok))) {
+        ++failed;
+        if (comm.rank == 0) std::cout << "FAILED: " << what << std::endl;
+    }
+}
+
+template <class V>
+struct problem {
+    ptrdiff_t n;
+    std::vector<ptrdiff_t> ptr, col;
+    std::vector<V> val;
+
+    std::tuple<ptrdiff_t, std::vector<ptrdiff_t>, std::vector<ptrdiff_t>, std::vector<V>>
+    rows(ptrdiff_t beg, ptrdiff_t end) const {
+        std::vector<ptrdiff_t> p;
+        for(ptrdiff_t i = beg; i <= end; ++i) p.push_back(ptr[i] - ptr[beg]);
+        return std::make_tuple(end - beg, p,
+                std::vector<ptrdiff_t>(col.begin() + ptr[beg], col.begin() + ptr[end]),
+                std::vector<V>(val.begin() + ptr[beg], val.begin() + ptr[end]));
+    }
+};
+
+// Upwind scheme for the convection-diffusion in a recirculating flow. The
+// matrix is not symmetric structurally: the zero couplings are dropped.
+static problem<double> convection(ptrdiff_t m, double eps) {
+    problem<double> p;
+    p.n = m * m;
+    p.ptr.push_back(0);
+    const double h = 1.0 / (m + 1);
+    for(ptrdiff_t j = 0; j < m; ++j) {
+        for(ptrdiff_t i = 0; i < m; ++i) {
+            const double x = 2 * (i + 1) * h - 1, y = 2 * (j + 1) * h - 1;
+            const double u = y * (1 - x * x) + 0.05, v = -x * (1 - y * y) + 0.05;
+            const double d = eps / h;
+            const double c[4] = {
+                d + std::max(v, 0.0), d + std::max(u, 0.0),
+                d + std::max(-u, 0.0), d + std::max(-v, 0.0)
+            };
+            const ptrdiff_t k = j * m + i;
+
+            auto add = [&](bool inside, ptrdiff_t c, double v) {
+                if (inside && v != 0) { p.col.push_back(c); p.val.push_back(v); }
+            };
+
+            add(j > 0,     k - m, -c[0]);
+            add(i > 0,     k - 1, -c[1]);
+            add(true,      k,     c[0] + c[1] + c[2] + c[3]);
+            add(i + 1 < m, k + 1, -c[2]);
+            add(j + 1 < m, k + m, -c[3]);
+            p.ptr.push_back(p.col.size());
+        }
+    }
+    return p;
+}
+
+// Trilinear finite elements for the linear elasticity in a cube clamped at z = 0.
+static problem<double> elasticity(int m, std::vector<double> &coo) {
+    const double E = 1, nu = 0.3, h = 1.0 / m;
+    const double lam = E * nu / ((1 + nu) * (1 - 2 * nu)), mu = E / (2 * (1 + nu));
+
+    double K[24][24] = {};
+    const double g = 0.5 / std::sqrt(3.0);
+    for(int q = 0; q < 8; ++q) {
+        const double x[3] = {0.5 + (q & 1 ? g : -g), 0.5 + (q & 2 ? g : -g), 0.5 + (q & 4 ? g : -g)};
+        double dN[8][3];
+        for(int a = 0; a < 8; ++a) {
+            const int s[3] = {a & 1, (a >> 1) & 1, (a >> 2) & 1};
+            for(int d = 0; d < 3; ++d) {
+                double v = s[d] ? 1 : -1;
+                for(int e = 0; e < 3; ++e) if (e != d) v *= s[e] ? x[e] : 1 - x[e];
+                dN[a][d] = v / h;
+            }
+        }
+        for(int a = 0; a < 8; ++a) for(int b = 0; b < 8; ++b) {
+            double dot = 0;
+            for(int d = 0; d < 3; ++d) dot += dN[a][d] * dN[b][d];
+            for(int i = 0; i < 3; ++i) for(int j = 0; j < 3; ++j)
+                K[3*a+i][3*b+j] += h * h * h / 8 * (
+                        lam * dN[a][i] * dN[b][j] + mu * dN[a][j] * dN[b][i] + (i == j ? mu * dot : 0));
+        }
+    }
+
+    const int w = m + 1;
+    // Nodes at z = 0 are not included.
+    auto node = [&](int i, int j, int k) { return static_cast<ptrdiff_t>(k - 1) * w * w + j * w + i; };
+
+    problem<double> p;
+    p.n = 3 * static_cast<ptrdiff_t>(w) * w * m;
+    p.ptr.push_back(0);
+    coo.clear();
+
+    for(int k = 1; k <= m; ++k) for(int j = 0; j <= m; ++j) for(int i = 0; i <= m; ++i) {
+        coo.push_back(i * h); coo.push_back(j * h); coo.push_back(k * h);
+        for(int di = 0; di < 3; ++di) {
+            for(int c = std::max(k-1, 1); c <= std::min(k+1, m); ++c)
+            for(int b = std::max(j-1, 0); b <= std::min(j+1, m); ++b)
+            for(int a = std::max(i-1, 0); a <= std::min(i+1, m); ++a) {
+                double v[3] = {0, 0, 0};
+                // Elements that contain both of the nodes.
+                for(int ek = std::max(k, c) - 1; ek <= std::min(k, c); ++ek)
+                for(int ej = std::max(j, b) - 1; ej <= std::min(j, b); ++ej)
+                for(int ei = std::max(i, a) - 1; ei <= std::min(i, a); ++ei) {
+                    if (ei < 0 || ej < 0 || ei >= m || ej >= m || ek >= m) continue;
+                    const int A = (i-ei) + 2 * (j-ej) + 4 * (k-ek), B = (a-ei) + 2 * (b-ej) + 4 * (c-ek);
+                    for(int d = 0; d < 3; ++d) v[d] += K[3*A+di][3*B+d];
+                }
+                for(int d = 0; d < 3; ++d) {
+                    p.col.push_back(3 * node(a, b, c) + d);
+                    p.val.push_back(v[d]);
+                }
+            }
+            p.ptr.push_back(p.col.size());
+        }
+    }
+    return p;
+}
+
+// Compares rows of a distributed matrix with the rows [beg, ...) of the global one.
+template <class V>
+static double difference(
+        const amgcl::mpi::distributed_matrix< amgcl::backend::builtin<V> > &D,
+        const amgcl::backend::crs<V> &G, ptrdiff_t beg)
+{
+    if (D.glob_rows() != static_cast<ptrdiff_t>(G.nrows) ||
+            D.glob_cols() != static_cast<ptrdiff_t>(G.ncols) ||
+            D.glob_nonzeros() != static_cast<ptrdiff_t>(G.nnz)) return 1e300;
+
+    double diff = 0;
+    for(ptrdiff_t i = 0; i < D.loc_rows(); ++i) {
+        std::vector<std::pair<ptrdiff_t, V>> a, b;
+        for(auto k = D.local()->row_begin(i); k; ++k) a.emplace_back(k.col() + D.loc_col_shift(), k.value());
+        for(auto k = D.remote()->row_begin(i); k; ++k) a.emplace_back(k.col(), k.value());
+        for(auto k = G.row_begin(beg + i); k; ++k) b.emplace_back(k.col(), k.value());
+        auto less = [](const std::pair<ptrdiff_t, V> &x, const std::pair<ptrdiff_t, V> &y) { return x.first < y.first; };
+        std::sort(a.begin(), a.end(), less);
+        std::sort(b.begin(), b.end(), less);
+        if (a.size() != b.size()) return 1e300;
+        for(size_t j = 0; j < a.size(); ++j) {
+            if (a[j].first != b[j].first) return 1e300;
+            diff = std::max<double>(diff, amgcl::math::norm(static_cast<V>(a[j].second - b[j].second)));
+        }
+    }
+    return diff;
+}
+
+// The transfer operators should be the same as the ones for the complete matrix.
+template <class V>
+static void same_as_serial(const amgcl::mpi::communicator &comm, const problem<V> &p) {
+    typedef amgcl::backend::builtin<V> B;
+    typedef amgcl::mpi::distributed_matrix<B> DM;
+
+    // Uneven partitioning, the first process is empty when there are many.
+    std::vector<ptrdiff_t> dom(1, 0);
+    for(int i = 0; i < comm.size; ++i)
+        dom.push_back(i + 1 == comm.size ? p.n : p.n * (i * i) / (comm.size * comm.size));
+
+    const ptrdiff_t beg = dom[comm.rank], end = dom[comm.rank + 1];
+
+    amgcl::backend::crs<V> G(p.rows(0, p.n));
+    DM D(comm, p.rows(beg, end), end - beg);
+
+    for(unsigned degree : {1, 2}) {
+        for(bool one_point : {false, true}) {
+            typename amgcl::coarsening::lair<B>::params prm;
+            prm.degree = degree;
+            prm.one_point = one_point;
+
+            auto S = amgcl::coarsening::lair<B>(prm).transfer_operators(G);
+            auto T = amgcl::mpi::coarsening::lair<B>(prm).transfer_operators(D);
+
+            const std::vector<ptrdiff_t> rdom = comm.exclusive_sum(std::get<1>(T)->loc_rows());
+            std::string name = "lair, degree " + std::to_string(degree) + (one_point ? ", one point" : "");
+
+            check(comm, difference(*std::get<0>(T), *std::get<0>(S), beg) == 0, name + ": P");
+            check(comm, difference(*std::get<1>(T), *std::get<1>(S), rdom[comm.rank]) == 0, name + ": R");
+        }
+    }
+}
+
+template <class B>
+struct solver_type {
+    typedef amgcl::mpi::make_solver<
+        amgcl::mpi::amg<
+            B,
+            amgcl::runtime::mpi::coarsening::wrapper<B>,
+            amgcl::runtime::mpi::relaxation::wrapper<B>,
+            amgcl::runtime::mpi::direct::solver<typename B::value_type>,
+            amgcl::runtime::mpi::partition::wrapper<B>
+            >,
+        amgcl::runtime::mpi::solver::wrapper<B>
+        > type;
+};
+
+// Solves the problem, rebuilds the hierarchy for a scaled matrix, and solves again.
+template <class B, class Matrix>
+static size_t solve(amgcl::mpi::communicator comm, const Matrix &A, const Matrix &A2,
+        const ptree &prm, const std::string &name, size_t max_iters)
+{
+    typedef typename solver_type<B>::type Solver;
+    typedef typename amgcl::math::rhs_of<typename B::value_type>::type rhs_type;
+
+    const ptrdiff_t n = amgcl::backend::rows(A);
+    Solver S(comm, A, prm);
+
+    std::vector<rhs_type> f(n, amgcl::math::constant<rhs_type>(1.0)), x(n, amgcl::math::zero<rhs_type>()), r(n);
+
+    size_t iters = 0, iters2 = 0;
+    double error, error2, norm;
+    std::tie(iters, error) = S(f, x);
+
+    amgcl::mpi::inner_product dot(comm);
+    norm = std::sqrt(std::abs(dot(f, f)));
+    amgcl::backend::residual(f, S.system_matrix(), x, r);
+    const double res = std::sqrt(std::abs(dot(r, r))) / norm;
+
+    // The second rebuild reuses the patterns saved by the first one.
+    S.precond().rebuild(A);
+    S.precond().rebuild(A2);
+
+    std::fill(x.begin(), x.end(), amgcl::math::zero<rhs_type>());
+    std::tie(iters2, error2) = S(f, x);
+    amgcl::backend::residual(f, S.system_matrix(), x, r);
+    const double res2 = std::sqrt(std::abs(dot(r, r))) / norm;
+
+    if (comm.rank == 0)
+        std::cout << name << ": " << iters << " (" << res << "), rebuilt: "
+            << iters2 << " (" << res2 << ")" << std::endl;
+
+    // The rebuilt hierarchy is the same up to the rounding errors. Those change
+    // the length of a long CG run by several iterations: so does a relative
+    // perturbation of the matrix by 1e-15.
+    const size_t diff = std::max(iters, iters2) - std::min(iters, iters2);
+    check(comm, res < 1e-6 && res2 < 1e-6 && iters <= max_iters &&
+            diff <= std::max<size_t>(1, iters / 10), name);
+
+    return iters;
+}
+
+template <class V>
+static std::tuple<ptrdiff_t, std::vector<ptrdiff_t>, std::vector<ptrdiff_t>, std::vector<V>>
+scaled(std::tuple<ptrdiff_t, std::vector<ptrdiff_t>, std::vector<ptrdiff_t>, std::vector<V>> A, double s) {
+    for(auto &v : std::get<3>(A)) v = s * v;
+    return A;
+}
+
+int main(int argc, char *argv[]) {
+    amgcl::mpi::init mpi(&argc, &argv);
+    amgcl::mpi::communicator comm(MPI_COMM_WORLD);
+
+    typedef amgcl::static_matrix<double, 2, 2> Block2;
+    typedef amgcl::static_matrix<double, 3, 3> Block3;
+
+    auto strip = [&](ptrdiff_t n, int r) { return n * r / comm.size; };
+
+    // Same operators as in the shared memory.
+    for(double eps : {1.0, 1e-2, 0.0}) {
+        auto p = convection(24, eps);
+        same_as_serial(comm, p);
+
+        problem<Block2> b;
+        b.n = p.n; b.ptr = p.ptr; b.col = p.col;
+        for(size_t j = 0; j < p.val.size(); ++j) {
+            Block2 v = p.val[j] * amgcl::math::identity<Block2>();
+            v(0,1) += 0.1 * p.val[j] * std::sin(1.0 * j);
+            v(1,0) += 0.1 * p.val[j] * std::cos(3.0 * j);
+            b.val.push_back(v);
+        }
+        same_as_serial(comm, b);
+    }
+
+    if (comm.size == 1) {
+        auto p = convection(24, 1e-2);
+        amgcl::backend::crs<double> G(p.rows(0, p.n));
+        amgcl::mpi::distributed_matrix<Backend> D(comm, G, p.n);
+        auto S = amgcl::coarsening::ruge_stuben<Backend>().transfer_operators(G);
+        auto T = amgcl::mpi::coarsening::ruge_stuben<Backend>().transfer_operators(D);
+        check(comm, difference(*std::get<0>(T), *std::get<0>(S), 0) == 0, "ruge_stuben: P");
+        check(comm, difference(*std::get<1>(T), *std::get<1>(S), 0) == 0, "ruge_stuben: R");
+    }
+
+    // Convergence with each of the coarsenings and rebuild.
+    for(double eps : {1.0, 1e-6}) {
+        auto p = convection(100, eps);
+        auto A = p.rows(strip(p.n, comm.rank), strip(p.n, comm.rank + 1));
+
+        for(std::string c : {"ruge_stuben", "aggregation", "smoothed_aggregation", "smoothed_aggr_emin", "lair"}) {
+            if (eps < 1 && c != "ruge_stuben" && c != "lair") continue;
+
+            for(std::string relax : {"damped_jacobi", "gauss_seidel", "ilu0"}) {
+                ptree prm;
+                prm.put("precond.coarse_enough", 100);
+                prm.put("precond.allow_rebuild", true);
+                prm.put("precond.coarsening.type", c);
+                prm.put("precond.relax.type", relax);
+                prm.put("solver.type", "bicgstab");
+                solve<Backend>(comm, A, scaled(A, 2), prm,
+                        c + "/" + relax + ", eps = " + std::to_string(eps),
+                        c == "aggregation" ? 40 : 25);
+            }
+        }
+    }
+
+    // Near null-space vectors with the scalar and the block-valued backends.
+    {
+        std::vector<double> coo;
+        const int m = 9;
+        auto p = elasticity(m, coo);
+        const ptrdiff_t nb = p.n / 3, beg = strip(nb, comm.rank), end = strip(nb, comm.rank + 1);
+
+        auto A = p.rows(3 * beg, 3 * end);
+
+        std::vector<double> B;
+        std::vector<double> c(coo.begin() + 3 * beg, coo.begin() + 3 * end);
+
+        for(std::string type : {"aggregation", "smoothed_aggregation", "smoothed_aggr_emin"}) {
+            size_t iters[2][2];
+            for(int modes : {0, 1}) {
+                ptree prm;
+                prm.put("precond.coarse_enough", 300);
+                prm.put("precond.allow_rebuild", true);
+                prm.put("precond.coarsening.type", type);
+                prm.put("precond.coarsening.aggr.eps_strong", 0.0);
+                prm.put("precond.relax.type", "spai0");
+                prm.put("solver.type", "cg");
+                prm.put("solver.maxiter", 300);
+
+                ptree bprm = prm;
+                prm.put("precond.coarsening.aggr.block_size", 3);
+
+                if (modes) {
+                    B.clear();
+                    const int nv = amgcl::mpi::coarsening::rigid_body_modes(comm, 3, c, B);
+                    for(ptree *q : {&prm, &bprm}) {
+                        q->put("precond.coarsening.aggr.block_size", 3);
+                        q->put("precond.coarsening.aggr.nullspace.cols", nv);
+                        q->put("precond.coarsening.aggr.nullspace.rows", 3 * (end - beg));
+                        q->put("precond.coarsening.aggr.nullspace.B", B.data());
+                    }
+                }
+
+                std::string name = "elasticity, " + type + (modes ? ", rigid body modes" : "");
+
+                iters[0][modes] = solve<Backend>(comm, A, scaled(A, 2), prm, name + ", scalar", 200);
+
+                auto A2 = scaled(A, 2);
+                iters[1][modes] = solve< amgcl::backend::builtin<Block3> >(comm,
+                        amgcl::adapter::block_matrix<Block3>(A),
+                        amgcl::adapter::block_matrix<Block3>(A2),
+                        bprm, name + ", blocks", 200);
+            }
+            // Same as in the shared memory, the modes do not improve the
+            // energy minimization for scalar matrices.
+            if (type != "smoothed_aggr_emin")
+                check(comm, iters[0][1] < iters[0][0], type + ": rigid body modes should help");
+            check(comm, iters[1][1] < iters[1][0], type + ": rigid body modes should help (blocks)");
+
+            // The modes should follow the matrix rows when the domains are merged.
+            for(bool blocks : {false, true}) {
+                // Scalar smoother is too weak for a deep hierarchy without the
+                // smoothed prolongation. The solution takes from 109 to 274
+                // iterations when the matrix is perturbed by 1e-15, no matter
+                // if the domains are merged.
+                if (!blocks && type == "aggregation") continue;
+
+                size_t iters[2];
+                for(int merge : {0, 1}) {
+                    B.clear();
+                    const int nv = amgcl::mpi::coarsening::rigid_body_modes(comm, 3, c, B);
+
+                    ptree prm;
+                    prm.put("precond.coarse_enough", 20);
+                    prm.put("precond.allow_rebuild", true);
+                    prm.put("precond.repart.enable", merge > 0);
+                    prm.put("precond.repart.min_per_proc", 100000);
+                    prm.put("precond.repart.shrink_ratio", 2);
+                    prm.put("precond.coarsening.type", type);
+                    prm.put("precond.coarsening.aggr.eps_strong", 0.0);
+                    prm.put("precond.coarsening.aggr.block_size", 3);
+                    prm.put("precond.coarsening.aggr.nullspace.cols", nv);
+                    prm.put("precond.coarsening.aggr.nullspace.rows", 3 * (end - beg));
+                    prm.put("precond.coarsening.aggr.nullspace.B", B.data());
+                    prm.put("precond.relax.type", "spai0");
+                    prm.put("solver.type", "cg");
+                    prm.put("solver.maxiter", 300);
+
+                    const std::string name = "elasticity, " + type +
+                        (blocks ? ", blocks" : ", scalar") + (merge ? ", merged domains" : "");
+
+                    auto A2 = scaled(A, 2);
+                    iters[merge] = blocks
+                        ? solve< amgcl::backend::builtin<Block3> >(comm,
+                                amgcl::adapter::block_matrix<Block3>(A),
+                                amgcl::adapter::block_matrix<Block3>(A2), prm, name, 200)
+                        : solve<Backend>(comm, A, A2, prm, name, 200);
+                }
+                check(comm, iters[1] <= iters[0] + iters[0] / 5 + 1, type + ": merged domains");
+            }
+        }
+    }
+
+    return failed;
+}

@@ -45,6 +45,9 @@ THE SOFTWARE.
 #ifdef AMGCL_HAVE_PASTIX
 #  include <amgcl/mpi/direct_solver/pastix.hpp>
 #endif
+#ifdef AMGCL_HAVE_CUDSS
+#  include <amgcl/mpi/direct_solver/cudss.hpp>
+#endif
 
 namespace amgcl {
 namespace runtime {
@@ -59,6 +62,9 @@ enum type {
 #ifdef AMGCL_HAVE_PASTIX
   , dpastix
   , spastix
+#endif
+#ifdef AMGCL_HAVE_CUDSS
+  , cudss
 #endif
 };
 
@@ -76,6 +82,10 @@ inline std::ostream& operator<<(std::ostream &os, type s)
             return os << "dpastix";
         case spastix:
             return os << "spastix";
+#endif
+#ifdef AMGCL_HAVE_CUDSS
+        case cudss:
+            return os << "cudss";
 #endif
         default:
             return os << "???";
@@ -99,6 +109,10 @@ inline std::istream& operator>>(std::istream &in, type &s)
     else if (val == "spastix")
         s = spastix;
 #endif
+#ifdef AMGCL_HAVE_CUDSS
+    else if (val == "cudss")
+        s = cudss;
+#endif
     else
         throw std::invalid_argument("Invalid direct solver value. Valid choices are: "
                 "skyline_lu"
@@ -108,6 +122,9 @@ inline std::istream& operator>>(std::istream &in, type &s)
 #ifdef AMGCL_HAVE_PASTIX
                 ", dpastix"
                 ", spastix"
+#endif
+#ifdef AMGCL_HAVE_CUDSS
+                ", cudss"
 #endif
                 ".");
 
@@ -154,13 +171,21 @@ class solver {
                     }
                     break;
 #endif
+#ifdef AMGCL_HAVE_CUDSS
+                case cudss:
+                    {
+                        typedef amgcl::mpi::direct::cudss<value_type> S;
+                        handle = static_cast<void*>(new S(comm, A, prm));
+                    }
+                    break;
+#endif
                 default:
                     throw std::invalid_argument("Unsupported direct solver type");
             }
         }
 
         static size_t coarse_enough() {
-            return 3000 / math::static_rows<value_type>::value;
+            return 1000 / math::static_rows<value_type>::value;
         }
 
         template <class Vec1, class Vec2>
@@ -191,6 +216,14 @@ class solver {
                     {
                         typedef amgcl::mpi::direct::pastix<value_type, false> S;
                         do_solve<S, value_type>(rhs, x);
+                    }
+                    break;
+#endif
+#ifdef AMGCL_HAVE_CUDSS
+                case cudss:
+                    {
+                        typedef amgcl::mpi::direct::cudss<value_type> S;
+                        static_cast<const S*>(handle)->operator()(rhs, x);
                     }
                     break;
 #endif
@@ -226,6 +259,14 @@ class solver {
                     {
                         typedef amgcl::mpi::direct::pastix<value_type, false> S;
                         do_destruct<S, value_type>();
+                    }
+                    break;
+#endif
+#ifdef AMGCL_HAVE_CUDSS
+                case cudss:
+                    {
+                        typedef amgcl::mpi::direct::cudss<value_type> S;
+                        delete static_cast<S*>(handle);
                     }
                     break;
 #endif

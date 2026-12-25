@@ -1,0 +1,86 @@
+Distributed (MPI) solvers
+=========================
+
+The distributed versions of the components are located in the ``amgcl::mpi``
+namespace and in the ``amgcl/mpi`` folder. The matrix is distributed between the
+MPI processes by continuous chunks of rows, see :doc:`/tutorial/poisson3DbMPI`.
+
+Available components
+--------------------
+
+=================  ============================================================
+Iterative solvers  All of the solvers from :doc:`iter_solvers`
+Preconditioners    AMG, single-level relaxation, dummy, nested solver, CPR,
+                   CPR (DRS), Schur pressure correction, block preconditioner,
+                   subdomain deflation
+Coarsening         ``aggregation``, ``smoothed_aggregation``,
+                   ``smoothed_aggr_emin``, ``ruge_stuben``, ``lair``,
+                   ``as_scalar``
+Relaxation         All of the smoothers from :doc:`relaxation`
+Direct solvers     ``skyline_lu``, ``eigen_splu``, ``pastix``, ``cudss``
+Coupled solvers    ``mpi::make_solver``, ``mpi::make_block_solver``,
+                   ``mpi::deflated_solver``
+Null-space         ``mpi::coarsening::rigid_body_modes``
+Repartitioning     ``merge``, ``parmetis``, ``ptscotch``
+=================  ============================================================
+
+The Gauss-Seidel smoother is hybrid: the unknowns of the other processes are
+exchanged once before each sweep, and the sweep itself is local. The incomplete
+factorizations and SPAI-1 only use the local (diagonal) block of the matrix. The
+number of iterations may thus slightly depend on the number of processes.
+
+Performance considerations
+--------------------------
+
+The defaults of the distributed solvers are chosen so that the solution scales
+with the number of processes:
+
+* A global reduction gets more expensive with the number of processes. The table
+  shows the number of reductions per iteration:
+
+  ================  =================  =====================================
+  Solver            Default            With the option disabled
+  ================  =================  =====================================
+  CG                1                  3 (``single_reduction``)
+  MINRES            2
+  BiCGStab          2                  4 (``fewer_reductions``)
+  BiCGStab(L)       (2L+1)/L
+  GMRES, LGMRES,    at most 2          j+2 on the j-th step of the cycle
+  FGMRES                               (``cgs2``)
+  IDR(s)            (2s+3)/(s+1)
+  Richardson        1
+  ================  =================  =====================================
+
+  The options are disabled by default in the shared memory solvers, because those
+  need more vector operations. It may also make sense to disable the options when
+  the number of processes is small and the local problems are large.
+
+* The coarsest level is replicated on all of the processes by the ``skyline_lu``
+  direct solver, and the solution needs a single collective operation. With
+  enough processes, each of those only keeps its own rows of the inverse matrix.
+  The factorization is not parallel, hence the default value of
+  ``coarse_enough`` is 1000 (divided by the block size) instead of 3000 used in
+  the shared memory. The value of 3000 may save an iteration or a level, which
+  pays off when the same preconditioner is used for many solutions. The
+  ``eigen_splu`` and ``cudss`` solvers gather the problem on a single process.
+
+* The coarse levels are merged to a smaller number of processes, so that the
+  number of messages does not grow when the local domains get tiny. This is
+  controlled by the parameters of the ``merge`` repartitioner:
+
+  ``enable`` (true)
+    Enables the merging.
+  ``min_per_proc`` (200)
+    Merge the domains of a coarse level when there are fewer rows per process on
+    average. Larger values make sense for the slow networks or for the GPU
+    backends.
+  ``shrink_ratio`` (8)
+    The number of consecutive processes that are merged into one.
+
+  The graph partitioners (``parmetis``, ``ptscotch``) are only applied to the
+  coarse levels when their ``shrink`` parameter is enabled.
+
+* The Chebyshev smoother needs a halo exchange for each degree of the polynomial.
+
+* ``ruge_stuben`` and ``lair`` coarsen slower than ``smoothed_aggregation``, and
+  so need more messages per iteration.

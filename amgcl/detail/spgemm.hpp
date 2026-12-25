@@ -126,6 +126,72 @@ void spgemm_saad(const AMatrix &A, const BMatrix &B, CMatrix &C, bool sort = tru
     }
 }
 
+/// Numeric part of the matrix-matrix product.
+/**
+ * Computes the values of C = A * B, where C already has the sparsity pattern of
+ * the product. The order of the columns in the rows of C is not important.
+ *
+ * Returns false when the pattern of C differs from the pattern of the product.
+ * The values of C are not usable in this case.
+ */
+template <class AMatrix, class BMatrix, class CMatrix>
+bool spgemm_numeric(const AMatrix &A, const BMatrix &B, CMatrix &C)
+{
+    typedef typename backend::value_type<CMatrix>::type Val;
+    typedef ptrdiff_t Idx;
+
+    if (A.ncols != B.nrows || C.nrows != A.nrows || C.ncols != B.ncols) return false;
+
+    int mismatch = 0;
+
+#pragma omp parallel reduction(+:mismatch)
+    {
+        // Position p in the current row of C is stored as -(p + 2) until the
+        // first contribution arrives, and as p after that. Anything else means
+        // that the column does not belong to the row.
+        std::vector<ptrdiff_t> marker(B.ncols, -1);
+
+#pragma omp for
+        for(Idx ia = 0; ia < static_cast<Idx>(A.nrows); ++ia) {
+            if (mismatch) continue;
+
+            const Idx row_beg = C.ptr[ia];
+            const Idx row_end = C.ptr[ia+1];
+
+            for(Idx j = row_beg; j < row_end; ++j)
+                marker[C.col[j]] = -(j + 2);
+
+            Idx row_width = 0;
+
+            for(Idx ja = A.ptr[ia], ea = A.ptr[ia+1]; ja < ea && !mismatch; ++ja) {
+                Idx ca = A.col[ja];
+                Val va = A.val[ja];
+
+                for(Idx jb = B.ptr[ca], eb = B.ptr[ca+1]; jb < eb; ++jb) {
+                    Idx cb = B.col[jb];
+                    Idx p  = marker[cb];
+
+                    if (p < -1) {
+                        p = -(p + 2);
+                        marker[cb] = p;
+                        C.val[p] = va * B.val[jb];
+                        ++row_width;
+                    } else if (p >= row_beg) {
+                        C.val[p] += va * B.val[jb];
+                    } else {
+                        mismatch = 1;
+                        break;
+                    }
+                }
+            }
+
+            if (row_width != row_end - row_beg) mismatch = 1;
+        }
+    }
+
+    return mismatch == 0;
+}
+
 //---------------------------------------------------------------------------
 template <bool need_out, class Idx>
 Idx* merge_rows(

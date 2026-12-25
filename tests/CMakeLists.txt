@@ -55,6 +55,9 @@ add_amgcl_test(test_solver_block_crs  test_solver_block_crs.cpp)
 add_amgcl_test(test_solver_ns_builtin test_solver_ns_builtin.cpp)
 add_amgcl_test(test_minres            test_minres.cpp)
 add_amgcl_test(test_io                test_io.cpp)
+add_amgcl_test(test_rebuild           test_rebuild.cpp)
+add_amgcl_test(test_lair              test_lair.cpp)
+add_amgcl_test(test_performance_paths test_performance_paths.cpp)
 add_amgcl_test(test_pointwise_aggregates test_pointwise_aggregates.cpp)
 
 # The macro is defined for this target only; all other tests use the default path.
@@ -108,6 +111,39 @@ if (TARGET VexCL::OpenCL)
     target_link_libraries(test_solver_vexcl VexCL::OpenCL)
 endif()
 
+# These tests need a GPU at run time.
+if (TARGET cuda_target)
+    configure_file(
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_solver_gpu.cpp
+        ${CMAKE_CURRENT_BINARY_DIR}/test_solver_cuda.cu
+        COPYONLY
+        )
+    add_amgcl_test(test_solver_cuda ${CMAKE_CURRENT_BINARY_DIR}/test_solver_cuda.cu)
+    target_include_directories(test_solver_cuda PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_definitions(test_solver_cuda PRIVATE SOLVER_BACKEND_CUDA)
+    target_link_libraries(test_solver_cuda cuda_target)
+
+    find_package(cudss QUIET)
+    if (TARGET cudss)
+        target_compile_definitions(test_solver_cuda PRIVATE AMGCL_TEST_CUDSS)
+        target_link_libraries(test_solver_cuda cudss)
+    endif()
+endif()
+
+if (TARGET hip_target)
+    configure_file(
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_solver_gpu.cpp
+        ${CMAKE_CURRENT_BINARY_DIR}/test_solver_hip.hip
+        COPYONLY
+        )
+    set_source_files_properties(
+        ${CMAKE_CURRENT_BINARY_DIR}/test_solver_hip.hip PROPERTIES LANGUAGE HIP)
+    add_amgcl_test(test_solver_hip ${CMAKE_CURRENT_BINARY_DIR}/test_solver_hip.hip)
+    target_include_directories(test_solver_hip PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_definitions(test_solver_hip PRIVATE SOLVER_BACKEND_HIP)
+    target_link_libraries(test_solver_hip hip_target)
+endif()
+
 if (AMGCL_HAVE_PYTHON AND NOT WIN32)
     configure_file(
         ${CMAKE_CURRENT_SOURCE_DIR}/test_pyamgcl.py
@@ -117,4 +153,32 @@ if (AMGCL_HAVE_PYTHON AND NOT WIN32)
     add_test(test_pyamgcl test_pyamgcl.py)
     set_tests_properties(test_pyamgcl
         PROPERTIES ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_BINARY_DIR}/..")
+endif()
+
+if (TARGET mpi_target)
+    # Let Open MPI (4 and 5) start more processes than there are cores.
+    # The variables are ignored by the other MPI implementations.
+    set(mpi_test_env
+        "OMP_NUM_THREADS=1"
+        "OMPI_MCA_rmaps_base_oversubscribe=1"
+        "PRTE_MCA_rmaps_default_mapping_policy=:oversubscribe"
+        )
+    foreach(name rebuild krylov coarsening direct preconditioners)
+        add_executable(test_mpi_${name} test_mpi_${name}.cpp)
+        target_link_libraries(test_mpi_${name} amgcl mpi_target)
+        foreach(np 1 3)
+            add_test(NAME test_mpi_${name}_np${np}
+                COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
+                    ${MPIEXEC_PREFLAGS} $<TARGET_FILE:test_mpi_${name}> ${MPIEXEC_POSTFLAGS}
+                )
+            set_tests_properties(test_mpi_${name}_np${np} PROPERTIES
+                PROCESSORS ${np}
+                ENVIRONMENT "${mpi_test_env}"
+                )
+        endforeach()
+    endforeach()
+    if (TARGET eigen_target)
+        target_link_libraries(test_mpi_direct eigen_target)
+        target_compile_definitions(test_mpi_direct PRIVATE AMGCL_HAVE_EIGEN)
+    endif()
 endif()
