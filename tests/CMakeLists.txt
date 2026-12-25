@@ -175,7 +175,7 @@ if (TARGET mpi_target)
         "OMPI_MCA_rmaps_base_oversubscribe=1"
         "PRTE_MCA_rmaps_default_mapping_policy=:oversubscribe"
         )
-    foreach(name rebuild krylov coarsening direct preconditioners)
+    foreach(name spmv rebuild krylov coarsening direct preconditioners)
         add_executable(test_mpi_${name} test_mpi_${name}.cpp)
         target_link_libraries(test_mpi_${name} amgcl mpi_target)
         foreach(np 1 3)
