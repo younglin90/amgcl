@@ -443,6 +443,8 @@ class schur_pressure_correction {
             if (prm.adjust_p == 1) {
                 // Use (Kpp - dia(Kpu * dia(Kuu)^-1 * Kup))
                 // to setup the P preconditioner.
+                ensure_diagonal(Kpp);
+
                 auto L = std::make_shared<backend::numa_vector<value_type>>(np, false);
 
 #pragma omp parallel for
@@ -584,6 +586,40 @@ class schur_pressure_correction {
             this->x2p = backend_type::copy_matrix(x2p, bprm);
             this->u2x = backend_type::copy_matrix(u2x, bprm);
             this->p2x = backend_type::copy_matrix(p2x, bprm);
+        }
+
+        // Makes sure each row of A has a stored (possibly zero) diagonal value.
+        // The pressure block often has empty rows in case of incompressible flow.
+        static void ensure_diagonal(std::shared_ptr<build_matrix> &A) {
+            const ptrdiff_t n = backend::rows(*A);
+            ptrdiff_t missing = 0;
+
+#pragma omp parallel for reduction(+:missing)
+            for(ptrdiff_t i = 0; i < n; ++i) {
+                bool found = false;
+                for(auto a = backend::row_begin(*A, i); a; ++a) {
+                    if (static_cast<ptrdiff_t>(a.col()) == i) {
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found) ++missing;
+            }
+
+            if (!missing) return;
+
+            build_matrix D;
+            D.set_size(n, n, true);
+            for(ptrdiff_t i = 0; i < n; ++i) D.ptr[i+1] = i + 1;
+            D.set_nonzeros();
+            for(ptrdiff_t i = 0; i < n; ++i) {
+                D.col[i] = i;
+                D.val[i] = math::zero<value_type>();
+            }
+
+            A = backend::sum(
+                    math::identity<value_type>(), *A,
+                    math::identity<value_type>(), D, /*sort = */true);
         }
 
         friend std::ostream& operator<<(std::ostream &os, const schur_pressure_correction &p) {
