@@ -168,6 +168,8 @@ class cg {
         std::tuple<size_t, scalar_type> operator()(
                 const Matrix &A, const Precond &P, const Vec1 &rhs, Vec2 &&x) const
         {
+            namespace fused = backend::fused;
+
             static const coef_type one  = math::identity<coef_type>();
             static const coef_type zero = math::zero<coef_type>();
 
@@ -206,14 +208,20 @@ class cg {
                 else
                     backend::copy(*s, *p);
 
-                backend::spmv(one, A, *p, zero, *q);
+                coef_type qp, rr;
 
-                coef_type alpha = rho1 / inner_product(*q, *p);
+                detail::fuse<coef_type>(inner_product,
+                        fused::spmv(one, A, *p, zero, *q),
+                        fused::dot(qp, *q, *p));
 
-                backend::axpby( alpha, *p, one,  x);
-                backend::axpby(-alpha, *q, one, *r);
+                coef_type alpha = rho1 / qp;
 
-                res_norm = norm(*r);
+                detail::fuse<coef_type>(inner_product,
+                        fused::axpby( alpha, *p, one,  x),
+                        fused::axpby(-alpha, *q, one, *r),
+                        fused::dot(rr, *r, *r));
+
+                res_norm = sqrt(math::norm(rr));
                 if (prm.verbose && iter % 5 == 0)
                     std::cout << iter << "\t" << std::scientific << res_norm / norm_rhs << std::endl;
             }
@@ -272,6 +280,8 @@ class cg {
                 const Matrix &A, const Precond &P, const Vec1 &rhs, Vec2 &x,
                 scalar_type norm_rhs, scalar_type eps) const
         {
+            namespace fused = backend::fused;
+
             static const coef_type one  = math::identity<coef_type>();
             static const coef_type zero = math::zero<coef_type>();
 
@@ -294,9 +304,12 @@ class cg {
                 prev_norm = res_norm;
 
                 P.apply(*r, *s);
-                backend::spmv(one, A, *s, zero, *w);
 
-                detail::inner_products(inner_product, dot, *r, *s, *w, *s, *r, *r);
+                detail::fuse<coef_type>(inner_product,
+                        fused::spmv(one, A, *s, zero, *w),
+                        fused::dot(dot[0], *r, *s),
+                        fused::dot(dot[1], *w, *s),
+                        fused::dot(dot[2], *r, *r));
 
                 res_norm = sqrt(math::norm(dot[2]));
 
@@ -310,18 +323,23 @@ class cg {
                     coef_type beta = dot[0] / rho;
                     alpha = dot[0] / (dot[1] - beta * dot[0] / alpha);
 
-                    backend::axpby(one, *s, beta, *p);
-                    backend::axpby(one, *w, beta, *q); // q = A p
+                    // q = A p
+                    backend::fuse(
+                            fused::axpby(one, *s, beta, *p),
+                            fused::axpby(one, *w, beta, *q),
+                            fused::axpby( alpha, *p, one,  x),
+                            fused::axpby(-alpha, *q, one, *r));
                 } else {
                     alpha = dot[0] / dot[1];
 
                     backend::copy(*s, *p);
                     backend::copy(*w, *q);
+
+                    backend::fuse(
+                            fused::axpby( alpha, *p, one,  x),
+                            fused::axpby(-alpha, *q, one, *r));
                 }
                 rho = dot[0];
-
-                backend::axpby( alpha, *p, one,  x);
-                backend::axpby(-alpha, *q, one, *r);
             }
         }
 

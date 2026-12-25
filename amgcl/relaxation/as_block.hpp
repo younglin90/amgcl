@@ -37,6 +37,7 @@ THE SOFTWARE.
 #include <amgcl/backend/interface.hpp>
 #include <amgcl/backend/interface.hpp>
 #include <amgcl/adapter/block_matrix.hpp>
+#include <amgcl/relaxation/detail/zero_guess.hpp>
 
 namespace amgcl {
 namespace relaxation {
@@ -85,6 +86,20 @@ struct as_block {
                 auto X = backend::reinterpret_as_rhs<BlockType>(x);
                 auto T = backend::reinterpret_as_rhs<BlockType>(tmp);
                 base.apply_pre(A, F, X, T);
+            }
+
+            template <class Matrix, class VectorRHS, class VectorX, class VectorTMP>
+            void apply_pre_zero(
+                    const Matrix &A,
+                    const VectorRHS &rhs,
+                    VectorX &x,
+                    VectorTMP &tmp
+                    ) const
+            {
+                auto F = backend::reinterpret_as_rhs<BlockType>(rhs);
+                auto X = backend::reinterpret_as_rhs<BlockType>(x);
+                auto T = backend::reinterpret_as_rhs<BlockType>(tmp);
+                detail::apply_pre_zero(base, A, F, X, T);
             }
 
             template <class Matrix, class VectorRHS, class VectorX, class VectorTMP>

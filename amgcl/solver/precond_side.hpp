@@ -35,6 +35,7 @@ THE SOFTWARE.
 
 #include <amgcl/backend/interface.hpp>
 #include <amgcl/value_type/interface.hpp>
+#include <amgcl/solver/detail/inner_products.hpp>
 
 namespace amgcl {
 namespace preconditioner {
@@ -90,6 +91,30 @@ inline void spmv(side::type pside, const Precond &P, const Matrix &A,
     } else {
         P.apply(F, T);
         backend::spmv(one, A, T, zero, X);
+    }
+}
+
+// Same as above, followed by the operations that use the result (see
+// solver::detail::fuse()). C is the type of the inner products.
+template <class C, class InnerProduct, class Precond, class Matrix, class VecF, class VecX, class VecT, class... Ops>
+inline void fused_spmv(const InnerProduct &inner_product,
+        side::type pside, const Precond &P, const Matrix &A,
+        const VecF &F, VecX &X, VecT &T, const Ops&... ops)
+{
+    typedef typename backend::value_type<Matrix>::type value;
+    typedef typename math::scalar_of<value>::type scalar;
+
+    static const scalar one  = math::identity<scalar>();
+    static const scalar zero = math::zero<scalar>();
+
+    if (pside == side::left) {
+        backend::spmv(one, A, F, zero, T);
+        P.apply(T, X);
+        solver::detail::fuse<C>(inner_product, ops...);
+    } else {
+        P.apply(F, T);
+        solver::detail::fuse<C>(inner_product,
+                backend::fused::spmv(one, A, T, zero, X), ops...);
     }
 }
 

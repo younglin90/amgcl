@@ -351,10 +351,7 @@ class idrs {
 
                     // Make r orthogonal to q_i, i = [0..k)
                     coef_type beta = math::inverse(M(k, k)) * f[k];
-                    backend::axpby(-beta, *G[k], one, *r);
-                    backend::axpby( beta, *U[k], one,  x);
-
-                    res_norm = norm(*r);
+                    res_norm = update(beta, *U[k], *G[k], x);
 
                     // Smoothing
                     if (prm.smoothing) {
@@ -380,19 +377,23 @@ class idrs {
                 // Note: r is already perpendicular to P so v = r
 
                 Prec.apply(*r, *v);
-                backend::spmv(one, A, *v, zero, *t);
 
                 // Computation of a new omega
-                om = omega(*t, *r);
+                coef_type dot[3];
+                detail::fuse<coef_type>(inner_product,
+                        backend::fused::spmv(one, A, *v, zero, *t),
+                        backend::fused::dot(dot[0], *t, *t),
+                        backend::fused::dot(dot[1], *r, *r),
+                        backend::fused::dot(dot[2], *r, *t));
+                om = omega(dot);
                 precondition(!math::is_zero(om), "IDR(s) breakdown: zero omega");
 
-                backend::axpby(-om, *t, one, *r);
-                backend::axpby( om, *v, one,  x);
+                res_norm = update(om, *v, *t, x);
 
                 if (prm.replacement) {
                     backend::residual(rhs, A, x, *r);
+                    res_norm = norm(*r);
                 }
-                res_norm = norm(*r);
 
                 // Smoothing.
                 if (prm.smoothing) {
@@ -487,11 +488,22 @@ class idrs {
             return p[0] / p[1];
         }
 
-        template <class Vector1, class Vector2>
-        coef_type omega(const Vector1 &t, const Vector2 &s) const {
-            coef_type p[3];
-            detail::inner_products(inner_product, p, t, t, s, s, s, t);
+        // x += a * u, r -= a * g, where g = A * u. Returns the norm of r.
+        template <class Vec>
+        scalar_type update(coef_type a, const vector &u, const vector &g, Vec &x) const {
+            const scalar_type one = math::identity<scalar_type>();
 
+            coef_type rr;
+            detail::fuse<coef_type>(inner_product,
+                    backend::fused::axpby(-a, g, one, *r),
+                    backend::fused::axpby( a, u, one,  x),
+                    backend::fused::dot(rr, *r, *r));
+
+            return std::abs(sqrt(rr));
+        }
+
+        // p = {(t, t), (s, s), (s, t)}
+        coef_type omega(const coef_type *p) const {
             scalar_type norm_t = std::abs(sqrt(p[0]));
             scalar_type norm_s = std::abs(sqrt(p[1]));
 

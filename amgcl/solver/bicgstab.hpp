@@ -176,6 +176,7 @@ class bicgstab {
                 const Matrix &A, const Precond &P, const Vec1 &rhs, Vec2 &&x) const
         {
             namespace side = preconditioner::side;
+            namespace fused = backend::fused;
 
             static const coef_type one  = math::identity<coef_type>();
             static const coef_type zero = math::zero<coef_type>();
@@ -233,35 +234,31 @@ class bicgstab {
                     backend::axpbypcz(one, *r, -beta * omega, *v, beta, *p);
                 }
 
-                preconditioner::spmv(prm.pside, P, A, *p, *v, *T);
+                preconditioner::fused_spmv<coef_type>(inner_product,
+                        prm.pside, P, A, *p, *v, *T,
+                        fused::dot(dot[0], *v, *rh));
 
-                alpha = rho1 / inner_product(*v, *rh);
+                alpha = rho1 / dot[0];
 
-                if (prm.pside == side::left) {
-                    backend::axpby(alpha, *p, one, x);
-                } else {
-                    backend::axpby(alpha, *T, one, x);
-                }
+                detail::fuse<coef_type>(inner_product,
+                        fused::axpby(alpha, prm.pside == side::left ? *p : *T, one, x),
+                        fused::axpbypcz(one, *r, -alpha, *v, zero, *s),
+                        fused::dot(dot[0], *s, *s));
 
-                backend::axpbypcz(one, *r, -alpha, *v, zero, *s);
-
-                if ((res = norm(*s)) > eps) {
-                    preconditioner::spmv(prm.pside, P, A, *s, *t, *T);
-
-                    detail::inner_products(inner_product, dot, *s, *t, *t, *t);
+                if ((res = sqrt(math::norm(dot[0]))) > eps) {
+                    preconditioner::fused_spmv<coef_type>(inner_product,
+                            prm.pside, P, A, *s, *t, *T,
+                            fused::dot(dot[0], *s, *t),
+                            fused::dot(dot[1], *t, *t));
                     omega = dot[0] / dot[1];
 
                     precondition(!math::is_zero(omega), "Zero omega in BiCGStab");
 
-                    if (prm.pside == side::left) {
-                        backend::axpby(omega, *s, one, x);
-                    } else {
-                        backend::axpby(omega, *T, one, x);
-                    }
-
-                    backend::axpbypcz(one, *s, -omega, *t, zero, *r);
-
-                    detail::inner_products(inner_product, dot, *r, *r, *r, *rh);
+                    detail::fuse<coef_type>(inner_product,
+                            fused::axpby(omega, prm.pside == side::left ? *s : *T, one, x),
+                            fused::axpbypcz(one, *s, -omega, *t, zero, *r),
+                            fused::dot(dot[0], *r, *r),
+                            fused::dot(dot[1], *r, *rh));
                     res = sqrt(math::norm(dot[0]));
                 }
 
@@ -327,6 +324,7 @@ class bicgstab {
                 scalar_type norm_rhs, scalar_type eps) const
         {
             namespace side = preconditioner::side;
+            namespace fused = backend::fused;
 
             static const coef_type one  = math::identity<coef_type>();
             static const coef_type zero = math::zero<coef_type>();
@@ -355,18 +353,16 @@ class bicgstab {
                     backend::axpbypcz(one, *r, -beta * omega, *v, beta, *p);
                 }
 
-                preconditioner::spmv(prm.pside, P, A, *p, *v, *T);
-
-                detail::inner_products(inner_product, dot, *v, *rh, *r, *v, *v, *v);
+                preconditioner::fused_spmv<coef_type>(inner_product,
+                        prm.pside, P, A, *p, *v, *T,
+                        fused::dot(dot[0], *v, *rh),
+                        fused::dot(dot[1], *r, *v),
+                        fused::dot(dot[2], *v, *v));
                 alpha = rho1 / dot[0];
 
-                if (prm.pside == side::left) {
-                    backend::axpby(alpha, *p, one, x);
-                } else {
-                    backend::axpby(alpha, *T, one, x);
-                }
-
-                backend::axpbypcz(one, *r, -alpha, *v, zero, *s);
+                backend::fuse(
+                        fused::axpby(alpha, prm.pside == side::left ? *p : *T, one, x),
+                        fused::axpbypcz(one, *r, -alpha, *v, zero, *s));
 
                 // |s|^2 = |r - alpha v|^2
                 scalar_type ss = rr
@@ -377,22 +373,21 @@ class bicgstab {
                     ss = math::norm(inner_product(*s, *s));
 
                 if ((res = sqrt(ss)) > eps) {
-                    preconditioner::spmv(prm.pside, P, A, *s, *t, *T);
-
-                    detail::inner_products(inner_product, dot,
-                            *s, *t, *t, *t, *s, *s, *s, *rh, *t, *rh);
+                    preconditioner::fused_spmv<coef_type>(inner_product,
+                            prm.pside, P, A, *s, *t, *T,
+                            fused::dot(dot[0], *s, *t),
+                            fused::dot(dot[1], *t, *t),
+                            fused::dot(dot[2], *s, *s),
+                            fused::dot(dot[3], *s, *rh),
+                            fused::dot(dot[4], *t, *rh));
 
                     omega = dot[0] / dot[1];
 
                     precondition(!math::is_zero(omega), "Zero omega in BiCGStab");
 
-                    if (prm.pside == side::left) {
-                        backend::axpby(omega, *s, one, x);
-                    } else {
-                        backend::axpby(omega, *T, one, x);
-                    }
-
-                    backend::axpbypcz(one, *s, -omega, *t, zero, *r);
+                    backend::fuse(
+                            fused::axpby(omega, prm.pside == side::left ? *s : *T, one, x),
+                            fused::axpbypcz(one, *s, -omega, *t, zero, *r));
 
                     // |r|^2 = |s - omega t|^2, where omega minimizes the norm,
                     // and (r, rh) = (s - omega t, rh).

@@ -141,10 +141,8 @@ class fgmres {
               r( Backend::create_vector(n, bprm) ),
               inner_product(inner_product)
         {
-            if (prm.cgs2) {
-                h.resize(prm.M + 1);
-                c.resize(prm.M + 1);
-            }
+            h.resize(prm.M + 1);
+            if (prm.cgs2) c.resize(prm.M + 1);
 
             v.reserve(prm.M + 1);
             for(unsigned i = 0; i <= prm.M; ++i)
@@ -215,19 +213,19 @@ class fgmres {
                     vector &v_new = *v[j+1];
 
                     P.apply(*v[j], *z[j]);
-                    backend::spmv(math::identity<scalar_type>(), A, *z[j],
-                            math::zero<scalar_type>(), v_new);
 
                     if (prm.cgs2) {
+                        backend::spmv(math::identity<scalar_type>(), A, *z[j],
+                                math::zero<scalar_type>(), v_new);
                         H(j+1, j) = detail::cgs2(inner_product, v_new, j+1, v, h, c);
-                        for(unsigned k = 0; k <= j; ++k) H(k, j) = h[k];
                     } else {
-                        for(unsigned k = 0; k <= j; ++k) {
-                            H(k, j) = inner_product(v_new, *v[k]);
-                            backend::axpby(-H(k, j), *v[k], math::identity<scalar_type>(), v_new);
-                        }
-                        H(j+1, j) = norm(v_new);
+                        detail::fuse<coef_type>(inner_product,
+                                backend::fused::spmv(math::identity<scalar_type>(), A, *z[j],
+                                    math::zero<scalar_type>(), v_new),
+                                backend::fused::dot(h[0], v_new, *v[0]));
+                        H(j+1, j) = detail::mgs(inner_product, v_new, j+1, v, h);
                     }
+                    for(unsigned k = 0; k <= j; ++k) H(k, j) = h[k];
 
                     backend::axpby(math::inverse(H(j+1, j)), v_new, math::zero<scalar_type>(), v_new);
 

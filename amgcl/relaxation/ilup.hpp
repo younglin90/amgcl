@@ -193,6 +193,15 @@ struct ilup {
         base->apply_pre(A, rhs, x, tmp);
     }
 
+    /// Same as apply_pre() with zero initial guess.
+    template <class Matrix, class VectorRHS, class VectorX, class VectorTMP>
+    void apply_pre_zero(
+            const Matrix &A, const VectorRHS &rhs, VectorX &x, VectorTMP &tmp
+            ) const
+    {
+        base->apply_pre_zero(A, rhs, x, tmp);
+    }
+
     /// \copydoc amgcl::relaxation::damped_jacobi::apply_post
     template <class Matrix, class VectorRHS, class VectorX, class VectorTMP>
     void apply_post(

@@ -40,6 +40,7 @@ THE SOFTWARE.
 #include <vector>
 #include <cmath>
 
+#include <amgcl/backend/fused.hpp>
 #include <amgcl/detail/inverse.hpp>
 #include <amgcl/util.hpp>
 
@@ -159,7 +160,16 @@ class chebyshev {
                 const Matrix &A, const VectorRHS &rhs, VectorX &x, VectorTMP&
                 ) const
         {
-            solve(A, rhs, x);
+            solve(A, rhs, x, false);
+        }
+
+        /// Same as apply_pre() with zero initial guess.
+        template <class Matrix, class VectorRHS, class VectorX, class VectorTMP>
+        void apply_pre_zero(
+                const Matrix &A, const VectorRHS &rhs, VectorX &x, VectorTMP&
+                ) const
+        {
+            solve(A, rhs, x, true);
         }
 
         template <class Matrix, class VectorRHS, class VectorX, class VectorTMP>
@@ -167,14 +177,13 @@ class chebyshev {
                 const Matrix &A, const VectorRHS &rhs, VectorX &x, VectorTMP&
                 ) const
         {
-            solve(A, rhs, x);
+            solve(A, rhs, x, false);
         }
 
         template <class Matrix, class VectorRHS, class VectorX>
         void apply(const Matrix &A, const VectorRHS &rhs, VectorX &x) const
         {
-            backend::clear(x);
-            solve(A, rhs, x);
+            solve(A, rhs, x, true);
         }
 
         size_t bytes() const {
@@ -190,18 +199,16 @@ class chebyshev {
         scalar_type c, d, rho;
 
         template <class Matrix, class VectorB, class VectorX>
-        void solve(const Matrix &A, const VectorB &b, VectorX &x) const
+        void solve(const Matrix &A, const VectorB &b, VectorX &x, bool zero_guess) const
         {
+            namespace fused = backend::fused;
+
             static const scalar_type one  = math::identity<scalar_type>();
             static const scalar_type zero = math::zero<scalar_type>();
 
             scalar_type alpha = zero, beta = zero;
 
             for (unsigned k = 0; k < prm.degree; ++k) {
-                backend::residual(b, A, x, *r);
-
-                if (prm.scale) backend::vmul(one, *M, *r, zero, *r);
-
                 if (prm.kind == 4) {
                     alpha = static_cast<scalar_type>(8 * k + 4) / (static_cast<scalar_type>(2 * k + 3) * rho);
                     beta  = k ? static_cast<scalar_type>(2 * k - 1) / static_cast<scalar_type>(2 * k + 3) : zero;
@@ -216,7 +223,32 @@ class chebyshev {
                     beta  = alpha * d - one;
                 }
 
-                backend::axpby(alpha, *r, beta, *p);
+                if (k == 0 && zero_guess) {
+                    // The residual is equal to b.
+                    if (prm.scale) {
+                        backend::fuse(
+                                fused::vmul(one, *M, b, zero, *r),
+                                fused::axpby(alpha, *r, zero, *p),
+                                fused::axpby(one, *p, zero, x));
+                    } else {
+                        backend::fuse(
+                                fused::axpby(alpha, b, zero, *p),
+                                fused::axpby(one, *p, zero, x));
+                    }
+                    continue;
+                }
+
+                if (prm.scale) {
+                    backend::fuse(
+                            fused::residual(b, A, x, *r),
+                            fused::vmul(one, *M, *r, zero, *r),
+                            fused::axpby(alpha, *r, beta, *p));
+                } else {
+                    backend::fuse(
+                            fused::residual(b, A, x, *r),
+                            fused::axpby(alpha, *r, beta, *p));
+                }
+
                 backend::axpby(one, *p, one, x);
             }
         }

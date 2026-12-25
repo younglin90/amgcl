@@ -46,6 +46,7 @@ THE SOFTWARE.
 #include <amgcl/mpi/relaxation/spai0.hpp>
 #include <amgcl/mpi/util.hpp>
 #include <amgcl/mpi/distributed_matrix.hpp>
+#include <amgcl/relaxation/detail/zero_guess.hpp>
 
 namespace amgcl {
 namespace runtime {
@@ -154,6 +155,47 @@ struct wrapper {
             case runtime::relaxation::type: \
                 A.remote_residual(rhs, x, tmp); \
                 call_apply_pre<amgcl::relaxation::type>(*A.local_backend(), tmp, x, tmp); \
+                break;
+
+            AMGCL_RELAX_DISTR(spai0);
+            AMGCL_RELAX_LOCAL_DISTR(damped_jacobi);
+            AMGCL_RELAX_LOCAL_DISTR(ilu0);
+            AMGCL_RELAX_LOCAL_DISTR(ilu0_chow_patel);
+            AMGCL_RELAX_LOCAL_DISTR(iluk);
+            AMGCL_RELAX_LOCAL_DISTR(ilup);
+            AMGCL_RELAX_LOCAL_DISTR(ilut);
+            AMGCL_RELAX_LOCAL_DISTR(spai1);
+            AMGCL_RELAX_LOCAL_DISTR(chebyshev);
+            AMGCL_RELAX_LOCAL_LOCAL(gauss_seidel);
+
+#undef AMGCL_RELAX_LOCAL_LOCAL
+#undef AMGCL_RELAX_LOCAL_DISTR
+#undef AMGCL_RELAX_DISTR
+
+            default:
+                throw std::invalid_argument("Unsupported relaxation type");
+        }
+    }
+
+    template <class Matrix, class VectorRHS, class VectorX, class VectorTMP>
+    void apply_pre_zero(const Matrix &A, const VectorRHS &rhs, VectorX &x, VectorTMP &tmp) const {
+        switch(r) {
+
+#define AMGCL_RELAX_DISTR(type) \
+            case runtime::relaxation::type: \
+                amgcl::relaxation::detail::apply_pre_zero( \
+                        *static_cast<const amgcl::mpi::relaxation::type<Backend>*>(handle), A, rhs, x, tmp); \
+                break
+
+#define AMGCL_RELAX_LOCAL_DISTR(type) \
+            case runtime::relaxation::type: \
+                call_apply_pre_zero<amgcl::relaxation::type>(A, rhs, x, tmp); \
+                break;
+
+// The values of other processes are equal to zero here.
+#define AMGCL_RELAX_LOCAL_LOCAL(type) \
+            case runtime::relaxation::type: \
+                call_apply_pre_zero<amgcl::relaxation::type>(*A.local_backend(), rhs, x, tmp); \
                 break;
 
             AMGCL_RELAX_DISTR(spai0);
@@ -294,6 +336,27 @@ struct wrapper {
         void
     >::type
     call_apply_pre(const Matrix&, const VectorRHS&, VectorX&, VectorTMP&) const {
+        throw std::logic_error("The relaxation is not supported by the backend");
+    }
+
+    template <template <class> class Relaxation, class Matrix, class VectorRHS, class VectorX, class VectorTMP>
+    typename std::enable_if<
+        backend::relaxation_is_supported<Backend, Relaxation>::value,
+        void
+    >::type
+    call_apply_pre_zero(
+            const Matrix &A, const VectorRHS &rhs, VectorX &x, VectorTMP &tmp) const
+    {
+        amgcl::relaxation::detail::apply_pre_zero(
+                *static_cast<Relaxation<Backend>*>(handle), A, rhs, x, tmp);
+    }
+
+    template <template <class> class Relaxation, class Matrix, class VectorRHS, class VectorX, class VectorTMP>
+    typename std::enable_if<
+        !backend::relaxation_is_supported<Backend, Relaxation>::value,
+        void
+    >::type
+    call_apply_pre_zero(const Matrix&, const VectorRHS&, VectorX&, VectorTMP&) const {
         throw std::logic_error("The relaxation is not supported by the backend");
     }
 

@@ -43,6 +43,7 @@ THE SOFTWARE.
 #include <amgcl/mpi/coarsening/detail/galerkin.hpp>
 #include <amgcl/mpi/direct_solver/skyline_lu.hpp>
 #include <amgcl/mpi/partition/merge.hpp>
+#include <amgcl/relaxation/detail/zero_guess.hpp>
 
 namespace amgcl {
 namespace mpi {
@@ -232,15 +233,14 @@ class amg {
 
         template <class Vec1, class Vec2>
         void cycle(const Vec1 &rhs, Vec2 &&x) const {
-            cycle(levels.begin(), rhs, x);
+            cycle(levels.begin(), rhs, x, /*zero_guess*/false);
         }
 
         template <class Vec1, class Vec2>
         void apply(const Vec1 &rhs, Vec2 &&x) const {
             if (prm.pre_cycles) {
-                backend::clear(x);
                 for(unsigned i = 0; i < prm.pre_cycles; ++i)
-                    cycle(levels.begin(), rhs, x);
+                    cycle(levels.begin(), rhs, x, /*zero_guess*/i == 0);
             } else {
                 backend::copy(rhs, x);
             }
@@ -471,35 +471,51 @@ class amg {
             AMGCL_TOC("move to backend");
         }
 
+        // When zero_guess is set, the input value of x is ignored.
         template <class Vec1, class Vec2>
-        void cycle(level_iterator lvl, const Vec1 &rhs, Vec2 &x) const {
+        void pre_relax(const level &lvl, const Vec1 &rhs, Vec2 &x, bool zero_guess) const
+        {
+            size_t i = 0;
+            if (zero_guess) {
+                if (prm.npre) {
+                    amgcl::relaxation::detail::apply_pre_zero(*lvl.relax, *lvl.A, rhs, x, *lvl.t);
+                    ++i;
+                } else {
+                    backend::clear(x);
+                }
+            }
+            for(; i < prm.npre; ++i) lvl.relax->apply_pre(*lvl.A, rhs, x, *lvl.t);
+        }
+
+        template <class Vec1, class Vec2>
+        void cycle(level_iterator lvl, const Vec1 &rhs, Vec2 &x, bool zero_guess) const {
             level_iterator nxt = lvl, end = levels.end();
             ++nxt;
 
             if (nxt == end) {
                 if (lvl->solve) {
+                    if (zero_guess) backend::clear(x);
+
                     AMGCL_TIC("direct solver");
                     (*lvl->solve)(rhs, x);
                     AMGCL_TOC("direct solver");
                 } else {
                     AMGCL_TIC("relax");
-                    for (size_t i = 0; i < prm.npre;  ++i) lvl->relax->apply_pre(*lvl->A, rhs, x, *lvl->t);
+                    pre_relax(*lvl, rhs, x, zero_guess);
                     for (size_t i = 0; i < prm.npost; ++i) lvl->relax->apply_post(*lvl->A, rhs, x, *lvl->t);
                     AMGCL_TOC("relax");
                 }
             } else {
                 for (size_t j = 0; j < prm.ncycle; ++j) {
                     AMGCL_TIC("relax");
-                    for(size_t i = 0; i < prm.npre; ++i)
-                        lvl->relax->apply_pre(*lvl->A, rhs, x, *lvl->t);
+                    pre_relax(*lvl, rhs, x, zero_guess && j == 0);
                     AMGCL_TOC("relax");
 
                     backend::residual(rhs, *lvl->A, x, *lvl->t);
 
                     backend::spmv(math::identity<scalar_type>(), *lvl->R, *lvl->t, math::zero<scalar_type>(), *nxt->f);
 
-                    backend::clear(*nxt->u);
-                    cycle(nxt, *nxt->f, *nxt->u);
+                    cycle(nxt, *nxt->f, *nxt->u, /*zero_guess*/true);
 
                     backend::spmv(math::identity<scalar_type>(), *lvl->P, *nxt->u, math::identity<scalar_type>(), x);
 

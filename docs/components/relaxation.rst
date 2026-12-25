@@ -4,6 +4,14 @@ Relaxation
 A relaxation method or a smoother is used on each level of the AMG hierarchy
 during solution phase.
 
+The initial guess for the first pre-relaxation sweep of a V-cycle is equal to
+zero, so its residual is equal to the right-hand side. A relaxation class may
+take advantage of this by providing the ``apply_pre_zero(A, rhs, x, tmp)``
+method, which should ignore the input value of ``x``. It is used in place of
+``apply_pre()`` for that sweep, and saves a matrix-vector product (with a halo
+exchange when MPI is used) on each level. The method is optional. All of the
+relaxations below except for Gauss-Seidel provide it.
+
 Damped Jacobi
 -------------
 

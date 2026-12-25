@@ -140,6 +140,15 @@ struct spai1 {
         backend::spmv(math::identity<scalar_type>(), *M, tmp, math::identity<scalar_type>(), x);
     }
 
+    /// Same as apply_pre() with zero initial guess.
+    template <class Matrix, class VectorRHS, class VectorX, class VectorTMP>
+    void apply_pre_zero(
+            const Matrix &, const VectorRHS &rhs, VectorX &x, VectorTMP &
+            ) const
+    {
+        backend::spmv(math::identity<scalar_type>(), *M, rhs, math::zero<scalar_type>(), x);
+    }
+
     /// \copydoc amgcl::relaxation::damped_jacobi::apply_post
     template <class Matrix, class VectorRHS, class VectorX, class VectorTMP>
     void apply_post(
