@@ -86,8 +86,7 @@ struct ptscotch {
         if (!prm.shrink) return false;
 
         communicator comm = A.comm();
-        ptrdiff_t n = A.loc_rows();
-        std::vector<ptrdiff_t> row_dom = comm.exclusive_sum(n);
+        const std::vector<ptrdiff_t> &row_dom = *A.row_partition();
 
         int non_empty = 0;
         ptrdiff_t min_n = std::numeric_limits<ptrdiff_t>::max();

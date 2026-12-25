@@ -96,8 +96,7 @@ struct merge {
         if (!prm.enable) return false;
 
         communicator comm = A.comm();
-        ptrdiff_t n = A.loc_rows();
-        std::vector<ptrdiff_t> row_dom = comm.exclusive_sum(n);
+        const std::vector<ptrdiff_t> &row_dom = *A.row_partition();
 
         int non_empty = 0;
         for(int i = 0; i < comm.size; ++i)
@@ -110,7 +109,7 @@ struct merge {
         communicator comm = A.comm();
         ptrdiff_t nrows = A.loc_rows();
 
-        std::vector<ptrdiff_t> row_dom = comm.exclusive_sum(nrows);
+        const std::vector<ptrdiff_t> &row_dom = *A.row_partition();
         std::vector<ptrdiff_t> col_dom(comm.size + 1, 0);
 
         // Each group of the consecutive non-empty domains is merged into the

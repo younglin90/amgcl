@@ -281,8 +281,10 @@ class amg {
                   f(Backend::create_vector(a->loc_rows(), bprm)),
                   u(Backend::create_vector(a->loc_rows(), bprm))
             {
-                int active = (a->loc_rows() > 0);
-                active_procs = a->comm().reduce(MPI_SUM, active);
+                const std::vector<ptrdiff_t> &rows = *a->row_partition();
+                active_procs = 0;
+                for(size_t i = 1; i < rows.size(); ++i)
+                    if (rows[i] > rows[i-1]) ++active_procs;
 
                 sort_rows(*a);
 
@@ -342,7 +344,7 @@ class amg {
 
                     P  = product(*P, *I);
                     R  = product(*J, *R);
-                    Ac = product(*J, *product(*Ac, *I));
+                    Ac = product(*J, *Ac, *I);
 
                     move_nullspace(C, *I, 0);
                     AMGCL_TOC("partition");

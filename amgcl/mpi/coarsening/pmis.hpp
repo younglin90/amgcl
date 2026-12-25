@@ -98,7 +98,7 @@ struct pmis {
             conn = conn_strength(A, prm.eps_strong);
 
             ptrdiff_t naggr = aggregates(*conn, state, owner);
-            p_tent = tentative_prolongation(A.comm(), n, naggr, state, owner);
+            p_tent = tentative_prolongation(A, naggr, state, owner);
         } else {
             typedef typename math::scalar_of<value_type>::type scalar;
             typedef backend::builtin<scalar> sbackend;
@@ -120,7 +120,7 @@ struct pmis {
             ptrdiff_t naggr = aggregates(*conn_pw, state_pw, owner_pw);
 
             conn = std::make_shared< distributed_matrix<bool_backend> >(
-                    A.comm(),
+                    A.comm(), A.row_partition(), A.col_partition(),
                     expand_conn(*A.local(),  *A_pw.local(),  *conn_pw->local(),  prm.block_size),
                     expand_conn(*A.remote(), *A_pw.remote(), *conn_pw->remote(), prm.block_size)
                     );
@@ -137,7 +137,7 @@ struct pmis {
                 }
             }
 
-            p_tent = tentative_prolongation(A.comm(), n, naggr * prm.block_size, state, owner);
+            p_tent = tentative_prolongation(A, naggr * prm.block_size, state, owner);
         }
     }
 
@@ -321,7 +321,8 @@ struct pmis {
         }
         AMGCL_TOC("compute");
 
-        return std::make_shared< distributed_matrix<bool_backend> >(A.comm(), s_loc, s_rem);
+        return std::make_shared< distributed_matrix<bool_backend> >(
+                A.comm(), A.row_partition(), A.col_partition(), s_loc, s_rem);
     }
 
     template <class B>
@@ -403,7 +404,7 @@ struct pmis {
         AMGCL_TOC("conn_strength");
 
         return std::make_shared< distributed_matrix<bool_backend> >(
-                A.comm(), s_loc, s_rem);
+                A.comm(), A.row_partition(), A.col_partition(), s_loc, s_rem);
     }
 
     ptrdiff_t aggregates(
@@ -707,9 +708,13 @@ struct pmis {
     }
 
     std::shared_ptr<matrix>
-    tentative_prolongation(communicator comm, ptrdiff_t n, ptrdiff_t naggr,
+    tentative_prolongation(const matrix &A, ptrdiff_t naggr,
             std::vector<ptrdiff_t> &state, std::vector<int> &owner)
     {
+        communicator comm = A.comm();
+        const ptrdiff_t n = A.loc_rows();
+        partition_ptr columns;
+
         auto p_loc = std::make_shared<build_matrix>();
         auto p_rem = std::make_shared<build_matrix>();
         build_matrix &P_loc = *p_loc;
@@ -720,7 +725,7 @@ struct pmis {
         if (int null_cols = prm.nullspace.cols) {
             ptrdiff_t nba = naggr / prm.block_size;
 
-            std::vector<ptrdiff_t> fdom = comm.exclusive_sum(n);
+            const std::vector<ptrdiff_t> &fdom = *A.row_partition();
             std::vector<ptrdiff_t> cdom = comm.exclusive_sum(naggr);
 
             std::vector<int> scounts(comm.size, 0);
@@ -970,7 +975,8 @@ struct pmis {
 
             std::swap(prm.nullspace.B, Bnew);
         } else {
-            std::vector<ptrdiff_t> dom = comm.exclusive_sum(naggr);
+            columns = make_partition(comm, naggr);
+            const std::vector<ptrdiff_t> &dom = *columns;
 
             P_loc.set_size(n, naggr, true);
             P_rem.set_size(n, 0, true);
@@ -1006,7 +1012,9 @@ struct pmis {
         }
         AMGCL_TOC("tentative prolongation");
 
-        return std::make_shared<matrix>(comm, p_loc, p_rem);
+        if (!columns) columns = make_partition(comm, p_loc->ncols);
+
+        return std::make_shared<matrix>(comm, A.row_partition(), columns, p_loc, p_rem);
     }
 
     template <class pw_matrix>

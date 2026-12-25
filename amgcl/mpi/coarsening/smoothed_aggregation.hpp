@@ -105,7 +105,6 @@ struct smoothed_aggregation {
         pmis<Backend> aggr(A, prm.aggr);
         prm.aggr.eps_strong *= 0.5;
 
-        communicator comm = A.comm();
         const build_matrix &A_loc = *A.local();
         const build_matrix &A_rem = *A.remote();
 
@@ -179,7 +178,9 @@ struct smoothed_aggregation {
             }
         }
 
-        auto Af = std::make_shared<DM>(comm, af_loc, af_rem);
+        auto Af = std::make_shared<DM>(A.row_partition(),
+                std::make_shared< comm_pattern<Backend> >(aggr.conn->cpat()),
+                aggr.conn->glob_nonzeros(), af_loc, af_rem);
         AMGCL_TOC("filtered matrix");
 
         // 5. Smooth tentative prolongation with the filtered matrix.
@@ -197,7 +198,7 @@ struct smoothed_aggregation {
             const distributed_matrix<Backend> &R
             ) const
     {
-        return amgcl::coarsening::detail::galerkin(A, P, R);
+        return detail::galerkin(A, P, R);
     }
 
     /// Same as above, but reuses the sparsity patterns saved in the workspace.

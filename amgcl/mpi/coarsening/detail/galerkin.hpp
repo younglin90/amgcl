@@ -45,6 +45,17 @@ namespace mpi {
 namespace coarsening {
 namespace detail {
 
+/// Distributed Galerkin operator.
+template <class Backend>
+std::shared_ptr< distributed_matrix<Backend> > galerkin(
+        const distributed_matrix<Backend> &A,
+        const distributed_matrix<Backend> &P,
+        const distributed_matrix<Backend> &R
+        )
+{
+    return product(R, A, P);
+}
+
 /// Results of the previous distributed Galerkin product.
 /**
  * Allows to skip the symbolic part of the products, and to exchange only the
@@ -105,6 +116,8 @@ class galerkin_workspace {
         std::vector<ptrdiff_t> c_ghost;
         ptrdiff_t c_cols;
         std::shared_ptr<CommPattern> c_pat;
+        partition_ptr c_row_part, c_col_part;
+        ptrdiff_t c_nonzeros;
 
         static const int tag_ap = 6001;
 
@@ -338,6 +351,8 @@ class galerkin_workspace {
             c = backend::product(r, ap);
             backend::sort_rows(*c);
             c_pat.reset();
+            c_row_part = R.row_partition();
+            c_col_part = P.col_partition();
             ready = true;
         }
 
@@ -373,10 +388,12 @@ class galerkin_workspace {
                     G->col[k] = c_ghost[c->col[j] - c_cols];
             }
 
-            if (!c_pat)
-                c_pat = std::make_shared<CommPattern>(comm, c_cols, G->nnz, G->col);
+            if (!c_pat) {
+                c_nonzeros = c->nnz;
+                c_pat = std::make_shared<CommPattern>(comm, c_col_part, G->nnz, G->col, &c_nonzeros);
+            }
 
-            return std::make_shared<matrix>(comm, L, G, c_pat);
+            return std::make_shared<matrix>(c_row_part, c_pat, c_nonzeros, L, G);
         }
 };
 
