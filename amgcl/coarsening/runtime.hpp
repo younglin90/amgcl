@@ -43,6 +43,7 @@ THE SOFTWARE.
 
 #include <amgcl/util.hpp>
 #include <amgcl/backend/interface.hpp>
+#include <amgcl/backend/detail/setup.hpp>
 #include <amgcl/coarsening/ruge_stuben.hpp>
 #include <amgcl/coarsening/lair.hpp>
 #include <amgcl/coarsening/aggregation.hpp>
@@ -296,7 +297,8 @@ struct wrapper {
             >
     >::type
     make_operators(const Matrix &A) const {
-        return static_cast<Coarsening<Backend>*>(handle)->transfer_operators(A);
+        return backend::setup_ops<Matrix>::transfer_operators(
+                *static_cast<Coarsening<Backend>*>(handle), A);
     }
 
     template <template <class> class Coarsening, class Matrix>

@@ -230,23 +230,26 @@ class cuda_matrix {
     public:
         typedef real value_type;
 
+        typedef device_csr<real, Col, Ptr> storage;
+
         cuda_matrix(
                 size_t n, size_t m,
-                const ptrdiff_t *p_ptr,
-                const ptrdiff_t *p_col,
-                const real      *p_val,
+                const ptrdiff_t *ptr,
+                const ptrdiff_t *col,
+                const real      *val,
                 cusparseHandle_t handle
                 )
-            : nrows(n), ncols(m), nnz(p_ptr[n]), handle(handle),
-              ptr(p_ptr, p_ptr + n + 1), col(p_col, p_col + nnz), val(p_val, p_val + nnz)
-        {
-              detail::check_index_range<Col, Ptr>(ncols, nnz);
+            : cuda_matrix(std::make_shared<storage>(n, m, ptr[n], ptr, col, val), handle)
+        { }
 
-              desc.reset(
-                      detail::cuda_matrix_description(nrows, ncols, nnz, ptr, col, val),
+        /// The matrix refers to the data in \p A instead of copying it.
+        cuda_matrix(std::shared_ptr<storage> A, cusparseHandle_t handle)
+            : A(A), handle(handle),
+              desc(
+                      detail::cuda_matrix_description(A->nrows, A->ncols, A->nnz, A->ptr, A->col, A->val),
                       backend::detail::cuda_deleter()
-                      );
-        }
+                  )
+        { }
 
         void spmv(
                 real alpha, thrust::device_vector<real> const &x,
@@ -327,28 +330,19 @@ class cuda_matrix {
                 thrust::device_vector<Z> &z
                 ) const
         {
-            detail::csr_apply<1>(nrows, ptr, col, val, alpha, x, beta, w, z);
+            detail::csr_apply<1>(A->nrows, A->ptr, A->col, A->val, alpha, x, beta, w, z);
         }
 
-        size_t rows()     const { return nrows; }
-        size_t cols()     const { return ncols; }
-        size_t nonzeros() const { return nnz;   }
-        size_t bytes()    const {
-            return
-                sizeof(Ptr)  * (nrows + 1) +
-                sizeof(Col)  * nnz +
-                sizeof(real) * nnz;
-        }
+        size_t rows()     const { return A->nrows; }
+        size_t cols()     const { return A->ncols; }
+        size_t nonzeros() const { return A->nnz;   }
+        size_t bytes()    const { return A->bytes(); }
     private:
-        size_t nrows, ncols, nnz;
+        std::shared_ptr<storage> A;
 
         cusparseHandle_t handle;
 
         std::shared_ptr<std::remove_pointer<cusparseSpMatDescr_t>::type> desc;
-
-        thrust::device_vector<Ptr>  ptr;
-        thrust::device_vector<Col>  col;
-        thrust::device_vector<real> val;
 
         mutable thrust::device_vector<char> buf;
         mutable bool ready_for_spmv = false;
@@ -577,6 +571,24 @@ struct cuda {
         return copy_matrix(*A, prm, std::integral_constant<bool, math::static_rows<real>::value == 1>());
     }
 
+#if CUDART_VERSION >= 11000
+    /// Create matrix that refers to the data already residing on the device.
+    static std::shared_ptr<matrix>
+    copy_matrix(std::shared_ptr< device_csr<real, Col, Ptr> > A, const params &prm)
+    {
+        auto M = share_matrix(A, prm, std::integral_constant<bool, math::static_rows<real>::value == 1>());
+        A->view = M;
+        return M;
+    }
+#endif
+
+    /// Vector that already resides on the device.
+    static std::shared_ptr<matrix_diagonal>
+    copy_vector(std::shared_ptr<matrix_diagonal> x, const params&)
+    {
+        return x;
+    }
+
     /// Copy vector from the host memory.
     template <class T>
     static std::shared_ptr<typename detail::host_to_device<T>::type>
@@ -658,6 +670,18 @@ struct cuda {
         copy_matrix(const typename builtin<real>::matrix &A, const params&, std::false_type) {
             return std::make_shared<matrix>(A);
         }
+
+#if CUDART_VERSION >= 11000
+        static std::shared_ptr<matrix>
+        share_matrix(std::shared_ptr< device_csr<real, Col, Ptr> > A, const params &prm, std::true_type) {
+            return std::make_shared<matrix>(A, prm.cusparse_handle);
+        }
+
+        static std::shared_ptr<matrix>
+        share_matrix(std::shared_ptr< device_csr<real, Col, Ptr> > A, const params&, std::false_type) {
+            return std::make_shared<matrix>(A);
+        }
+#endif
 };
 
 template <typename T1, class D1, typename T2, class D2, typename C, typename P>

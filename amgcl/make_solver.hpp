@@ -113,6 +113,19 @@ class make_solver : public amgcl::detail::non_copyable {
             S(backend::rows(*A), prm.solver, bprm)
         {}
 
+        // Same as above for the matrices in the internal format of the
+        // preconditioner, when that differs from the one of the solver.
+        template <class Matrix>
+        make_solver(
+                std::shared_ptr<Matrix> A,
+                const params &prm = params(),
+                const backend_params &bprm = backend_params()
+                ) :
+            prm(prm), n(backend::rows(*A)),
+            P(A, prm.precond, bprm),
+            S(backend::rows(*A), prm.solver, bprm)
+        {}
+
         /** Computes the solution for the given system matrix \p A and the
          * right-hand side \p rhs.  Returns the number of iterations made and
          * the achieved residual as a ``std::tuple``. The solution vector

@@ -37,6 +37,7 @@ THE SOFTWARE.
 #include <memory>
 
 #include <amgcl/backend/builtin.hpp>
+#include <amgcl/backend/detail/setup.hpp>
 #include <amgcl/solver/detail/default_inner_product.hpp>
 #include <amgcl/coarsening/detail/galerkin.hpp>
 #include <amgcl/util.hpp>
@@ -77,10 +78,16 @@ class amg {
         typedef typename Backend::matrix     matrix;
         typedef typename Backend::vector     vector;
 
-        typedef Coarsening<Backend>            coarsening_type;
-        typedef Relax<Backend>                 relax_type;
+        typedef backend::setup_traits<Backend>        setup_traits;
+        typedef typename setup_traits::solve_backend  solve_backend;
 
-        typedef typename backend::builtin<value_type, col_type, ptr_type>::matrix build_matrix;
+        typedef Coarsening<solve_backend>      coarsening_type;
+        typedef Relax<solve_backend>           relax_type;
+
+        /// The matrix the hierarchy is built from.
+        /** Resides in the host memory unless overridden by the backend. */
+        typedef typename setup_traits::matrix         build_matrix;
+        typedef backend::setup_ops<build_matrix>      setup_ops;
 
         typedef typename math::scalar_of<value_type>::type scalar_type;
 
@@ -141,7 +148,7 @@ class amg {
                 direct_coarse(true),
                 max_levels( std::numeric_limits<unsigned>::max() ),
                 npre(1), npost(1), ncycle(1), pre_cycles(1),
-                allow_rebuild(std::is_same<matrix, build_matrix>::value)
+                allow_rebuild(setup_traits::shares_matrices)
             {}
 
 #ifndef AMGCL_NO_BOOST
@@ -200,7 +207,7 @@ class amg {
                 const backend_params &bprm = backend_params()
            ) : prm(p)
         {
-            auto A = std::make_shared<build_matrix>(M);
+            auto A = setup_ops::create_matrix(M);
             sort_rows(*A);
 
             do_init(A, bprm);
@@ -228,6 +235,25 @@ class amg {
             do_init(A, bprm);
         }
 
+        /// Builds the AMG hierarchy for the system matrix.
+        /**
+         * Used when the type of the matrix differs from build_matrix, for
+         * example when a matrix in the host memory is given to a backend that
+         * performs the setup on the device. The matrix is copied.
+         */
+        template <class Matrix>
+        amg(
+                std::shared_ptr<Matrix> M,
+                const params &p = params(),
+                const backend_params &bprm = backend_params()
+           ) : prm(p)
+        {
+            auto A = setup_ops::create_matrix(*M);
+            sort_rows(*A);
+
+            do_init(A, bprm);
+        }
+
         /// Rebuild the hierarchy using the new system matrix.
         /**
          * This requires for prm.allow_rebuild to be set. The transfer
@@ -239,7 +265,7 @@ class amg {
                 const backend_params &bprm = backend_params()
                 )
         {
-            auto A = std::make_shared<build_matrix>(M);
+            auto A = setup_ops::create_matrix(M);
             sort_rows(*A);
             rebuild(A, bprm);
         }
@@ -268,6 +294,17 @@ class amg {
                 A = level.rebuild(A, C, prm, bprm);
             }
             AMGCL_TOC("rebuild");
+        }
+
+        /// Rebuild the hierarchy using the new system matrix.
+        /** The matrix is copied, since its type differs from build_matrix. */
+        template <class Matrix>
+        void rebuild(
+                std::shared_ptr<Matrix> M,
+                const backend_params &bprm = backend_params()
+                )
+        {
+            rebuild(*M, bprm);
         }
 
         /// Performs single V-cycle for the given right-hand side and solution.
@@ -367,7 +404,7 @@ class amg {
                 AMGCL_TOC("move to backend");
 
                 AMGCL_TIC("relaxation");
-                relax = std::make_shared<relax_type>(*A, prm.relax, bprm);
+                relax = setup_ops::template create_relaxation<relax_type>(*A, prm.relax, bprm);
                 AMGCL_TOC("relaxation");
             }
 
@@ -380,7 +417,7 @@ class amg {
                 std::shared_ptr<build_matrix> P, R;
 
                 try {
-                    std::tie(P, R) = C.transfer_operators(*A);
+                    std::tie(P, R) = setup_ops::transfer_operators(C, *A);
                 } catch(error::empty_level) {
                     AMGCL_TOC("transfer operators");
                     return std::shared_ptr<build_matrix>();
@@ -418,7 +455,7 @@ class amg {
                 u = Backend::create_vector(m_rows, bprm);
                 f = Backend::create_vector(m_rows, bprm);
 
-                solve = Backend::create_solver(A, bprm);
+                solve = setup_ops::template create_solver<Backend>(A, bprm);
                 if (single_level)
                     this->A = Backend::copy_matrix(A, bprm);
             }
@@ -438,13 +475,13 @@ class amg {
 
                 if(relax) {
                     AMGCL_TIC("relaxation");
-                    relax = std::make_shared<relax_type>(*A, prm.relax, bprm);
+                    relax = setup_ops::template create_relaxation<relax_type>(*A, prm.relax, bprm);
                     AMGCL_TOC("relaxation");
                 }
 
                 if (solve) {
                     AMGCL_TIC("coarsest level");
-                    solve = Backend::create_solver(A, bprm);
+                    solve = setup_ops::template create_solver<Backend>(A, bprm);
                     AMGCL_TOC("coarsest level");
                 }
 

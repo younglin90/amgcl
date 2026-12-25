@@ -38,6 +38,35 @@ THE SOFTWARE.
 namespace amgcl {
 namespace relaxation {
 
+/// Computes the diagonal approximation to the inverse of the matrix.
+template <class Matrix>
+std::shared_ptr< backend::numa_vector<typename backend::value_type<Matrix>::type> >
+spai0_diagonal(const Matrix &A)
+{
+    typedef typename backend::value_type<Matrix>::type value_type;
+    typedef typename math::scalar_of<value_type>::type scalar_type;
+
+    const size_t n = backend::rows(A);
+    auto m = std::make_shared< backend::numa_vector<value_type> >(n, false);
+
+#pragma omp parallel for
+    for(ptrdiff_t i = 0; i < static_cast<ptrdiff_t>(n); ++i) {
+        value_type  num = math::zero<value_type>();
+        scalar_type den = math::zero<scalar_type>();
+
+        for(auto a = backend::row_begin(A, i); a; ++a) {
+            value_type v = a.value();
+            scalar_type norm_v = math::norm(v);
+            den += norm_v * norm_v;
+            if (a.col() == i) num += v;
+        }
+
+        (*m)[i] = math::inverse(den) * num;
+    }
+
+    return m;
+}
+
 /// Sparse approximate interface smoother.
 /**
  * The inverse matrix is approximated with diagonal matrix.
@@ -59,26 +88,7 @@ struct spai0 {
     template <class Matrix>
     spai0( const Matrix &A, const params &, const typename Backend::params &backend_prm)
     {
-        const size_t n = rows(A);
-
-        auto m = std::make_shared< backend::numa_vector<value_type> >(n, false);
-
-#pragma omp parallel for
-        for(ptrdiff_t i = 0; i < static_cast<ptrdiff_t>(n); ++i) {
-            value_type  num = math::zero<value_type>();
-            scalar_type den = math::zero<scalar_type>();
-
-            for(auto a = backend::row_begin(A, i); a; ++a) {
-                value_type v = a.value();
-                scalar_type norm_v = math::norm(v);
-                den += norm_v * norm_v;
-                if (a.col() == i) num += v;
-            }
-
-            (*m)[i] = math::inverse(den) * num;
-        }
-
-        M = Backend::copy_vector(m, backend_prm);
+        M = Backend::copy_vector(spai0_diagonal(A), backend_prm);
     }
 
     /// \copydoc amgcl::relaxation::damped_jacobi::apply_pre

@@ -33,6 +33,7 @@ THE SOFTWARE.
 
 #include <memory>
 #include <amgcl/backend/builtin.hpp>
+#include <amgcl/backend/detail/setup.hpp>
 #include <amgcl/util.hpp>
 
 namespace amgcl {
@@ -48,7 +49,7 @@ class dummy {
         typedef typename Backend::value_type value_type;
         typedef typename Backend::col_type col_type;
         typedef typename Backend::ptr_type ptr_type;
-        typedef typename backend::builtin<value_type, col_type, ptr_type>::matrix build_matrix;
+        typedef typename backend::setup_traits<Backend>::matrix build_matrix;
 
         typedef amgcl::detail::empty_params params;
         typedef typename Backend::params backend_params;
@@ -59,7 +60,7 @@ class dummy {
                 const params& = params(),
                 const backend_params &bprm = backend_params()
                 )
-            : A(Backend::copy_matrix(std::make_shared<build_matrix>(M), bprm))
+            : A(Backend::copy_matrix(backend::setup_ops<build_matrix>::create_matrix(M), bprm))
         {
         }
 

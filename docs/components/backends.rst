@@ -172,6 +172,94 @@ AMD HIP backend
 .. _hipSPARSE: https://rocm.docs.amd.com/projects/hipSPARSE/
 .. _hipcc: https://rocm.docs.amd.com/projects/HIPCC/
 
+AMG setup on the GPU
+--------------------
+
+.. cpp:class:: template <class Backend> amgcl::backend::device_setup
+
+   Include ``<amgcl/backend/device_setup.hpp>`` after the header of the backend.
+
+   By default, the AMG hierarchy is constructed on the CPU and is then moved to
+   the GPU. This adapter for the :cpp:class:`amgcl::backend::cuda` and
+   :cpp:class:`amgcl::backend::hip` backends constructs the hierarchy in the GPU
+   memory instead. The adapter should be used as the backend of the
+   preconditioner. The iterative solver uses the original backend:
+
+   .. code-block:: cpp
+
+      #include <amgcl/backend/cuda.hpp>
+      #include <amgcl/backend/device_setup.hpp>
+
+      typedef amgcl::backend::cuda<double> Backend;
+      typedef amgcl::make_solver<
+          amgcl::amg<
+              amgcl::backend::device_setup<Backend>,
+              amgcl::coarsening::smoothed_aggregation,
+              amgcl::relaxation::spai0
+              >,
+          amgcl::solver::cg<Backend>
+          > Solver;
+
+   The scalar and block value types, mixed precision, and the runtime interface
+   are supported. The following components have GPU implementations:
+
+   =============================  ==============================================
+   Component                      Implementation
+   =============================  ==============================================
+   Aggregates                     On the GPU, unless ``aggr.block_size`` is
+                                  greater than one, or near nullspace vectors are
+                                  provided
+   ``smoothed_aggregation``       On the GPU
+   ``aggregation``                On the GPU
+   Other coarsenings              The transfer operators are constructed on the
+                                  CPU
+   Galerkin operator              On the GPU for all coarsenings
+   ``spai0``, ``damped_jacobi``,  On the GPU
+   ``chebyshev``
+   Other relaxations              On the CPU
+   Direct solver                  See ``DirectSolver`` parameter of the backend
+   =============================  ==============================================
+
+   The components that are not available on the GPU are transparently
+   constructed on the CPU, which involves moving the matrices between the CPU
+   and the GPU.
+
+   The greedy aggregation algorithm used on the CPU is sequential. The GPU
+   version builds the aggregates around the nodes of a distance-2 maximal
+   independent set [BeDO12]_. The number of iterations and the operator
+   complexity are about the same as those of the CPU version when the unknowns
+   are numbered in an arbitrary order. The CPU version may need
+   fewer iterations on structured grids with the lexicographical numbering,
+   especially for anisotropic problems.
+
+   The matrix may be provided in any format supported by AMGCL, in which case it
+   is copied to the GPU. If the matrix has been assembled on the GPU already, a
+   shared pointer to ``amgcl::backend::device_csr<double>`` may be used to avoid
+   the copy. The columns should be sorted within each of the rows, and the
+   matrix should not be modified while the solver is in use:
+
+   .. code-block:: cpp
+
+      thrust::device_vector<int>    ptr, col;
+      thrust::device_vector<double> val;
+
+      auto A = std::make_shared<amgcl::backend::device_csr<double>>(
+          n, n, val.size(), ptr.begin(), col.begin(), val.begin());
+
+      Solver solve(A, prm, bprm);
+
+   The hierarchy may be quickly updated for a new matrix with
+   ``solve.precond().rebuild(A, bprm)``. The transfer operators and the sparsity
+   patterns are reused in this case. The matrices are not duplicated for this
+   purpose, so that ``precond.allow_rebuild`` is enabled by default.
+
+   The adapter requires CUDA 11 or later. It is not supported by the distributed
+   (MPI) solvers.
+
+.. [BeDO12] Bell, Nathan, Steven Dalton, and Luke N. Olson. "Exposing
+   fine-grained parallelism in algebraic multigrid methods." SIAM Journal on
+   Scientific Computing 34.4 (2012): C123-C152.
+
 VexCL backend
 -------------
 

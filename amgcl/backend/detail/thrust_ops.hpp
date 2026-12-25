@@ -164,6 +164,80 @@ struct block_diagonal_kernel {
 
 } // namespace detail
 
+/// CSR matrix in the device memory.
+/**
+ * Holds the data of the backend matrices. This is also the matrix the hierarchy
+ * is built from when the setup is performed on the device, see
+ * amgcl/backend/device_setup.hpp. The blocks are stored as N * N consecutive
+ * scalars in the row-major order.
+ */
+template <typename real, typename Col = int, typename Ptr = Col>
+struct device_csr {
+    typedef real value_type;
+    typedef Col  col_type;
+    typedef Ptr  ptr_type;
+
+    typedef typename math::scalar_of<real>::type scalar_type;
+    static const int block_size = math::static_rows<real>::value;
+
+    size_t nrows, ncols, nnz;
+
+    thrust::device_vector<Ptr>         ptr;
+    thrust::device_vector<Col>         col;
+    thrust::device_vector<scalar_type> val;
+
+    // The backend matrix that uses this storage (if any).
+    std::weak_ptr<void> view;
+
+    device_csr() : nrows(0), ncols(0), nnz(0) {}
+
+    /// Copies the data. The iterators may point to either the host or the device memory.
+    /** The values are given as scalars, that is, there are nnz * N * N of them. */
+    template <class PtrIter, class ColIter, class ValIter>
+    device_csr(size_t nrows, size_t ncols, size_t nnz, PtrIter ptr, ColIter col, ValIter val)
+        : nrows(nrows), ncols(ncols), nnz(nnz),
+          ptr(ptr, ptr + nrows + 1), col(col, col + nnz),
+          val(val, val + nnz * block_size * block_size)
+    {
+        detail::check_index_range<Col, Ptr>(ncols, nnz);
+    }
+
+    /// Copies the matrix from the builtin backend.
+    template <typename C, typename P>
+    explicit device_csr(const crs<real, C, P> &A)
+        : device_csr(A.nrows, A.ncols, A.nnz, A.ptr, A.col,
+                reinterpret_cast<const scalar_type*>(A.val))
+    {}
+
+    // The copy owns its data, so the backend matrix does not refer to it.
+    device_csr(const device_csr &A)
+        : nrows(A.nrows), ncols(A.ncols), nnz(A.nnz),
+          ptr(A.ptr), col(A.col), val(A.val)
+    {}
+
+    device_csr& operator=(const device_csr&) = delete;
+
+    /// Copies the matrix to the builtin backend.
+    std::shared_ptr< typename builtin<real>::matrix > to_host() const {
+        auto A = std::make_shared< typename builtin<real>::matrix >();
+        A->set_size(nrows, ncols);
+        thrust::copy(ptr.begin(), ptr.end(), A->ptr);
+        A->set_nonzeros(nnz);
+        thrust::copy(col.begin(), col.end(), A->col);
+        thrust::copy(val.begin(), val.end(), reinterpret_cast<scalar_type*>(A->val));
+        return A;
+    }
+
+    size_t rows()     const { return nrows; }
+    size_t cols()     const { return ncols; }
+    size_t nonzeros() const { return nnz;   }
+    size_t bytes()    const {
+        return sizeof(Ptr) * ptr.size()
+             + sizeof(Col) * col.size()
+             + sizeof(scalar_type) * val.size();
+    }
+};
+
 /// Block-valued CSR matrix in the device memory.
 template <typename Block, typename Col, typename Ptr>
 class device_block_matrix {
@@ -176,18 +250,12 @@ class device_block_matrix {
         typedef typename math::scalar_of<Block>::type scalar_type;
         static const int block_size = math::static_rows<Block>::value;
 
+        typedef device_csr<Block, Col, Ptr> storage;
+
+        device_block_matrix(std::shared_ptr<storage> A) : A(A) {}
+
         template <class Matrix>
-        device_block_matrix(const Matrix &A)
-            : nrows(backend::rows(A)), ncols(backend::cols(A)), nnz(backend::nonzeros(A))
-        {
-            detail::check_index_range<Col, Ptr>(ncols, nnz);
-
-            const scalar_type *v = reinterpret_cast<const scalar_type*>(A.val);
-
-            ptr.assign(A.ptr, A.ptr + nrows + 1);
-            col.assign(A.col, A.col + nnz);
-            val.assign(v, v + nnz * block_size * block_size);
-        }
+        device_block_matrix(const Matrix &A) : A(std::make_shared<storage>(A)) {}
 
         /// z = alpha * A * x + beta * w
         template <typename X, typename W, typename Z>
@@ -197,24 +265,15 @@ class device_block_matrix {
                 thrust::device_vector<Z> &z
                 ) const
         {
-            detail::csr_apply<block_size>(nrows, ptr, col, val, alpha, x, beta, w, z);
+            detail::csr_apply<block_size>(A->nrows, A->ptr, A->col, A->val, alpha, x, beta, w, z);
         }
 
-        size_t rows()     const { return nrows; }
-        size_t cols()     const { return ncols; }
-        size_t nonzeros() const { return nnz;   }
-        size_t bytes()    const {
-            return sizeof(Ptr) * ptr.size()
-                 + sizeof(Col) * col.size()
-                 + sizeof(scalar_type) * val.size();
-        }
-
+        size_t rows()     const { return A->nrows; }
+        size_t cols()     const { return A->ncols; }
+        size_t nonzeros() const { return A->nnz;   }
+        size_t bytes()    const { return A->bytes(); }
     private:
-        size_t nrows, ncols, nnz;
-
-        thrust::device_vector<Ptr> ptr;
-        thrust::device_vector<Col> col;
-        thrust::device_vector<scalar_type> val;
+        std::shared_ptr<storage> A;
 };
 
 /// Block-diagonal matrix in the device memory.
@@ -232,6 +291,8 @@ struct device_block_diagonal {
                 reinterpret_cast<const scalar_type*>(d) + n * block_size * block_size
                 )
     {}
+
+    explicit device_block_diagonal(size_t n) : val(n * block_size * block_size) {}
 
     size_t size()  const { return val.size() / (block_size * block_size); }
     size_t bytes() const { return val.size() * sizeof(scalar_type); }
