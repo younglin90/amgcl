@@ -124,6 +124,17 @@ parameters:
          if :math:`\frac{a_{ij}^2}{a_{ii}a_{jj}} > \varepsilon_{strong}` with
          fixed :math:`0 < \varepsilon_{strong} < 1`.
 
+      .. cpp:member:: bool parallel = false
+
+         Find the aggregates in parallel. The variables are split into wide
+         blocks, and each of the blocks is aggregated separately. This makes the
+         setup faster, but the aggregates are not the same as in the serial
+         version: there are slightly more of them, and the number of iterations
+         may change. The aggregates are the same for any number of OpenMP threads
+         above one. The serial version is used with a single thread, for small
+         matrices, and when the connected variables are numbered far from each
+         other.
+
       .. cpp:member:: int block_size = 1
 
          The block size in case the system matrix has a block structure.
