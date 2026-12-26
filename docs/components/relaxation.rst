@@ -133,12 +133,14 @@ algorithm are defined as follows:
 
    For the builtin OpenMP backend the incomplete triangular
    factors are solved using the OpenMP-parallel level scheduling
-   approach. For the GPGPU backends, the triangular factors are solved
+   approach. When the levels are too small to be split between the threads
+   (this is common for coarse levels of the AMG hierarchy), the factors are
+   solved by a single thread. For the GPGPU backends, the triangular factors are solved
    approximately, using multiple damped Jacobi iterations [ChPa15]_.
 
    .. cpp:class:: params
 
-      .. cpp:member:: bool serial = false
+      .. cpp:member:: bool serial = (number of threads < 4)
 
          Use the serial version of the algorithm. This parameter is only
          used with the :cpp:class:`amgcl::backend::builtin` backend.
@@ -163,6 +165,10 @@ ILU0
    The incomplete LU factorization with zero fill-in [Saad03]_. The zero
    pattern for the triangular factors :math:`L` and :math:`U` is taken to be
    exactly the zero pattern of the system matrix :math:`A`.
+
+   With OpenMP, the factorization is parallelized using the level scheduling
+   approach when that is expected to pay off. The factors do not depend on the
+   number of threads.
 
    .. cpp:class:: params
 
