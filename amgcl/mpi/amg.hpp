@@ -109,7 +109,10 @@ class amg {
             /// Number of cycles to make as part of preconditioning.
             unsigned pre_cycles;
 
-            /// Keep matrices in internal format to allow for quick rebuild of the hierarchy
+            /// Keep matrices in internal format to allow for quick rebuild of the hierarchy.
+            /**
+             * The products needed for the coarse matrices are stored as well.
+             */
             bool allow_rebuild;
 
             params() :
@@ -261,8 +264,8 @@ class amg {
 
             std::shared_ptr<matrix>       A, P, R;
 
-            // Sparsity patterns of the coarse operator. Filled during the
-            // first rebuild, so nothing is stored if rebuild() is not used.
+            // Sparsity patterns of the coarse operator. Filled during the setup
+            // when prm.allow_rebuild is set, and are not stored otherwise.
             coarsening::detail::galerkin_workspace<Backend> rap;
 
             std::shared_ptr<vector>       f, u, t;
@@ -331,7 +334,9 @@ class amg {
                 }
 
                 AMGCL_TIC("coarse operator");
-                auto Ac = C.coarse_operator(*A, *P, *R);
+                auto Ac = prm.allow_rebuild
+                    ? rebuild_coarse(C, *A, *P, *R, rap, 0)
+                    : C.coarse_operator(*A, *P, *R);
                 AMGCL_TOC("coarse operator");
 
                 // The direct solver takes care of the data distribution itself.
@@ -345,6 +350,10 @@ class amg {
                     P  = product(*P, *I);
                     R  = product(*J, *R);
                     Ac = product(*J, *Ac, *I);
+
+                    // The transfer operators have changed. This is usually done on
+                    // small levels, so let the first rebuild fill it again.
+                    rap = coarsening::detail::galerkin_workspace<Backend>();
 
                     move_nullspace(C, *I, 0);
                     AMGCL_TOC("partition");

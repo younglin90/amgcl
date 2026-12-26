@@ -86,7 +86,7 @@ class galerkin_workspace {
             // All processes should take the same path.
             int valid = ready && update(A);
             if (comm.reduce(MPI_MIN, valid)) {
-                valid = backend::spgemm_numeric(a, p, *x);
+                valid = backend::spgemm_numeric(a, p, x);
                 exchange_values();
                 valid = backend::spgemm_numeric(r, ap, *c) && valid;
                 valid = comm.reduce(MPI_MIN, valid);
@@ -104,7 +104,8 @@ class galerkin_workspace {
         // ghosts, and local columns followed by the ghost columns.
         bool ready = false;
         build_matrix a, p, ap, r;
-        std::shared_ptr<build_matrix> x, c; // A P and R A P for the local rows
+        build_matrix x;                  // A P for the local rows (a view into ap)
+        std::shared_ptr<build_matrix> c; // R A P for the local rows
 
         std::vector<ptrdiff_t> a_ghost;    // Ghosts of the system matrix
 
@@ -212,16 +213,12 @@ class galerkin_workspace {
             AMGCL_TOC("MPI Wait");
         }
 
-        // Fills the values of A P for both the local rows and the ghosts.
+        // Fills the values of A P for the ghosts.
         void exchange_values() {
             std::vector<value_type> send(send_pos.size());
-            for(size_t i = 0; i < send.size(); ++i) send[i] = x->val[send_pos[i]];
+            for(size_t i = 0; i < send.size(); ++i) send[i] = ap.val[send_pos[i]];
 
-#pragma omp parallel for
-            for(ptrdiff_t j = 0; j < static_cast<ptrdiff_t>(x->nnz); ++j)
-                ap.val[j] = x->val[j];
-
-            exchange(send, ap.val + x->nnz);
+            exchange(send, ap.val + x.nnz);
         }
 
         void init(const matrix &A, const matrix &P, const matrix &R) {
@@ -277,41 +274,61 @@ class galerkin_workspace {
                 }
             }
 
-            x = backend::product(a, p);
+            // Rows of A P for the local points and the ghosts of R.
+            const ptrdiff_t g = Cr.recv.count();
 
-            // Sizes of the rows of A P needed by the neighbors.
+            ap.free_data();
+            ap.own_data = true;
+            ap.set_size(n + g, p.ncols, false);
+
+            x.own_data = false;
+            x.nrows = n;
+            x.ncols = p.ncols;
+            x.ptr   = ap.ptr;
+
             ap_comm = Cr.mpi_comm();
             send_nbr = Cr.send.nbr;
             recv_nbr = Cr.recv.nbr;
 
-            std::vector<ptrdiff_t> send_width(Cr.send.count()), recv_width(Cr.recv.count());
-            for(size_t i = 0; i < send_width.size(); ++i) {
-                const ptrdiff_t k = Cr.send.col[i];
-                send_width[i] = x->ptr[k+1] - x->ptr[k];
-            }
-            Cr.exchange(send_width.data(), recv_width.data());
-
-            auto shifts = [](const std::vector<ptrdiff_t> &ptr, const std::vector<ptrdiff_t> &width) {
-                std::vector<ptrdiff_t> s(1, 0);
-                for(size_t k = 0; k + 1 < ptr.size(); ++k) {
-                    ptrdiff_t w = 0;
-                    for(ptrdiff_t i = ptr[k]; i < ptr[k+1]; ++i) w += width[i];
-                    s.push_back(s.back() + w);
+            backend::spgemm_saad(a, p, x, /*sort*/false, [&]() {
+                // Sizes of the rows needed by the neighbors.
+                std::vector<ptrdiff_t> send_width(Cr.send.count()), recv_width(g);
+                for(size_t i = 0; i < send_width.size(); ++i) {
+                    const ptrdiff_t k = Cr.send.col[i];
+                    send_width[i] = x.ptr[k+1] - x.ptr[k];
                 }
-                return s;
-            };
+                Cr.exchange(send_width.data(), recv_width.data());
 
-            send_ptr = shifts(Cr.send.ptr, send_width);
-            recv_ptr = shifts(Cr.recv.ptr, recv_width);
+                auto shifts = [](const std::vector<ptrdiff_t> &ptr, const std::vector<ptrdiff_t> &width) {
+                    std::vector<ptrdiff_t> s(1, 0);
+                    for(size_t k = 0; k + 1 < ptr.size(); ++k) {
+                        ptrdiff_t w = 0;
+                        for(ptrdiff_t i = ptr[k]; i < ptr[k+1]; ++i) w += width[i];
+                        s.push_back(s.back() + w);
+                    }
+                    return s;
+                };
 
-            // Global column numbers for those.
+                send_ptr = shifts(Cr.send.ptr, send_width);
+                recv_ptr = shifts(Cr.recv.ptr, recv_width);
+
+                for(ptrdiff_t i = 0; i < g; ++i)
+                    ap.ptr[n+i+1] = ap.ptr[n+i] + recv_width[i];
+                ap.set_nonzeros(ap.ptr[n + g]);
+
+                x.nnz = ap.ptr[n];
+                x.col = ap.col;
+                x.val = ap.val;
+            });
+
+            // Global column numbers of the rows needed by the neighbors.
             std::vector<ptrdiff_t> send_col, recv_col(recv_ptr.back());
             send_pos.clear();
             send_pos.reserve(send_ptr.back());
             send_col.reserve(send_ptr.back());
             for(ptrdiff_t i : Cr.send.col) {
-                for(ptrdiff_t j = x->ptr[i], e = x->ptr[i+1]; j < e; ++j) {
-                    const ptrdiff_t k = x->col[j];
+                for(ptrdiff_t j = x.ptr[i], e = x.ptr[i+1]; j < e; ++j) {
+                    const ptrdiff_t k = x.col[j];
                     send_pos.push_back(j);
                     send_col.push_back(k < nc ? cbeg + k : x_ghost[k - nc]);
                 }
@@ -324,32 +341,30 @@ class galerkin_workspace {
                 if (k < cbeg || k >= cend) c_ghost.push_back(k);
             make_unique(c_ghost);
 
-            // Rows of A P for the local points and the ghosts of R.
-            const ptrdiff_t g = recv_width.size();
-            ap.free_data();
-            ap.own_data = true;
-            ap.set_size(n + g, nc + c_ghost.size(), false);
-            std::copy(x->ptr, x->ptr + n + 1, ap.ptr);
-            for(ptrdiff_t i = 0; i < g; ++i)
-                ap.ptr[n+i+1] = ap.ptr[n+i] + recv_width[i];
-            ap.set_nonzeros(ap.ptr[n + g]);
+            // Switch P and A P to the ghost columns of the coarse matrix.
+            if (c_ghost.size() != x_ghost.size()) {
+                std::vector<ptrdiff_t> renum(x_ghost.size());
+                for(size_t i = 0; i < renum.size(); ++i) renum[i] = nc + find(c_ghost, x_ghost[i]);
 
-            std::vector<ptrdiff_t> renum(x_ghost.size());
-            for(size_t i = 0; i < renum.size(); ++i) renum[i] = nc + find(c_ghost, x_ghost[i]);
-
+                for(build_matrix *m : {&p, &x}) {
 #pragma omp parallel for
-            for(ptrdiff_t j = 0; j < static_cast<ptrdiff_t>(x->nnz); ++j)
-                ap.col[j] = x->col[j] < nc ? x->col[j] : renum[x->col[j] - nc];
+                    for(ptrdiff_t j = 0; j < static_cast<ptrdiff_t>(m->nnz); ++j)
+                        if (m->col[j] >= nc) m->col[j] = renum[m->col[j] - nc];
+                    m->ncols = nc + c_ghost.size();
+                }
+            }
 
+            ap.ncols = x.ncols;
             for(size_t j = 0; j < recv_col.size(); ++j) {
                 const ptrdiff_t k = recv_col[j];
-                ap.col[x->nnz + j] = k >= cbeg && k < cend ? k - cbeg : nc + find(c_ghost, k);
+                ap.col[x.nnz + j] = k >= cbeg && k < cend ? k - cbeg : nc + find(c_ghost, k);
             }
 
             exchange_values();
 
-            c = backend::product(r, ap);
-            backend::sort_rows(*c);
+            // The rows of A P are not sorted, so product() can not be used here.
+            c = std::make_shared<build_matrix>();
+            backend::spgemm_saad(r, ap, *c, /*sort*/true);
             c_pat.reset();
             c_row_part = R.row_partition();
             c_col_part = P.col_partition();

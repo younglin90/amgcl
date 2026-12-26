@@ -109,10 +109,11 @@ class row_accumulator {
  *
  * The number of nonzeros is not known until all rows are ready, so each thread
  * keeps its rows in a list of memory blocks, which are released as soon as they
- * are copied to the matrix.
+ * are copied to the matrix. allocate() is called in between, when the row
+ * pointers are already set, and should provide the memory for the nonzeros.
  */
-template <class Matrix, class RowWidth, class RowFill>
-void assemble_rows(Matrix &C, const RowWidth &width, const RowFill &fill, bool sort = false)
+template <class Matrix, class RowWidth, class RowFill, class Allocate>
+void assemble_rows(Matrix &C, const RowWidth &width, const RowFill &fill, bool sort, const Allocate &allocate)
 {
     typedef typename backend::value_type<Matrix>::type Val;
     typedef typename backend::col_type<Matrix>::type   Col;
@@ -184,7 +185,8 @@ void assemble_rows(Matrix &C, const RowWidth &width, const RowFill &fill, bool s
         if (!b.empty()) b.back().size = head - base;
     }
 
-    C.set_nonzeros(C.scan_row_sizes());
+    C.scan_row_sizes();
+    allocate();
 
 #pragma omp parallel for schedule(static,1) num_threads(nt)
     for(int t = 0; t < nt; ++t) {
@@ -201,14 +203,23 @@ void assemble_rows(Matrix &C, const RowWidth &width, const RowFill &fill, bool s
     }
 }
 
+template <class Matrix, class RowWidth, class RowFill>
+void assemble_rows(Matrix &C, const RowWidth &width, const RowFill &fill, bool sort = false)
+{
+    assemble_rows(C, width, fill, sort, [&C]() { C.set_nonzeros(C.ptr[C.nrows]); });
+}
+
 //---------------------------------------------------------------------------
-template <class AMatrix, class BMatrix, class CMatrix>
-void spgemm_saad(const AMatrix &A, const BMatrix &B, CMatrix &C, bool sort = true)
+/// Matrix-matrix product.
+/**
+ * The size of C should already be set, and allocate() should provide the memory
+ * for its nonzeros, see assemble_rows().
+ */
+template <class AMatrix, class BMatrix, class CMatrix, class Allocate>
+void spgemm_saad(const AMatrix &A, const BMatrix &B, CMatrix &C, bool sort, const Allocate &allocate)
 {
     typedef typename backend::value_type<CMatrix>::type Val;
     typedef ptrdiff_t Idx;
-
-    C.set_size(A.nrows, B.ncols);
 
     assemble_rows(C,
             [&](Idx ia) {
@@ -228,7 +239,14 @@ void spgemm_saad(const AMatrix &A, const BMatrix &B, CMatrix &C, bool sort = tru
                         row.add(B.col[jb], va * B.val[jb]);
                 }
             },
-            sort);
+            sort, allocate);
+}
+
+template <class AMatrix, class BMatrix, class CMatrix>
+void spgemm_saad(const AMatrix &A, const BMatrix &B, CMatrix &C, bool sort = true)
+{
+    C.set_size(A.nrows, B.ncols);
+    spgemm_saad(A, B, C, sort, [&C]() { C.set_nonzeros(C.ptr[C.nrows]); });
 }
 
 /// Numeric part of the matrix-matrix product.
