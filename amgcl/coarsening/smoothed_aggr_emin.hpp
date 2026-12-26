@@ -110,6 +110,7 @@ struct smoothed_aggr_emin {
         Af.ptr[0] = 0;
 
         std::vector<Val> dia(Af.nrows);
+        std::vector<Val> dinv(Af.nrows);
 
 #pragma omp parallel for
         for(Idx i = 0; i < static_cast<Idx>(Af.nrows); ++i) {
@@ -131,6 +132,8 @@ struct smoothed_aggr_emin {
             }
 
             dia[i] = D;
+            // Do not smooth the row when nothing is left of its diagonal.
+            dinv[i] = math::is_zero(D) ? D : static_cast<Val>(math::inverse(D));
             Af.ptr[i+1] = row_width;
         }
 
@@ -159,8 +162,8 @@ struct smoothed_aggr_emin {
 
         std::vector<Val> omega;
 
-        auto P = interpolation(Af, dia, *P_tent, omega);
-        auto R = restriction  (Af, dia, *P_tent, omega);
+        auto P = interpolation(Af, dinv, *P_tent, omega);
+        auto R = restriction  (Af, dinv, *P_tent, omega);
         AMGCL_TOC("interpolation");
 
         return std::make_tuple(P, R);
@@ -185,7 +188,7 @@ struct smoothed_aggr_emin {
         template <class AMatrix, typename Val, typename Col, typename Ptr>
         static std::shared_ptr< backend::crs<Val, Col, Ptr> >
         interpolation(
-                const AMatrix &A, const std::vector<Val> &Adia,
+                const AMatrix &A, const std::vector<Val> &Dinv,
                 const backend::crs<Val, Col, Ptr> &P_tent,
                 std::vector<Val> &omega
                 )
@@ -216,7 +219,7 @@ struct smoothed_aggr_emin {
                     // Form current row of ADAP matrix.
                     for(auto a = A.row_begin(ia); a; ++a) {
                         Col ca  = a.col();
-                        Val va  = math::inverse(Adia[ca]) * a.value();
+                        Val va  = Dinv[ca] * a.value();
 
                         for(auto p = AP->row_begin(ca); p; ++p) {
                             Col c = p.col();
@@ -271,8 +274,14 @@ struct smoothed_aggr_emin {
                 }
             }
 
-            for(size_t i = 0, m = omega.size(); i < m; ++i)
-                omega[i] = math::inverse(denum[i]) * omega[i];
+            for(size_t i = 0, m = omega.size(); i < m; ++i) {
+                if (math::is_zero(denum[i]))
+                    omega[i] = math::zero<Val>();
+                else
+                    omega[i] = math::inverse(denum[i]) * omega[i];
+            }
+
+            keep_nonzero_columns(Dinv, P_tent, *AP, omega);
 
             // Update AP to obtain P: P = (P_tent - D^-1 A P Omega)
             /*
@@ -283,7 +292,7 @@ struct smoothed_aggr_emin {
              */
 #pragma omp parallel for
             for(ptrdiff_t i = 0; i < static_cast<ptrdiff_t>(n); ++i) {
-                Val dia = math::inverse(Adia[i]);
+                Val dia = Dinv[i];
 
                 for(Ptr ja = AP->ptr[i],    ea = AP->ptr[i+1],
                         jp = P_tent.ptr[i], ep = P_tent.ptr[i+1];
@@ -311,10 +320,76 @@ struct smoothed_aggr_emin {
             return AP;
         }
 
+        // Disables smoothing of the columns that would vanish because of it.
+        /*
+         * When D^-1 A maps a column of P_tent to a multiple of itself, then the
+         * energy is minimal for the zero column, and the coarse matrix becomes
+         * singular. This is what happens to
+         *  - an aggregate of a single point which has strong connections to
+         *    its neighbors, but is not strongly connected to from any other
+         *    row. The matrix has to be nonsymmetric for this;
+         *  - an aggregate that is not connected to the rest of the matrix.
+         * There is nothing to smooth in both cases, so P_tent is used as is.
+         *
+         * AP is the product of A and P_tent, rows of both matrices are sorted.
+         */
+        template <typename Val, typename Col, typename Ptr>
+        static void keep_nonzero_columns(
+                const std::vector<Val> &Dinv,
+                const backend::crs<Val, Col, Ptr> &P_tent,
+                const backend::crs<Val, Col, Ptr> &AP,
+                std::vector<Val> &omega
+                )
+        {
+            typedef typename math::scalar_of<Val>::type scalar_type;
+
+            const ptrdiff_t n  = P_tent.nrows;
+            const ptrdiff_t nc = P_tent.ncols;
+
+            // Squared norms of the columns before and after the smoothing.
+            std::vector<scalar_type> before(nc, 0), after(nc, 0);
+
+#pragma omp parallel
+            {
+                std::vector<scalar_type> b(nc, 0), a(nc, 0);
+
+#pragma omp for nowait
+                for(ptrdiff_t i = 0; i < n; ++i) {
+                    ptrdiff_t jp = P_tent.ptr[i], ep = P_tent.ptr[i+1];
+
+                    for(ptrdiff_t ja = AP.ptr[i], ea = AP.ptr[i+1]; ja < ea; ++ja) {
+                        const ptrdiff_t c = AP.col[ja];
+                        Val v = -Dinv[i] * AP.val[ja] * omega[c];
+
+                        while(jp < ep && P_tent.col[jp] < c) ++jp;
+                        if (jp < ep && P_tent.col[jp] == c) {
+                            const scalar_type t = math::norm(P_tent.val[jp]);
+                            b[c] += t * t;
+                            v += P_tent.val[jp];
+                        }
+
+                        const scalar_type t = math::norm(v);
+                        a[c] += t * t;
+                    }
+                }
+
+#pragma omp critical
+                for(ptrdiff_t c = 0; c < nc; ++c) {
+                    before[c] += b[c];
+                    after[c]  += a[c];
+                }
+            }
+
+            const scalar_type eps = std::numeric_limits<scalar_type>::epsilon();
+
+            for(ptrdiff_t c = 0; c < nc; ++c)
+                if (after[c] <= eps * before[c]) omega[c] = math::zero<Val>();
+        }
+
         template <typename AMatrix, typename Val, typename Col, typename Ptr>
         static std::shared_ptr< backend::crs<Val, Col, Ptr> >
         restriction(
-                const AMatrix &A, const std::vector<Val> &Adia,
+                const AMatrix &A, const std::vector<Val> &Dinv,
                 const backend::crs<Val, Col, Ptr> &P_tent,
                 const std::vector<Val> &omega
                 )
@@ -343,7 +418,7 @@ struct smoothed_aggr_emin {
                    )
                 {
                     Col ca = RA->col[ja];
-                    Val va = -w * math::inverse(Adia[ca]) * RA->val[ja];
+                    Val va = -w * Dinv[ca] * RA->val[ja];
 
                     for(; jr < er; ++jr) {
                         Col cr = R_tent->col[jr];

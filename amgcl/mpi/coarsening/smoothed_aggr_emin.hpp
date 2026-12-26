@@ -31,6 +31,7 @@ THE SOFTWARE.
  */
 
 #include <algorithm>
+#include <limits>
 #include <memory>
 #include <tuple>
 #include <vector>
@@ -55,6 +56,7 @@ namespace coarsening {
 template <class Backend>
 struct smoothed_aggr_emin {
     typedef typename Backend::value_type value_type;
+    typedef typename math::scalar_of<value_type>::type scalar_type;
     typedef backend::crs<value_type>     build_matrix;
     typedef distributed_matrix<Backend>  matrix;
 
@@ -179,7 +181,8 @@ struct smoothed_aggr_emin {
                 f_loc->col[dia_pos] = i;
                 f_loc->val[dia_pos] = dia;
 
-                dinv[i] = math::inverse(dia);
+                // Do not smooth the row when nothing is left of its diagonal.
+                dinv[i] = math::is_zero(dia) ? dia : static_cast<value_type>(math::inverse(dia));
             }
 
             return std::make_shared<matrix>(A.comm(), f_loc, f_rem);
@@ -196,11 +199,12 @@ struct smoothed_aggr_emin {
         }
 
         // Adds the contributions made to the ghosts to the owners of those.
+        template <class T>
         static void accumulate(
                 const comm_pattern<Backend> &C,
-                const std::vector<value_type> &ghost, std::vector<value_type> &x)
+                const std::vector<T> &ghost, std::vector<T> &x)
         {
-            std::vector<value_type> recv(C.send.count());
+            std::vector<T> recv(C.send.count());
             C.reverse_exchange(ghost.data(), recv.data());
             for(size_t i = 0; i < recv.size(); ++i) x[C.send.col[i]] += recv[i];
         }
@@ -244,6 +248,61 @@ struct smoothed_aggr_emin {
                     if (j < e && A.col[j] == T.col[k]) A.val[j] += T.val[k];
                 }
             }
+        }
+
+        // Squared norms of the columns of the tentative prolongation T, and of
+        // those after the smoothing, T - D^-1 AP Omega. The rows are sorted.
+        // Columns of the matrices are converted with the col.
+        template <class ColC>
+        static void column_norms(
+                const build_matrix &T, const build_matrix &AP,
+                const std::vector<value_type> &dinv, const std::vector<value_type> &omega,
+                const ColC &col, std::vector<scalar_type> &before, std::vector<scalar_type> &after)
+        {
+            for(ptrdiff_t i = 0, n = AP.nrows; i < n; ++i) {
+                ptrdiff_t jt = T.ptr[i], et = T.ptr[i+1];
+                for(ptrdiff_t j = AP.ptr[i], e = AP.ptr[i+1]; j < e; ++j) {
+                    const ptrdiff_t c = col(AP.col[j]);
+                    value_type v = -dinv[i] * AP.val[j] * omega[c];
+
+                    while(jt < et && T.col[jt] < AP.col[j]) ++jt;
+                    if (jt < et && T.col[jt] == AP.col[j]) {
+                        const scalar_type t = math::norm(T.val[jt]);
+                        before[c] += t * t;
+                        v += T.val[jt];
+                    }
+
+                    const scalar_type t = math::norm(v);
+                    after[c] += t * t;
+                }
+            }
+        }
+
+        // Disables smoothing of the columns that would vanish because of it.
+        // See the shared memory version of the coarsening for the details.
+        static void keep_nonzero_columns(
+                const matrix &P_tent, const matrix &AP, const std::vector<value_type> &dinv,
+                std::vector<value_type> &omega)
+        {
+            const auto &C = AP.cpat();
+            const scalar_type zero = 0;
+
+            std::vector<scalar_type> before(omega.size(), zero), after(omega.size(), zero);
+            column_norms(sorted(*P_tent.local()), *AP.local(), dinv, omega,
+                    [](ptrdiff_t c) { return c; }, before, after);
+
+            {
+                std::vector<scalar_type> before_rem(C.recv.count(), zero), after_rem(C.recv.count(), zero);
+                column_norms(sorted(*P_tent.remote()), *AP.remote(), dinv, ghosts(C, omega),
+                        [&C](ptrdiff_t c) { return C.local_index(c); }, before_rem, after_rem);
+
+                accumulate(C, before_rem, before);
+                accumulate(C, after_rem,  after);
+            }
+
+            const scalar_type eps = std::numeric_limits<scalar_type>::epsilon();
+            for(size_t i = 0; i < omega.size(); ++i)
+                if (after[i] <= eps * before[i]) omega[i] = math::zero<value_type>();
         }
 
         // P = P_tent - D^-1 A P_tent Omega
@@ -299,6 +358,8 @@ struct smoothed_aggr_emin {
                 omega[i] = math::is_zero(denum[i]) ? zero
                     : static_cast<value_type>(math::inverse(denum[i]) * omega[i]);
 
+            keep_nonzero_columns(P_tent, *P, dinv, omega);
+
             const std::vector<value_type> omega_rem = ghosts(Cp, omega);
 
 #pragma omp parallel for
@@ -344,11 +405,14 @@ struct smoothed_aggr_emin {
         }
 
         static void add_tentative(const matrix &T, matrix &A) {
-            build_matrix loc(*T.local()), rem(*T.remote());
-            backend::sort_rows(loc);
-            backend::sort_rows(rem);
-            add(loc, *A.local());
-            add(rem, *A.remote());
+            add(sorted(*T.local()),  *A.local());
+            add(sorted(*T.remote()), *A.remote());
+        }
+
+        static build_matrix sorted(const build_matrix &A) {
+            build_matrix S(A);
+            backend::sort_rows(S);
+            return S;
         }
 };
 

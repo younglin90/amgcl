@@ -26,6 +26,8 @@
 #include <amgcl/mpi/solver/runtime.hpp>
 #include <amgcl/profiler.hpp>
 
+#include "convection_diffusion.hpp"
+
 namespace amgcl { profiler<> prof; }
 
 typedef boost::property_tree::ptree ptree;
@@ -332,6 +334,39 @@ int main(int argc, char *argv[]) {
                 solve<Backend>(comm, A, scaled(A, 2), prm,
                         c + "/" + relax + ", eps = " + std::to_string(eps),
                         c == "aggregation" ? 40 : 25);
+            }
+        }
+    }
+
+    // Energy minimization should not remove columns from the prolongation: some
+    // of the points here have strong connections to their neighbors, while none
+    // of the neighbors is strongly connected to the point. Pairs of points that
+    // are not connected to anything else have the same problem.
+    for(bool recirculating : {false, true}) {
+        for(double peclet : {0.3, 1.0}) {
+            for(int pairs : {0, 20}) {
+                problem<double> p;
+                p.n = convection_diffusion(24, peclet, recirculating, p.ptr, p.col, p.val);
+                for(int i = 0; i < pairs; ++i, p.n += 2) {
+                    for(int k = 0; k < 2; ++k) {
+                        p.col.push_back(p.n);
+                        p.col.push_back(p.n + 1);
+                        p.val.push_back(k == 0 ? 2 : -1);
+                        p.val.push_back(k == 0 ? -1 : 2);
+                        p.ptr.push_back(p.col.size());
+                    }
+                }
+                auto A = p.rows(strip(p.n, comm.rank), strip(p.n, comm.rank + 1));
+
+                ptree prm;
+                prm.put("precond.coarse_enough", 50);
+                prm.put("precond.allow_rebuild", true);
+                prm.put("precond.coarsening.type", "smoothed_aggr_emin");
+                prm.put("precond.relax.type", "spai0");
+                prm.put("solver.type", "bicgstab");
+                solve<Backend>(comm, A, scaled(A, 2), prm,
+                        "smoothed_aggr_emin, Pe = " + std::to_string(peclet) +
+                        (recirculating ? ", recirculating" : "") + (pairs ? ", pairs" : ""), 40);
             }
         }
     }
