@@ -135,6 +135,20 @@ parameters:
          matrices, and when the connected variables are numbered far from each
          other.
 
+      .. cpp:member:: bool mis2 = false
+
+         Build the aggregates around a maximal independent set of distance two
+         [BeDO12]_ instead of using the greedy algorithm. The aggregates are
+         larger, and the coarse matrices are cheaper. This may considerably
+         reduce the number of iterations for convection-dominated problems,
+         especially together with the :cpp:class:`amgcl::relaxation::ilu0`
+         relaxation, but usually takes more iterations for diffusion (Poisson,
+         elasticity) problems. The aggregates do not depend on the number of
+         OpenMP threads, and are the same as the ones found during the setup on
+         a GPU. The algorithm is always parallel, so the ``parallel`` parameter
+         has no effect when this one is set. The distributed (MPI) coarsening
+         does not support the parameter.
+
       .. cpp:member:: int block_size = 1
 
          The block size in case the system matrix has a block structure.
