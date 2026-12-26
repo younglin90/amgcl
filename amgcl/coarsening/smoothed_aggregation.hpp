@@ -131,6 +131,7 @@ struct smoothed_aggregation {
     std::tuple< std::shared_ptr<Matrix>, std::shared_ptr<Matrix> >
     transfer_operators(const Matrix &A) {
         typedef typename backend::value_type<Matrix>::type value_type;
+        typedef typename backend::col_type<Matrix>::type col_type;
         typedef typename math::scalar_of<value_type>::type scalar_type;
 
         const size_t n = rows(A);
@@ -145,7 +146,7 @@ struct smoothed_aggregation {
                 );
 
         auto P = std::make_shared<Matrix>();
-        P->set_size(rows(*P_tent), cols(*P_tent), true);
+        P->set_size(rows(*P_tent), cols(*P_tent));
 
         scalar_type omega = prm.relax;
         if (prm.estimate_spectral_radius) {
@@ -155,80 +156,43 @@ struct smoothed_aggregation {
         }
 
         AMGCL_TIC("smoothing");
-#pragma omp parallel
-        {
-            std::vector<ptrdiff_t> marker(P->ncols, -1);
+        // Skip weak off-diagonal connections.
+        auto skip = [&](ptrdiff_t i, ptrdiff_t j) {
+            return static_cast<ptrdiff_t>(A.col[j]) != i && !aggr.strong_connection[j];
+        };
 
-            // Count number of entries in P.
-#pragma omp for
-            for(ptrdiff_t i = 0; i < static_cast<ptrdiff_t>(n); ++i) {
-                for(ptrdiff_t ja = A.ptr[i], ea = A.ptr[i+1]; ja < ea; ++ja) {
-                    ptrdiff_t ca = A.col[ja];
-
-                    // Skip weak off-diagonal connections.
-                    if (ca != i && !aggr.strong_connection[ja])
-                        continue;
-
-                    for(ptrdiff_t jp = P_tent->ptr[ca], ep = P_tent->ptr[ca+1]; jp < ep; ++jp) {
-                        ptrdiff_t cp = P_tent->col[jp];
-
-                        if (marker[cp] != i) {
-                            marker[cp] = i;
-                            ++( P->ptr[i + 1] );
-                        }
+        backend::assemble_rows(*P,
+                [&](ptrdiff_t i) {
+                    ptrdiff_t w = 0;
+                    for(ptrdiff_t j = A.ptr[i], e = A.ptr[i+1]; j < e; ++j) {
+                        if (skip(i, j)) continue;
+                        const ptrdiff_t c = A.col[j];
+                        w += P_tent->ptr[c+1] - P_tent->ptr[c];
                     }
-                }
-            }
-        }
-
-        P->scan_row_sizes();
-        P->set_nonzeros();
-
-#pragma omp parallel
-        {
-            std::vector<ptrdiff_t> marker(P->ncols, -1);
-
-            // Fill the interpolation matrix.
-#pragma omp for
-            for(ptrdiff_t i = 0; i < static_cast<ptrdiff_t>(n); ++i) {
-
-                // Diagonal of the filtered matrix is the original matrix
-                // diagonal minus its weak connections.
-                value_type dia = math::zero<value_type>();
-                for(ptrdiff_t j = A.ptr[i], e = A.ptr[i+1]; j < e; ++j) {
-                    if (A.col[j] == i || !aggr.strong_connection[j])
-                        dia += A.val[j];
-                }
-                if (!math::is_zero(dia)) dia = -omega * math::inverse(dia);
-
-                ptrdiff_t row_beg = P->ptr[i];
-                ptrdiff_t row_end = row_beg;
-                for(ptrdiff_t ja = A.ptr[i], ea = A.ptr[i + 1]; ja < ea; ++ja) {
-                    ptrdiff_t ca = A.col[ja];
-
-                    // Skip weak off-diagonal connections.
-                    if (ca != i && !aggr.strong_connection[ja]) continue;
-
-                    value_type va = (ca == i)
-                        ? static_cast<value_type>(static_cast<scalar_type>(1 - omega) * math::identity<value_type>())
-                        : dia * A.val[ja];
-
-                    for(ptrdiff_t jp = P_tent->ptr[ca], ep = P_tent->ptr[ca+1]; jp < ep; ++jp) {
-                        ptrdiff_t cp = P_tent->col[jp];
-                        value_type vp = P_tent->val[jp];
-
-                        if (marker[cp] < row_beg) {
-                            marker[cp] = row_end;
-                            P->col[row_end] = cp;
-                            P->val[row_end] = va * vp;
-                            ++row_end;
-                        } else {
-                            P->val[ marker[cp] ] += va * vp;
-                        }
+                    return w;
+                },
+                [&](ptrdiff_t i, backend::row_accumulator<col_type, value_type> &row) {
+                    // Diagonal of the filtered matrix is the original matrix
+                    // diagonal minus its weak connections.
+                    value_type dia = math::zero<value_type>();
+                    for(ptrdiff_t j = A.ptr[i], e = A.ptr[i+1]; j < e; ++j) {
+                        if (A.col[j] == i || !aggr.strong_connection[j])
+                            dia += A.val[j];
                     }
-                }
-            }
-        }
+                    if (!math::is_zero(dia)) dia = -omega * math::inverse(dia);
+
+                    for(ptrdiff_t ja = A.ptr[i], ea = A.ptr[i + 1]; ja < ea; ++ja) {
+                        if (skip(i, ja)) continue;
+
+                        const ptrdiff_t ca = A.col[ja];
+                        const value_type va = (ca == i)
+                            ? static_cast<value_type>(static_cast<scalar_type>(1 - omega) * math::identity<value_type>())
+                            : static_cast<value_type>(dia * A.val[ja]);
+
+                        for(ptrdiff_t jp = P_tent->ptr[ca], ep = P_tent->ptr[ca+1]; jp < ep; ++jp)
+                            row.add(P_tent->col[jp], va * P_tent->val[jp]);
+                    }
+                });
         AMGCL_TOC("smoothing");
 
         return std::make_tuple(P, transpose(*P));

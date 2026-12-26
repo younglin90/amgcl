@@ -33,11 +33,12 @@ THE SOFTWARE.
  * This implements two algorithms.
  *
  * The first is an OpenMP-enabled modification of classic algorithm from Saad
- * [1]. It is used whenever number of OpenMP cores is 4 or less.
+ * [1]. It is used whenever number of OpenMP cores is 16 or less. The product
+ * is computed in a single pass, see assemble_rows().
  *
  * The second is Row-merge algorithm from Rupp et al. [2]. The algorithm
  * requires less memory and shows much better scalability than classic one.
- * It is used when number of OpenMP cores is more than 4.
+ * It is used when number of OpenMP cores is more than 16.
  *
  * [1] Saad, Yousef. Iterative methods for sparse linear systems. Siam, 2003.
  * [2] Rupp K, Rudolf F, Weinbub J, Morhammer A, Grasser T, Jungel A. Optimized
@@ -45,6 +46,7 @@ THE SOFTWARE.
  *     Phi. Submitted
  */
 #include <vector>
+#include <memory>
 #include <algorithm>
 #ifdef _OPENMP
 #include <omp.h>
@@ -58,72 +60,175 @@ namespace amgcl {
 namespace backend {
 
 //---------------------------------------------------------------------------
-template <class AMatrix, class BMatrix, class CMatrix>
-void spgemm_saad(const AMatrix &A, const BMatrix &B, CMatrix &C, bool sort = true)
-{
-    typedef typename backend::value_type<CMatrix>::type Val;
-    typedef typename backend::col_type<CMatrix>::type Col;
-    typedef ptrdiff_t Idx;
+/// Accumulates a row of a sparse matrix.
+/**
+ * The row starts at the position row_beg, and the marker holds positions of
+ * the columns that are already there. Positions only grow from one row to
+ * another, so the marker does not have to be cleared between the rows.
+ *
+ * Whether a column is met for the first time is hard to predict unless the
+ * matrix is very regular, so there is no branch for that.
+ */
+template <class Col, class Val>
+class row_accumulator {
+    public:
+        row_accumulator(ptrdiff_t *marker, Col *col, Val *val, ptrdiff_t base, ptrdiff_t row_beg)
+            : marker(marker), col(col), val(val), base(base),
+              row_beg(row_beg), row_end(row_beg), zero(math::zero<Val>())
+        {}
 
-    C.set_size(A.nrows, B.ncols);
+        template <class T>
+        void add(ptrdiff_t c, const T &v) {
+            const ptrdiff_t m = marker[c];
+            const bool is_new = m < row_beg;
+            const ptrdiff_t p = is_new ? row_end : m;
+            const ptrdiff_t k = p - base;
+            const Val *old = is_new ? &zero : val + k;
+
+            marker[c] = p;
+            col[k]    = static_cast<Col>(c);
+            val[k]    = *old + v;
+            row_end  += is_new;
+        }
+
+        ptrdiff_t end() const { return row_end; }
+    private:
+        ptrdiff_t *marker;
+        Col *col;
+        Val *val;
+        const ptrdiff_t base, row_beg;
+        ptrdiff_t row_end;
+        const Val zero;
+};
+
+/// Builds a sparse matrix in a single pass over its rows.
+/**
+ * width(i) is an upper bound for the number of entries that are added to the
+ * i-th row, and fill(i, row) adds those with row.add(column, value). The size
+ * of the matrix should already be set.
+ *
+ * The number of nonzeros is not known until all rows are ready, so each thread
+ * keeps its rows in a list of memory blocks, which are released as soon as they
+ * are copied to the matrix.
+ */
+template <class Matrix, class RowWidth, class RowFill>
+void assemble_rows(Matrix &C, const RowWidth &width, const RowFill &fill, bool sort = false)
+{
+    typedef typename backend::value_type<Matrix>::type Val;
+    typedef typename backend::col_type<Matrix>::type   Col;
+    typedef typename backend::ptr_type<Matrix>::type   Ptr;
+
+    struct block {
+        std::unique_ptr<Col[]> col;
+        std::unique_ptr<Val[]> val;
+        ptrdiff_t size;
+    };
+
+    static const ptrdiff_t max_block = 1 << 16;
+
+    const ptrdiff_t n = C.nrows;
+    const ptrdiff_t m = C.ncols;
+
+#ifdef _OPENMP
+    const int nt = static_cast<int>(std::max<ptrdiff_t>(1, std::min<ptrdiff_t>(n, omp_get_max_threads())));
+#else
+    const int nt = 1;
+#endif
+
+    std::vector< std::vector<block> > blocks(nt);
+
     C.ptr[0] = 0;
 
-#pragma omp parallel
-    {
-        std::vector<ptrdiff_t> marker(B.ncols, -1);
+#pragma omp parallel for schedule(static,1) num_threads(nt)
+    for(int t = 0; t < nt; ++t) {
+        const ptrdiff_t beg = n * t / nt;
+        const ptrdiff_t end = n * (t + 1) / nt;
 
-#pragma omp for
-        for(Idx ia = 0; ia < static_cast<Idx>(A.nrows); ++ia) {
-            Col C_cols = 0;
-            for(Idx ja = A.ptr[ia], ea = A.ptr[ia+1]; ja < ea; ++ja) {
-                Col ca = A.col[ja];
+        std::vector<ptrdiff_t> marker(m, -1);
+        std::vector<block> &b = blocks[t];
 
-                for(Idx jb = B.ptr[ca], eb = B.ptr[ca+1]; jb < eb; ++jb) {
-                    Col cb = B.col[jb];
-                    if (marker[cb] != ia) {
-                        marker[cb]  = ia;
-                        ++C_cols;
-                    }
-                }
+        Col *col = 0;
+        Val *val = 0;
+
+        // Positions of the first entry of the current block, of the end of the
+        // block, and of the first entry of the current row.
+        ptrdiff_t base = 0, last = 0, head = 0;
+
+        for(ptrdiff_t i = beg; i < end; ++i) {
+            const ptrdiff_t w = std::min<ptrdiff_t>(m, width(i));
+
+            if (head + w > last) {
+                if (!b.empty()) b.back().size = head - base;
+
+                // Matrices on the coarse levels do not need a full block.
+                const ptrdiff_t size = std::max(w, std::min(max_block, w * (end - i)));
+
+                b.emplace_back();
+                b.back().col.reset(col = new Col[size]);
+                b.back().val.reset(val = new Val[size]);
+
+                base = head;
+                last = head + size;
             }
-            C.ptr[ia + 1] = C_cols;
+
+            row_accumulator<Col, Val> row(marker.data(), col, val, base, head);
+            fill(i, row);
+
+            const ptrdiff_t nnz = row.end() - head;
+            if (sort) amgcl::detail::sort_row(col + (head - base), val + (head - base), nnz);
+
+            C.ptr[i + 1] = static_cast<Ptr>(nnz);
+            head += nnz;
         }
+
+        if (!b.empty()) b.back().size = head - base;
     }
 
     C.set_nonzeros(C.scan_row_sizes());
 
-#pragma omp parallel
-    {
-        std::vector<ptrdiff_t> marker(B.ncols, -1);
+#pragma omp parallel for schedule(static,1) num_threads(nt)
+    for(int t = 0; t < nt; ++t) {
+        ptrdiff_t head = C.ptr[n * t / nt];
 
-#pragma omp for
-        for(Idx ia = 0; ia < static_cast<Idx>(A.nrows); ++ia) {
-            Idx row_beg = C.ptr[ia];
-            Idx row_end = row_beg;
+        for(block &b : blocks[t]) {
+            std::copy(b.col.get(), b.col.get() + b.size, C.col + head);
+            std::copy(b.val.get(), b.val.get() + b.size, C.val + head);
+            head += b.size;
 
-            for(Idx ja = A.ptr[ia], ea = A.ptr[ia+1]; ja < ea; ++ja) {
-                Col ca = A.col[ja];
-                Val va = A.val[ja];
-
-                for(Idx jb = B.ptr[ca], eb = B.ptr[ca+1]; jb < eb; ++jb) {
-                    Col cb = B.col[jb];
-                    Val vb = B.val[jb];
-
-                    if (marker[cb] < row_beg) {
-                        marker[cb] = row_end;
-                        C.col[row_end] = cb;
-                        C.val[row_end] = va * vb;
-                        ++row_end;
-                    } else {
-                        C.val[marker[cb]] += va * vb;
-                    }
-                }
-            }
-
-            if (sort) amgcl::detail::sort_row(
-                    C.col + row_beg, C.val + row_beg, row_end - row_beg);
+            b.col.reset();
+            b.val.reset();
         }
     }
+}
+
+//---------------------------------------------------------------------------
+template <class AMatrix, class BMatrix, class CMatrix>
+void spgemm_saad(const AMatrix &A, const BMatrix &B, CMatrix &C, bool sort = true)
+{
+    typedef typename backend::value_type<CMatrix>::type Val;
+    typedef ptrdiff_t Idx;
+
+    C.set_size(A.nrows, B.ncols);
+
+    assemble_rows(C,
+            [&](Idx ia) {
+                Idx w = 0;
+                for(Idx ja = A.ptr[ia], ea = A.ptr[ia+1]; ja < ea; ++ja) {
+                    const Idx ca = A.col[ja];
+                    w += B.ptr[ca+1] - B.ptr[ca];
+                }
+                return w;
+            },
+            [&](Idx ia, row_accumulator<typename backend::col_type<CMatrix>::type, Val> &row) {
+                for(Idx ja = A.ptr[ia], ea = A.ptr[ia+1]; ja < ea; ++ja) {
+                    const Idx ca = A.col[ja];
+                    const Val va = A.val[ja];
+
+                    for(Idx jb = B.ptr[ca], eb = B.ptr[ca+1]; jb < eb; ++jb)
+                        row.add(B.col[jb], va * B.val[jb]);
+                }
+            },
+            sort);
 }
 
 /// Numeric part of the matrix-matrix product.
