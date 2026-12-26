@@ -31,18 +31,26 @@ THE SOFTWARE.
  * \brief  Incomplete LU with zero fill-in relaxation scheme.
  */
 
+#include <atomic>
+#include <exception>
+#include <memory>
+#include <tuple>
+#include <type_traits>
+#include <vector>
+
 #include <amgcl/backend/builtin.hpp>
 #include <amgcl/util.hpp>
 #include <amgcl/relaxation/detail/ilu_solve.hpp>
+#include <amgcl/relaxation/detail/level_schedule.hpp>
 
 namespace amgcl {
 namespace relaxation {
 
 /// ILU(0) smoother.
 /**
- * \note ILU(0) is a serial algorithm and is only applicable to backends that
- * support matrix row iteration (e.g. amgcl::backend::builtin or
- * amgcl::backend::eigen).
+ * \note The factorization is done on a CPU. With OpenMP, it is parallelized
+ * with the level scheduling approach when that is expected to pay off. The
+ * factors do not depend on the number of threads.
  *
  * \param Backend Backend for temporary structures allocation.
  * \ingroup relaxation
@@ -90,117 +98,41 @@ struct ilu0 {
       : prm(prm)
     {
         typedef typename backend::builtin<value_type, col_type, ptr_type>::matrix build_matrix;
-        const size_t n = backend::rows(A);
-
-        size_t Lnz = 0, Unz = 0;
-
-        for(ptrdiff_t i = 0; i < static_cast<ptrdiff_t>(n); ++i) {
-            ptrdiff_t row_beg = A.ptr[i];
-            ptrdiff_t row_end = A.ptr[i + 1];
-
-            for(ptrdiff_t j = row_beg; j < row_end; ++j) {
-                ptrdiff_t c = A.col[j];
-                if (c < i)
-                    ++Lnz;
-                else if (c > i)
-                    ++Unz;
-            }
-        }
+        const ptrdiff_t n = backend::rows(A);
 
         auto L = std::make_shared<build_matrix>();
         auto U = std::make_shared<build_matrix>();
-
-        L->set_size(n, n); L->set_nonzeros(Lnz); L->ptr[0] = 0;
-        U->set_size(n, n); U->set_nonzeros(Unz); U->ptr[0] = 0;
-
-        size_t Lhead = 0;
-        size_t Uhead = 0;
-
         auto D = std::make_shared<backend::numa_vector<value_type> >(n, false);
 
-        std::vector<value_type*> work(n, NULL);
+        L->set_size(n, n); L->ptr[0] = 0;
+        U->set_size(n, n); U->ptr[0] = 0;
 
-        for(ptrdiff_t i = 0; i < static_cast<ptrdiff_t>(n); ++i) {
-            ptrdiff_t row_beg = A.ptr[i];
-            ptrdiff_t row_end = A.ptr[i + 1];
+#pragma omp parallel for
+        for(ptrdiff_t i = 0; i < n; ++i) {
+            ptr_type l = 0, u = 0;
 
-            for(ptrdiff_t j = row_beg; j < row_end; ++j) {
-                ptrdiff_t  c = A.col[j];
-                value_type v = A.val[j];
-
-                if (c < i) {
-                    L->col[Lhead] = c;
-                    L->val[Lhead] = v;
-                    work[c] = L->val + Lhead;
-                    ++Lhead;
-                } else if (c == i) {
-                    (*D)[i] = v;
-                    work[c] = &(*D)[i];
-                } else {
-                    U->col[Uhead] = c;
-                    U->val[Uhead] = v;
-                    work[c] = U->val + Uhead;
-                    ++Uhead;
-                }
-            }
-
-            L->ptr[i+1] = Lhead;
-            U->ptr[i+1] = Uhead;
-
-            for(ptrdiff_t j = row_beg; j < row_end; ++j) {
+            for(ptrdiff_t j = A.ptr[i], e = A.ptr[i+1]; j < e; ++j) {
                 ptrdiff_t c = A.col[j];
-
-                // Exit if diagonal is reached
-                if (c >= i) {
-                    precondition(c == i, "No diagonal value in system matrix");
-                    precondition(!math::is_zero((*D)[i]), "Zero pivot in ILU");
-
-                    (*D)[i] = math::inverse((*D)[i]);
-                    break;
-                }
-
-                // Compute the multiplier for jrow
-                value_type tl = (*work[c]) * (*D)[c];
-                *work[c] = tl;
-
-                // Perform linear combination
-                for(ptrdiff_t k = U->ptr[c]; k < static_cast<ptrdiff_t>(U->ptr[c+1]); ++k) {
-                    value_type *w = work[U->col[k]];
-                    if (w) *w -= tl * U->val[k];
-                }
+                if (c < i)
+                    ++l;
+                else if (c > i)
+                    ++u;
             }
 
-            // Get rid of zeros in the factors
-            Lhead = L->ptr[i];
-            Uhead = U->ptr[i];
-
-            for(ptrdiff_t j = Lhead, e = L->ptr[i+1]; j < e; ++j) {
-                auto v = L->val[j];
-                if (!math::is_zero(v)) {
-                    L->col[Lhead] = L->col[j];
-                    L->val[Lhead] = v;
-                    ++Lhead;
-                }
-            }
-
-            for(ptrdiff_t j = Uhead, e = U->ptr[i+1]; j < e; ++j) {
-                auto v = U->val[j];
-                if (!math::is_zero(v)) {
-                    U->col[Uhead] = U->col[j];
-                    U->val[Uhead] = v;
-                    ++Uhead;
-                }
-            }
-            L->ptr[i+1] = Lhead;
-            U->ptr[i+1] = Uhead;
-
-            // Refresh work
-            for(ptrdiff_t j = row_beg; j < row_end; ++j)
-                work[A.col[j]] = NULL;
+            L->ptr[i+1] = l;
+            U->ptr[i+1] = u;
         }
 
-        L->nnz = Lhead;
-        U->nnz = Uhead;
+        L->set_nonzeros(L->scan_row_sizes());
+        U->set_nonzeros(U->scan_row_sizes());
+
+        {
+            factorization<Matrix, build_matrix> F(A, *L, *U, *D);
+            F.run();
+
+            L = F.compress(L, F.Lend);
+            U = F.compress(U, F.Uend);
+        }
 
         ilu = std::make_shared<ilu_solve>(L, U, D, prm.solve, bprm);
     }
@@ -253,6 +185,284 @@ struct ilu0 {
     private:
         std::shared_ptr<ilu_solve> ilu;
 
+        static int num_threads() {
+#ifdef _OPENMP
+            return omp_in_parallel() ? 1 : omp_get_max_threads();
+#else
+            return 1;
+#endif
+        }
+
+        static int team_size() {
+#ifdef _OPENMP
+            return omp_get_num_threads();
+#else
+            return 1;
+#endif
+        }
+
+        static int thread_id() {
+#ifdef _OPENMP
+            return omp_get_thread_num();
+#else
+            return 0;
+#endif
+        }
+
+        // The i-th row of the factors only depends on the rows of U that
+        // correspond to the nonzeros of A below the diagonal. The rows are
+        // eliminated in the natural order by a single thread, or level by level
+        // by several threads. Each of the rows sees the same data and goes
+        // through the same operations in both cases, so the factors do not
+        // depend on the number of threads.
+        template <class Matrix, class build_matrix>
+        struct factorization {
+            const Matrix &A;
+            build_matrix &L;
+            build_matrix &U;
+            backend::numa_vector<value_type> &D;
+
+            const ptrdiff_t n;
+
+            // Ends of the rows of the factors. Zeros are removed from the rows,
+            // so these may be less than the space reserved for the rows.
+            backend::numa_vector<ptr_type> Lend, Uend;
+
+            // The first of the rows that could not be processed.
+            std::atomic<ptrdiff_t> bad_row;
+            std::exception_ptr     error;
+
+            factorization(const Matrix &A, build_matrix &L, build_matrix &U,
+                    backend::numa_vector<value_type> &D)
+                : A(A), L(L), U(U), D(D), n(D.size()),
+                  Lend(n, false), Uend(n, false), bad_row(n)
+            {}
+
+            void run() {
+                std::unique_ptr<detail::level_schedule> levels;
+
+                if (num_threads() > 1) {
+                    levels.reset(new detail::level_schedule(A, true, num_threads()));
+                    if (!pays_off(*levels)) levels.reset();
+                }
+
+                if (levels) {
+#pragma omp parallel for
+                    for(ptrdiff_t i = 0; i < n; ++i) split(i);
+
+#pragma omp parallel
+                    {
+                        const int tid = thread_id();
+                        const int nt  = team_size();
+
+                        workspace work(n);
+
+                        for(ptrdiff_t l = 0; l < levels->size(); ++l) {
+                            ptrdiff_t beg, end;
+                            std::tie(beg, end) = levels->split(l, tid, nt);
+
+                            for(ptrdiff_t r = beg; r < end; ++r)
+                                process((*levels)[r], work);
+
+#pragma omp barrier
+                        }
+                    }
+                } else {
+                    workspace work(n);
+                    for(ptrdiff_t i = 0; i < bad_row; ++i) {
+                        split(i);
+                        process(i, work);
+                    }
+                }
+
+                if (error) std::rethrow_exception(error);
+            }
+
+            bool pays_off(const detail::level_schedule &levels) const {
+                const double width = static_cast<double>(backend::nonzeros(A)) / n;
+
+                // Estimated time to eliminate a row. Scattered rows are not in
+                // the cache, which matters when there is not much to compute.
+                const double serial   = 16 + width * (4 + width / 4);
+                const double parallel = serial + (levels.block_size() > 1 ? 0 : 100);
+
+                return parallel < serial * num_threads() &&
+                    levels.pays_off(serial * n, num_threads());
+            }
+
+            // Copies a row of A into the factors.
+            void split(ptrdiff_t i) {
+                ptrdiff_t Lhead = L.ptr[i];
+                ptrdiff_t Uhead = U.ptr[i];
+
+                // The elimination stops at the first column that is not below
+                // the diagonal, and that should be the diagonal.
+                ptrdiff_t stop = -1;
+                bool diagonal = false;
+
+                for(ptrdiff_t j = A.ptr[i], e = A.ptr[i+1]; j < e; ++j) {
+                    const ptrdiff_t c = A.col[j];
+
+                    if (c >= i && stop < 0) {
+                        stop = Lhead;
+                        diagonal = (c == i);
+                    }
+
+                    if (c < i) {
+                        L.col[Lhead] = c;
+                        L.val[Lhead] = A.val[j];
+                        ++Lhead;
+                    } else if (c == i) {
+                        D[i] = A.val[j];
+                    } else {
+                        U.col[Uhead] = c;
+                        U.val[Uhead] = A.val[j];
+                        ++Uhead;
+                    }
+                }
+
+                Lend[i] = stop;
+
+                if (!diagonal) {
+                    try {
+                        precondition(false, "No diagonal value in system matrix");
+                    } catch(...) {
+                        failed(i);
+                    }
+                }
+            }
+
+            // Should be called from a catch block.
+            void failed(ptrdiff_t i) {
+#pragma omp critical(amgcl_ilu0_error)
+                if (i < bad_row) {
+                    bad_row = i;
+                    error   = std::current_exception();
+                }
+            }
+
+            // Points to the values of the current row by the column number.
+            struct workspace {
+                value_type unused;
+                std::vector<value_type*> val;
+
+                workspace(ptrdiff_t n) : unused(math::zero<value_type>()), val(n, missing()) {}
+
+                value_type* missing() {
+                    return std::is_arithmetic<value_type>::value ? &unused : NULL;
+                }
+            };
+
+            void process(ptrdiff_t i, workspace &work) {
+                // The rows that depend on a bad one are always below it. The
+                // rows above are still processed, so that the same error is
+                // reported regardless of the number of threads.
+                if (i >= bad_row.load(std::memory_order_relaxed)) return;
+
+                try {
+                    eliminate(i, work);
+                } catch(...) {
+                    failed(i);
+                }
+            }
+
+            void eliminate(ptrdiff_t i, workspace &w) {
+                value_type **work = w.val.data();
+
+                const ptrdiff_t Lbeg = L.ptr[i], Lnxt = L.ptr[i+1], stop = Lend[i];
+                const ptrdiff_t Ubeg = U.ptr[i], Unxt = U.ptr[i+1];
+
+                for(ptrdiff_t j = Lbeg; j < Lnxt; ++j) work[L.col[j]] = L.val + j;
+                for(ptrdiff_t j = Ubeg; j < Unxt; ++j) work[U.col[j]] = U.val + j;
+                work[i] = &D[i];
+
+                for(ptrdiff_t j = Lbeg; j < stop; ++j) {
+                    const ptrdiff_t c = L.col[j];
+
+                    // Compute the multiplier for jrow
+                    const value_type tl = L.val[j] * D[c];
+                    L.val[j] = tl;
+
+                    // Perform linear combination
+                    for(ptrdiff_t k = U.ptr[c], e = Uend[c]; k < e; ++k)
+                        update(work[U.col[k]], tl, U.val[k], std::is_arithmetic<value_type>());
+                }
+
+                // Refresh work
+                value_type *none = w.missing();
+                for(ptrdiff_t j = Lbeg; j < Lnxt; ++j) work[L.col[j]] = none;
+                for(ptrdiff_t j = Ubeg; j < Unxt; ++j) work[U.col[j]] = none;
+                work[i] = none;
+                w.unused = math::zero<value_type>();
+
+                precondition(!math::is_zero(D[i]), "Zero pivot in ILU");
+                D[i] = math::inverse(D[i]);
+
+                // Get rid of zeros in the factors
+                Lend[i] = remove_zeros(L, Lbeg, Lnxt);
+                Uend[i] = remove_zeros(U, Ubeg, Unxt);
+            }
+
+            // Updates of the values outside of the sparsity pattern are
+            // dropped. For scalars it is cheaper to put these into an unused
+            // variable, since the branch is hard to predict.
+            static void update(value_type *w, const value_type &l, const value_type &u, std::true_type) {
+                *w -= l * u;
+            }
+
+            static void update(value_type *w, const value_type &l, const value_type &u, std::false_type) {
+                if (w) *w -= l * u;
+            }
+
+            static ptrdiff_t remove_zeros(build_matrix &M, ptrdiff_t beg, ptrdiff_t end) {
+                ptrdiff_t head = beg;
+
+                for(ptrdiff_t j = beg; j < end; ++j) {
+                    value_type v = M.val[j];
+                    if (!math::is_zero(v)) {
+                        M.col[head] = M.col[j];
+                        M.val[head] = v;
+                        ++head;
+                    }
+                }
+
+                return head;
+            }
+
+            // Closes the gaps between the rows, if there are any.
+            std::shared_ptr<build_matrix> compress(
+                    std::shared_ptr<build_matrix> M,
+                    const backend::numa_vector<ptr_type> &end) const
+            {
+                ptrdiff_t gaps = 0;
+
+#pragma omp parallel for reduction(+:gaps)
+                for(ptrdiff_t i = 0; i < n; ++i)
+                    gaps += M->ptr[i+1] - end[i];
+
+                if (!gaps) return M;
+
+                auto C = std::make_shared<build_matrix>();
+                C->set_size(n, n); C->ptr[0] = 0;
+
+#pragma omp parallel for
+                for(ptrdiff_t i = 0; i < n; ++i)
+                    C->ptr[i+1] = end[i] - M->ptr[i];
+
+                C->set_nonzeros(C->scan_row_sizes());
+
+#pragma omp parallel for
+                for(ptrdiff_t i = 0; i < n; ++i) {
+                    ptrdiff_t head = C->ptr[i];
+                    for(ptrdiff_t j = M->ptr[i], e = end[i]; j < e; ++j, ++head) {
+                        C->col[head] = M->col[j];
+                        C->val[head] = M->val[j];
+                    }
+                }
+
+                return C;
+            }
+        };
 };
 
 } // namespace relaxation
