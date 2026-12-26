@@ -32,6 +32,7 @@ THE SOFTWARE.
  */
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdlib>
 #include <numeric>
 #include <vector>
@@ -64,6 +65,9 @@ namespace coarsening {
  * beloning to this aggregate. Later they may be claimed by other aggregates;
  * if nobody claims them, then they just stay in their initial aggregate.
  *
+ * Alternatively, the aggregates may be built around a maximal independent set
+ * of distance two, see params::mis2.
+ *
  * \ingroup aggregates
  */
 struct plain_aggregates {
@@ -92,19 +96,40 @@ struct plain_aggregates {
          */
         bool parallel;
 
-        params() : eps_strong(0.08f), parallel(false) {}
+        /// Build the aggregates around a maximal independent set of distance two.
+        /**
+         * The cores of the aggregates are at least three strong connections
+         * away from each other, and each of the remaining variables joins a
+         * core that is at most two connections away (N. Bell, S. Dalton, L.
+         * Olson, Exposing fine-grained parallelism in algebraic multigrid
+         * methods, SIAM J. Sci. Comput. 34 (2012) C123-C152). The aggregates
+         * are larger than the ones found by the greedy algorithm, and the
+         * coarse matrices are cheaper.
+         *
+         * This may considerably reduce the number of iterations for
+         * convection-dominated problems, but usually takes more iterations for
+         * diffusion (Poisson, elasticity) problems.
+         *
+         * The aggregates do not depend on the number of OpenMP threads. The
+         * algorithm is always parallel, so params::parallel has no effect here.
+         */
+        bool mis2;
+
+        params() : eps_strong(0.08f), parallel(false), mis2(false) {}
 
 #ifndef AMGCL_NO_BOOST
         params(const boost::property_tree::ptree &p)
             : AMGCL_PARAMS_IMPORT_VALUE(p, eps_strong),
-              AMGCL_PARAMS_IMPORT_VALUE(p, parallel)
+              AMGCL_PARAMS_IMPORT_VALUE(p, parallel),
+              AMGCL_PARAMS_IMPORT_VALUE(p, mis2)
         {
-            check_params(p, {"eps_strong", "parallel", "block_size"});
+            check_params(p, {"eps_strong", "parallel", "mis2", "block_size"});
         }
 
         void get(boost::property_tree::ptree &p, const std::string &path) const {
             AMGCL_PARAMS_EXPORT_VALUE(p, path, eps_strong);
             AMGCL_PARAMS_EXPORT_VALUE(p, path, parallel);
+            AMGCL_PARAMS_EXPORT_VALUE(p, path, mis2);
         }
 #endif
     };
@@ -181,6 +206,11 @@ struct plain_aggregates {
         }
 
         /* 2. Get aggregate ids */
+        if (prm.mis2) {
+            aggregate_mis2(A);
+            return;
+        }
+
         const ptrdiff_t blocks = prm.parallel ? count_blocks(n, reach) : 1;
 
         // Aggregates are numbered separately in each of the blocks first.
@@ -280,6 +310,122 @@ struct plain_aggregates {
             }
 
             return m;
+        }
+
+        // Priority of a variable in the search for the independent set: its
+        // state, 22 pseudorandom bits (splitmix64), and the variable index.
+        /*
+         * The index makes the priorities unique. Variables that are out of the
+         * game have zero priority. The priorities are the same as in
+         * backend::device_aggregates, and so are the aggregates.
+         */
+        static const int      mis2_index_bits = 40;
+        static const uint64_t mis2_undecided  = UINT64_C(1) << 62;
+        static const uint64_t mis2_selected   = UINT64_C(2) << 62;
+
+        static uint64_t mis2_priority(ptrdiff_t i) {
+            uint64_t h = static_cast<uint64_t>(i) + UINT64_C(0x9E3779B97F4A7C15);
+            h = (h ^ (h >> 30)) * UINT64_C(0xBF58476D1CE4E5B9);
+            h = (h ^ (h >> 27)) * UINT64_C(0x94D049BB133111EB);
+            h = (h ^ (h >> 31));
+
+            return mis2_undecided
+                | (h >> (64 - 62 + mis2_index_bits) << mis2_index_bits)
+                | static_cast<uint64_t>(i);
+        }
+
+        // Builds the aggregates around a maximal independent set of distance two.
+        /*
+         * The strong connections do not have to be symmetric. In this case only
+         * the connections present in the row of a variable are followed.
+         */
+        template <class Matrix>
+        void aggregate_mis2(const Matrix &A) {
+            const ptrdiff_t n = backend::rows(A);
+            precondition(static_cast<uint64_t>(n) < (UINT64_C(1) << mis2_index_bits),
+                    "The matrix is too big");
+
+            {
+                // The highest priority among the variable and its neighbors is
+                // kept in top.
+                std::vector<uint64_t> key(n), top(n);
+
+#pragma omp parallel for
+                for(ptrdiff_t i = 0; i < n; ++i)
+                    key[i] = top[i] = (id[i] == removed) ? 0 : mis2_priority(i);
+
+                // At least the undecided variable with the highest priority is
+                // decided on each iteration, so the loop always ends.
+                for(ptrdiff_t left = n; left > 0; ) {
+                    // Once there is a selected neighbor, or there are no
+                    // undecided ones, the value does not change anymore.
+#pragma omp parallel for schedule(dynamic,4096)
+                    for(ptrdiff_t i = 0; i < n; ++i)
+                        if (top[i] & mis2_undecided)
+                            top[i] = mis2_highest(A, i, key[i], key);
+
+                    left = 0;
+
+#pragma omp parallel for schedule(dynamic,4096) reduction(+:left)
+                    for(ptrdiff_t i = 0; i < n; ++i) {
+                        if (!(key[i] & mis2_undecided)) continue;
+
+                        const uint64_t max = mis2_highest(A, i, top[i], top);
+
+                        if (max == key[i])
+                            key[i] = mis2_selected;
+                        else if (max & mis2_selected)
+                            key[i] = 0;
+                        else
+                            ++left;
+                    }
+                }
+
+                for(ptrdiff_t i = 0; i < n; ++i)
+                    if (key[i] & mis2_selected) id[i] = count++;
+            }
+
+            if (!count) throw error::empty_level();
+
+            // The rest of the variables are at most two steps away from the
+            // selected ones. Those with several adjacent aggregates join the one
+            // they have the most connections with.
+            std::vector<ptrdiff_t> prev;
+            for(int step = 0; step < 2; ++step) {
+                prev = id;
+
+#pragma omp parallel for schedule(dynamic,4096)
+                for(ptrdiff_t i = 0; i < n; ++i) {
+                    if (prev[i] != undefined) continue;
+
+                    int most = 0;
+                    for(ptrdiff_t j = A.ptr[i], e = A.ptr[i+1]; j < e; ++j) {
+                        if (!strong_connection[j]) continue;
+
+                        const ptrdiff_t a = prev[A.col[j]];
+                        if (a < 0 || a == id[i]) continue;
+
+                        int m = 0;
+                        for(ptrdiff_t k = j; k < e; ++k)
+                            if (strong_connection[k] && prev[A.col[k]] == a) ++m;
+
+                        if (m > most) {
+                            most  = m;
+                            id[i] = a;
+                        }
+                    }
+                }
+            }
+        }
+
+        // The highest of the init and the priorities of the strong neighbors.
+        template <class Matrix>
+        uint64_t mis2_highest(const Matrix &A, ptrdiff_t i, uint64_t init,
+                const std::vector<uint64_t> &priority) const
+        {
+            for(ptrdiff_t j = A.ptr[i], e = A.ptr[i+1]; j < e; ++j)
+                if (strong_connection[j]) init = std::max(init, priority[A.col[j]]);
+            return init;
         }
 };
 

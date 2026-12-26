@@ -216,6 +216,13 @@ BOOST_AUTO_TEST_CASE(aggregates)
 
     BOOST_CHECK(strong == h.strong_connection);
 
+    // The host version of the same algorithm.
+    coarsening::plain_aggregates::params mis2;
+    mis2.mis2 = true;
+    coarsening::plain_aggregates m(A, mis2);
+    BOOST_CHECK_EQUAL(d.count, m.count);
+    BOOST_CHECK(id == m.id);
+
     // The same nodes are left out, all others belong to some aggregate.
     std::vector<size_t> size(d.count, 0);
     for(size_t i = 0; i < n; ++i) {
