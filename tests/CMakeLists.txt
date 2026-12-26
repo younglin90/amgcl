@@ -61,6 +61,8 @@ add_amgcl_test(test_performance_paths test_performance_paths.cpp)
 add_amgcl_test(test_fused             test_fused.cpp)
 add_amgcl_test(test_pointwise_aggregates test_pointwise_aggregates.cpp)
 add_amgcl_test(test_complex_krylov    test_complex_krylov.cpp)
+add_amgcl_test(test_sparse_products   test_sparse_products.cpp)
+add_amgcl_test(test_smoothed_aggr_emin test_smoothed_aggr_emin.cpp)
 
 # The macro is defined for this target only; all other tests use the default path.
 add_amgcl_test(test_deterministic_reductions test_deterministic_reductions.cpp)

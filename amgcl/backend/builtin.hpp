@@ -31,6 +31,7 @@ THE SOFTWARE.
  * \brief  Builtin backend.
  */
 
+#include <algorithm>
 #include <vector>
 #include <numeric>
 #include <memory>
@@ -352,6 +353,66 @@ std::shared_ptr< crs<V,C,P> > transpose(const crs<V, C, P> &A)
     const size_t nnz = nonzeros(A);
 
     auto T = std::make_shared< crs<V,C,P> >();
+
+#ifdef _OPENMP
+    // Each thread needs a counter for every column. Keep the memory for those
+    // below the size of the matrix itself, and do not bother with small ones.
+    const int nt = static_cast<int>(std::min<size_t>(
+                omp_get_max_threads(), nnz / std::max<size_t>(m, 4096)));
+
+    if (nt > 1) {
+        T->set_size(m, n);
+        T->ptr[0] = 0;
+
+        // The rows are split between the threads evenly by nonzeros.
+        std::vector<ptrdiff_t> part(nt + 1, n);
+        for(int t = 0; t < nt; ++t)
+            part[t] = std::lower_bound(A.ptr, A.ptr + n, static_cast<P>(nnz / nt * t)) - A.ptr;
+
+        std::unique_ptr<P[]> count(new P[m * nt]);
+
+#pragma omp parallel for schedule(static,1) num_threads(nt)
+        for(int t = 0; t < nt; ++t) {
+            P *c = count.get() + m * t;
+            std::fill(c, c + m, P());
+            for(ptrdiff_t j = A.ptr[part[t]], e = A.ptr[part[t+1]]; j < e; ++j)
+                ++c[A.col[j]];
+        }
+
+        // Replace the counters with the positions in the row of T. Lower
+        // threads go first, so the rows of T are sorted.
+#pragma omp parallel for
+        for(ptrdiff_t i = 0; i < static_cast<ptrdiff_t>(m); ++i) {
+            P width = 0;
+            for(int t = 0; t < nt; ++t) {
+                P &c = count[m * t + i];
+                const P w = c;
+                c = width;
+                width += w;
+            }
+            T->ptr[i+1] = width;
+        }
+
+        T->set_nonzeros(T->scan_row_sizes());
+
+#pragma omp parallel for schedule(static,1) num_threads(nt)
+        for(int t = 0; t < nt; ++t) {
+            P *c = count.get() + m * t;
+            for(ptrdiff_t i = part[t]; i < part[t+1]; ++i) {
+                for(ptrdiff_t j = A.ptr[i], e = A.ptr[i+1]; j < e; ++j) {
+                    const ptrdiff_t k = A.col[j];
+                    const ptrdiff_t head = T->ptr[k] + c[k]++;
+
+                    T->col[head] = static_cast<C>(i);
+                    T->val[head] = math::adjoint(A.val[j]);
+                }
+            }
+        }
+
+        return T;
+    }
+#endif
+
     T->set_size(m, n, true);
 
     for(size_t j = 0; j < nnz; ++j)
