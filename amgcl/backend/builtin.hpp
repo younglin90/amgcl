@@ -31,6 +31,7 @@ THE SOFTWARE.
  * \brief  Builtin backend.
  */
 
+#include <limits>
 #include <algorithm>
 #include <vector>
 #include <numeric>
@@ -1011,6 +1012,36 @@ struct builtin {
     copy_matrix(std::shared_ptr<matrix> A, const params&)
     {
         return A;
+    }
+
+    // MPI constructs a wide CSR and renumbers ghost columns before the
+    // transfer. Narrow only local storage, never global row/column IDs.
+    template<class C, class P>
+    static std::shared_ptr<matrix>
+    copy_matrix(std::shared_ptr<crs<value_type,C,P>> A, const params&)
+    {
+        if (!A) return {};
+        precondition(!A->ncols || A->ncols - 1 <=
+                static_cast<size_t>((std::numeric_limits<col_type>::max)()),
+                "builtin: local column index overflow");
+        precondition(A->nnz <= static_cast<size_t>((std::numeric_limits<ptr_type>::max)()),
+                "builtin: local row offset overflow");
+        auto B = std::make_shared<matrix>();
+        B->set_size(A->nrows, A->ncols);
+        // An rvalue with exclusive ownership can donate the value array.
+        const bool transfer = A.use_count() == 1 && A->own_data;
+        B->set_nonzeros(A->nnz, !transfer && A->val);
+        if (transfer) std::swap(A->val, B->val);
+#pragma omp parallel for
+        for (ptrdiff_t i = 0; i < static_cast<ptrdiff_t>(A->nrows); ++i)
+            B->ptr[i] = A->ptr[i];
+        B->ptr[A->nrows] = A->nnz;
+#pragma omp parallel for
+        for (ptrdiff_t j = 0; j < static_cast<ptrdiff_t>(A->nnz); ++j) {
+            B->col[j] = A->col[j];
+            if (!transfer && A->val) B->val[j] = A->val[j];
+        }
+        return B;
     }
 
     // Copy vector to builtin backend.

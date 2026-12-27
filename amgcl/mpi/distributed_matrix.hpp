@@ -135,6 +135,26 @@ struct halo_buffers {
     rhs_type* recv_ptr(std::vector<rhs_type> &val, Vector&) { return val.data(); }
 };
 
+#ifdef AMGCL_MPI_DIRECT_HOST_HALO
+// Host vectors have a stable contiguous allocation. Bind the persistent
+// receives to the ghost vector itself, avoiding an unpack and an OpenMP
+// region on every distributed matrix-vector product.
+template<class T>
+struct halo_buffers<backend::numa_vector<T>, T, void> {
+    template<class Backend, class Params>
+    void init(size_t, size_t, const Params&) {}
+
+    template<class Gather, class X>
+    void pack(const Gather &gather, const X &x, std::vector<T> &val) {
+        gather(x, val);
+    }
+
+    void unpack(const std::vector<T>&, backend::numa_vector<T>&) {}
+    T* send_ptr(std::vector<T> &val) { return val.data(); }
+    T* recv_ptr(std::vector<T>&, backend::numa_vector<T> &x) { return x.data(); }
+};
+#endif
+
 #ifdef AMGCL_GPU_AWARE_MPI
 // An explicit device-aware build can run with a CUDA-disabled Open MPI.
 // Never present an inaccessible device address to MPI_Startall.
@@ -903,7 +923,8 @@ class distributed_matrix {
         void move_to_backend(const backend_params &bprm = backend_params(), bool keep_src = false) {
             AMGCL_TIC("move to backend");
             if (!A_loc) {
-                A_loc = Backend::copy_matrix(a_loc, bprm);
+                A_loc = keep_src ? Backend::copy_matrix(a_loc, bprm)
+                    : transfer_matrix(a_loc, bprm, static_cast<Backend*>(nullptr));
             }
 
             if (!A_rem && a_rem && a_rem->nnz > 0) {
@@ -913,7 +934,7 @@ class distributed_matrix {
                     A_rem = Backend::copy_matrix(rem_copy, bprm);
                 } else {
                     C->renumber(a_rem->nnz, a_rem->col);
-                    A_rem = Backend::copy_matrix(a_rem, bprm);
+                    A_rem = transfer_matrix(a_rem, bprm, static_cast<Backend*>(nullptr));
                 }
 
                 add_remote.init(*A_rem);
@@ -971,6 +992,18 @@ class distributed_matrix {
     private:
         std::shared_ptr<CommPattern>  C;
         std::shared_ptr<matrix> A_loc, A_rem;
+        static std::shared_ptr<matrix> transfer_matrix(
+                std::shared_ptr<build_matrix> &A, const backend_params &p, ...) {
+            return Backend::copy_matrix(A, p);
+        }
+
+        template<class V, class C, class P>
+        static std::shared_ptr<matrix> transfer_matrix(
+                std::shared_ptr<build_matrix> &A, const backend_params &p,
+                backend::builtin<V,C,P>*) {
+            return Backend::copy_matrix(std::move(A), p);
+        }
+
         detail::remote_product<matrix> add_remote;
         std::shared_ptr<build_matrix> a_loc, a_rem;
 

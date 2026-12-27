@@ -35,6 +35,7 @@ THE SOFTWARE.
 #include <numeric>
 #include <vector>
 #include <algorithm>
+#include <cmath>
 
 #include <amgcl/backend/interface.hpp>
 #include <amgcl/value_type/interface.hpp>
@@ -68,6 +69,11 @@ struct merge {
         /// Select leaders by row count instead of a fixed number of ranks.
         ptrdiff_t target_rows;
 
+        /// Cost per peer and transferred scalar in equivalent nonzeros.
+        /// Positive message_cost enables weighted placement and a cost guard.
+        double message_cost;
+        double value_cost;
+
         /// Coarse-grid policy for scalar pressure systems. Apply before
         /// user overrides, leaving generic AMG and small teams unchanged.
         static params pressure(int ranks, bool reordered = false) {
@@ -85,7 +91,8 @@ struct merge {
         }
 
         params() :
-            enable(true), min_per_proc(200), shrink_ratio(8), target_rows(0)
+            enable(true), min_per_proc(200), shrink_ratio(8), target_rows(0),
+            message_cost(0), value_cost(1)
         {}
 
 #ifndef AMGCL_NO_BOOST
@@ -93,9 +100,12 @@ struct merge {
             : AMGCL_PARAMS_IMPORT_VALUE(p, enable),
               AMGCL_PARAMS_IMPORT_VALUE(p, min_per_proc),
               AMGCL_PARAMS_IMPORT_VALUE(p, shrink_ratio),
-              AMGCL_PARAMS_IMPORT_VALUE(p, target_rows)
+              AMGCL_PARAMS_IMPORT_VALUE(p, target_rows),
+              AMGCL_PARAMS_IMPORT_VALUE(p, message_cost),
+              AMGCL_PARAMS_IMPORT_VALUE(p, value_cost)
         {
-            check_params(p, {"enable", "min_per_proc", "shrink_ratio", "target_rows"});
+            check_params(p, {"enable", "min_per_proc", "shrink_ratio", "target_rows",
+                        "message_cost", "value_cost"});
         }
 
         void get(
@@ -107,11 +117,59 @@ struct merge {
             AMGCL_PARAMS_EXPORT_VALUE(p, path, min_per_proc);
             AMGCL_PARAMS_EXPORT_VALUE(p, path, shrink_ratio);
             AMGCL_PARAMS_EXPORT_VALUE(p, path, target_rows);
+            AMGCL_PARAMS_EXPORT_VALUE(p, path, message_cost);
+            AMGCL_PARAMS_EXPORT_VALUE(p, path, value_cost);
         }
 #endif
     } prm;
 
-    merge(const params &prm = params()) : prm(prm) {}
+    merge(const params &prm = params()) : prm(prm) {
+        precondition(std::isfinite(prm.message_cost) && prm.message_cost >= 0 &&
+                std::isfinite(prm.value_cost) && prm.value_cost >= 0,
+                "merge: invalid communication costs");
+    }
+
+    // Identical parameters on all ranks are required. The optional model adds
+    // collectives only during setup and never retains a stale partition.
+    struct estimate {
+        double before = 0;
+        double after = 0;
+    };
+
+    estimate cost(const matrix &A) const {
+        const auto comm = A.comm();
+        const auto owner = weighted_owners(A);
+        const auto &pattern = A.cpat();
+        const int leader = owner[comm.rank];
+        // A row models vector work, a nonzero models sparse arithmetic.
+        double local[2] = {double(A.loc_nonzeros()) + A.loc_rows(), 0};
+        local[1] = local[0];
+        auto charge = [&](const std::vector<ptrdiff_t> &peer,
+                const std::vector<ptrdiff_t> &ptr) {
+            for (size_t i=0; i<peer.size(); ++i) {
+                const double traffic = prm.message_cost +
+                    prm.value_cost * (ptr[i+1] - ptr[i]);
+                local[0] += traffic;
+                if (leader != owner[peer[i]]) local[1] += traffic;
+            }
+        };
+        charge(pattern.send.nbr,pattern.send.ptr);
+        charge(pattern.recv.nbr,pattern.recv.ptr);
+        // Two extra transfers per displaced domain (restriction and
+        // interpolation), amortized over two coarse operator applications.
+        if (leader != comm.rank)
+            local[1] += prm.message_cost + prm.value_cost * A.loc_rows();
+
+        std::vector<double> costs(2 * size_t(comm.size)), load(comm.size,0);
+        MPI_Allgather(local,2,MPI_DOUBLE,costs.data(),2,MPI_DOUBLE,comm);
+        estimate result;
+        for (int i=0; i<comm.size; ++i) {
+            result.before = (std::max)(result.before,costs[2*size_t(i)]);
+            load[owner[i]] += costs[2*size_t(i)+1];
+            result.after = (std::max)(result.after,load[owner[i]]);
+        }
+        return result;
+    }
 
     bool is_needed(const matrix &A) const {
         if (!prm.enable) return false;
@@ -123,7 +181,11 @@ struct merge {
         for(int i = 0; i < comm.size; ++i)
             if (row_dom[i+1] > row_dom[i]) ++non_empty;
 
-        return (non_empty > 1) && (row_dom.back() <= prm.min_per_proc * non_empty);
+        if (non_empty <= 1 || prm.min_per_proc <= 0 ||
+                1 + (row_dom.back()-1) / non_empty > prm.min_per_proc) return false;
+        if (!prm.message_cost) return true;
+        const auto estimate = cost(A);
+        return estimate.after < estimate.before;
     }
 
     std::shared_ptr<matrix> operator()(const matrix &A, unsigned /*block_size*/ = 1) const {
@@ -148,10 +210,15 @@ struct merge {
                     static_cast<ptrdiff_t>((std::max)(1,active/2)));
         }
         const ptrdiff_t width = bins ? 1 + (row_dom.back()-1) / bins : 0;
+        const auto owners = prm.message_cost ? weighted_owners(A) : std::vector<int>();
         ptrdiff_t previous = -1;
         for(int i = 0, active = 0, leader = 0; i < comm.size; ++i) {
             const ptrdiff_t m = row_dom[i+1] - row_dom[i];
             if (!m) continue;
+            if (prm.message_cost) {
+                col_dom[owners[i]+1] += m;
+                continue;
+            }
             const ptrdiff_t group = width ? (row_dom[i] + m/2) / width : active++ / ratio;
             if (group != previous) leader = i;
             previous = group;
@@ -171,6 +238,35 @@ struct merge {
         return graph_perm_matrix<Backend>(comm, col_beg, col_end, perm);
     }
 
+    private:
+        // Contiguous groups preserve the global ordering and block boundaries.
+        std::vector<int> weighted_owners(const matrix &A) const {
+            const auto comm = A.comm();
+            const auto &row = *A.row_partition();
+            const auto nnz = comm.exclusive_sum(A.loc_nonzeros());
+            std::vector<int> owners(comm.size);
+            int active = 0;
+            for (int i=0;i<comm.size;++i) active += row[i+1]>row[i];
+            const int ratio = (std::max)(2,prm.shrink_ratio);
+            const ptrdiff_t bins = prm.target_rows>0 && row.back()>0
+                ? (std::min)(1+(row.back()-1)/prm.target_rows,
+                        ptrdiff_t((std::max)(1,active/2)))
+                : 1+(active-1)/ratio;
+            const double total = double(row.back()) + nnz.back();
+            int leader = 0;
+            ptrdiff_t previous = -1;
+            for (int i=0;i<comm.size;++i) {
+                owners[i] = i;
+                if (row[i+1]==row[i]) continue;
+                const double first = double(row[i]) + nnz[i];
+                const double last = double(row[i+1]) + nnz[i+1];
+                const ptrdiff_t group = ptrdiff_t((first+last)*0.5*bins/total);
+                if (group != previous) leader = i;
+                previous = group;
+                owners[i] = leader;
+            }
+            return owners;
+        }
 };
 
 
