@@ -59,11 +59,11 @@ does not count as a pass.
 | 50 | GPU coarse placement | Local trial | 36 simulated coarse placement solves passed. Hardware transfer cost unknown. |
 | 51 | Level precision | Local trial | Mixed coarse precision passed simulator tests. Real GPU verification pending. |
 | 52 | Residual-triggered precision recovery | Local trial | Residual-triggered fallback passed simulated checks. Real GPU verification pending. |
-| 53 | Hierarchy reuse | In progress | Bounded lagged refresh tested on repeated updates. See cfd_sequence.md. |
-| 54 | Partial rebuild | In progress | Fine-only rebuild and cumulative drift checks passed. Production updates pending. |
-| 55 | Warm starts and recycling | In progress | Reprojection reduced five-solve total from five to two iterations on 100k rows. |
-| 56 | Nonsymmetric CFD | In progress | Manufactured nonsymmetric upwind transient problem. Production CFD validation pending. |
-| 57 | Coupled flow systems | In progress | Manufactured three-variable flow, 6912 DOF, four preconditioners passed. See coupled_flow.md. |
+| 53 | Hierarchy reuse | In progress | Lagged refresh tested on five SuiteSparse operators. See cfd_sequence.md. |
+| 54 | Partial rebuild | In progress | Three partial updates after one lagged step passed on five operators. Production updates pending. |
+| 55 | Warm starts and recycling | In progress | Retained history plus partial updates reduced cfd1 iterations from 248 to 143 and cfd2 from 341 to 253. Production loads pending. |
+| 56 | Nonsymmetric CFD | In progress | Five real operators with manufactured loads tested. See nonsymmetric_direct.md. Production CFD validation pending. |
+| 57 | Coupled flow systems | In progress | Manufactured three-variable flow, 6912 DOF, four preconditioners passed. Pivoted solves also passed on ex40 and Goodwin_127 with manufactured loads. See coupled_flow.md and nonsymmetric_direct.md. |
 | 58 | Million to ten-million row systems | In progress | 1M and 10M numerical tests passed. See mpi_transport.md for timing limits. |
 | 59 | Multi-node 16/32/64 ranks | In progress | Placement validation and 2-rank smoke passed. Single-host rejected in full mode. 16/32/64 ranks on distinct hosts pending. |
 | 60 | CI regression checks | In progress | All five cross-platform jobs passed on 3a05d99. Hosted pressure check passed on dda591e. Later commits require separate runs. |

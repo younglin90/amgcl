@@ -142,6 +142,7 @@ public:
             q.rows_per_thread=cfg.rows_per_thread;
             q.coarsening.estimate_spectral_radius=cfg.spd;
             q.relax.damping_iters=cfg.spd ? 12 : 0;
+            q.relax.retry_spd_shift=cfg.spd;
             q.relax.adaptive_damping=cfg.spd && cfg.adaptive_damping;
             pc.reset(new hierarchy(M,q));
         }

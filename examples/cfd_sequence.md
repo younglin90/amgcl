@@ -76,3 +76,32 @@ the grid size in compare) gave 2.203 / 1.944 s for the default and 0.774 /
 external residual verification. The iteration sums were 5 and 2, respectively.
 Reported storage grew from 41,494,852 to 42,117,080 bytes. The update changes
 one diagonal entry, so these observations do not cover a changing mesh.
+
+## Five solves with localized updates on SuiteSparse operators
+
+Build the cfd_matrix_sequence target in Release mode. Run with spd or
+general followed by the Matrix Market file. These GCC -O2 measurements
+use one OpenMP thread with passive waiting. The five loads are M times
+1 + sin(0.013 i + 0.001 j) for the original matrix M and load j. Before
+each subsequent solve, multiply the first eight diagonal entries by
+1.0006. Both policies use history length three. The reference rebuilds
+on each change. The candidate retains history, allows 0.001 relative
+drift and up to eight changed rows. It lagged once then partially
+rebuilt three times. The timer includes setup, updates, solves and
+independent residual checks against each updated matrix.
+
+| Matrix | Mode | Total iterations, rebuild to reuse | Worst relative residual, reuse | Rebuild s | Reuse s |
+|---|---|---:|---:|---:|---:|
+| cfd1 | spd | 248 to 143 | 8.90e-9 | 14.695 | 8.817 |
+| cfd2 | spd | 341 to 253 | 9.89e-9 | 25.193 | 24.225 |
+| parabolic_fem | spd | 40 to 14 | 7.67e-9 | 11.560 | 6.631 |
+| orsirr_1 | general | 15 to 11 | 6.58e-9 | 0.00875 | 0.00458 |
+| sherman5 | general | 135 to 87 | 9.87e-9 | 0.06090 | 0.04019 |
+
+Each time is the mean of two runs in ABBA order on a shared guest.
+Concurrent workloads and timing variation limit interpretation. In
+particular cfd2 reuse took 28.19 and 20.26 s. Its speedup is inconclusive.
+The SPD session at 095cfd5 failed setup on cfd2. Both columns here use
+the SPD pivot retry on setup failure. The other two SPD iteration counts
+were unchanged across revisions. These artificial changes exercise the
+update policy without reproducing a production transient simulation.
