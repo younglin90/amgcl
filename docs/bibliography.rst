@@ -6,6 +6,7 @@ Bibliography
 .. [Alex00] A. Alexandrescu, Modern C++ design: generic programming and design patterns applied, AddisonWesley, 2001.
 .. [AnCD15] Anzt, Hartwig, Edmond Chow, and Jack Dongarra. `Iterative sparse triangular solves for preconditioning <https://doi.org/10.1007/978-3-662-48096-0_50>`_. European Conference on Parallel Processing. Springer Berlin Heidelberg, 2015.
 .. [AuCW21] Austin, Anthony P., Noel Chalmers, and Tim Warburton. `Initial guesses for sequences of linear systems in a GPU-accelerated incompressible flow solver <https://arxiv.org/abs/2009.10863>`_. SIAM Journal on Scientific Computing (2021).
+.. [AvYa22] Avnat, Or, and Irad Yavneh. `On the recursive structure of multigrid cycles <https://arxiv.org/abs/2010.00626>`_. SIAM Journal on Scientific Computing (2022).
 .. [BaJM05] Baker, A. H., Jessup, E. R., & Manteuffel, T. (2005). `A technique for accelerating the convergence of restarted GMRES <https://doi.org/10.1137/S0895479803422014>`_. SIAM Journal on Matrix Analysis and Applications, 26(4), 962-984.
 .. [Barr94] Barrett, Richard, et al. `Templates for the solution of linear systems: building blocks for iterative methods <https://www.netlib.org/templates/templates.pdf>`_. Vol. 43. Siam, 1994.
 .. [BeGL05] Benzi, Michele, Gene H. Golub, and Jörg Liesen. `Numerical solution of saddle point problems <https://doi.org/10.1017/S0962492904000212>`_. Acta numerica 14 (2005): 1-137.
@@ -37,6 +38,9 @@ Bibliography
 .. [KJWC25] Khodak, M., Jung, M. K., Wynne, B., Chow, E., & Kolemen, E. (2025). `One-shot acceleration of transient PDE solvers via online-learned preconditioners <https://arxiv.org/abs/2509.08765>`_. arXiv preprint arXiv:2509.08765.
 .. [Meye05] S. Meyers, Effective C++: 55 specific ways to improve your programs and designs, Pearson Education, 2005.
 .. [MiKu03] Mittal, R. C., and A. H. Al-Kurdi. `An efficient method for constructing an ILU preconditioner for solving large sparse nonsymmetric linear systems by the GMRES method <https://doi.org/10.1016/S0898-1221(03)00154-8>`_. Computers & Mathematics with applications 45.10-11 (2003): 1757-1772.
+.. [NaNo12] Napov, Artem, and Yvan Notay. `An algebraic multigrid method with guaranteed convergence rate <https://doi.org/10.1137/100818509>`_. SIAM Journal on Scientific Computing 34.2 (2012): A1079-A1109.
+.. [Nota12] Notay, Yvan. `Aggregation-based algebraic multigrid for convection-diffusion equations <https://doi.org/10.1137/110835347>`_. SIAM Journal on Scientific Computing 34.4 (2012): A2288-A2316.
+.. [NoVa08] Notay, Yvan, and Panayot S. Vassilevski. `Recursive Krylov-based multigrid cycles <https://doi.org/10.1002/nla.542>`_. Numerical Linear Algebra with Applications 15.5 (2008): 473-487.
 .. [PaSa75] Paige, Christopher C., and Michael A. Saunders. `Solution of sparse indefinite systems of linear equations <https://doi.org/10.1137/0712047>`_. SIAM Journal on Numerical Analysis 12.4 (1975): 617-629.
 .. [Saad03] Saad, Yousef. Iterative methods for sparse linear systems. Siam, 2003.
 .. [SaTu08] Sala, Marzio, and Raymond S. Tuminaro. `A new Petrov-Galerkin smoothed aggregation preconditioner for nonsymmetric linear systems <https://doi.org/10.1137/060659545>`_. SIAM Journal on Scientific Computing 31.1 (2008): 143-166.

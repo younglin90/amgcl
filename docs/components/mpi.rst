@@ -15,7 +15,7 @@ Preconditioners    AMG, single-level relaxation, dummy, nested solver, CPR,
                    subdomain deflation
 Coarsening         ``aggregation``, ``smoothed_aggregation``,
                    ``smoothed_aggr_emin``, ``ruge_stuben``, ``lair``,
-                   ``as_scalar``
+                   ``quality_aggregation``, ``as_scalar``
 Relaxation         All of the smoothers from :doc:`relaxation`
 Direct solvers     ``skyline_lu``, ``eigen_splu``, ``pastix`` (5 or 6),
                    ``cudss``
@@ -93,5 +93,9 @@ with the number of processes:
 * The Chebyshev smoother needs a halo exchange for each degree of the polynomial,
   and the F-F-C Jacobi one needs an exchange for each of its three sweeps.
 
-* ``ruge_stuben`` and ``lair`` coarsen slower than ``smoothed_aggregation``, and
-  so need more messages per iteration.
+* ``ruge_stuben``, ``lair``, and ``quality_aggregation`` coarsen slower than
+  ``smoothed_aggregation``, and so need more messages per iteration.
+
+* The K-cycle and the kappa-cycle (see :ref:`amg-cycles`) visit the coarse levels
+  several times. The K-cycle also needs at most two global reductions per visit.
+  Set ``precond.cycle.kappa`` to 2 or 3 to limit the number of the visits.

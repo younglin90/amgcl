@@ -40,6 +40,7 @@ THE SOFTWARE.
 #include <amgcl/backend/detail/setup.hpp>
 #include <amgcl/solver/detail/default_inner_product.hpp>
 #include <amgcl/coarsening/detail/galerkin.hpp>
+#include <amgcl/detail/cycle.hpp>
 #include <amgcl/util.hpp>
 #include <amgcl/relaxation/detail/splitting.hpp>
 #include <amgcl/relaxation/detail/zero_guess.hpp>
@@ -136,7 +137,16 @@ class amg {
             unsigned npost;
 
             /// Number of cycles (1 for V-cycle, 2 for W-cycle, etc.).
+            /**
+             * Each of the cycles includes the relaxation, and the finest level is
+             * visited ncycle times as well. So 2 is twice as expensive as a
+             * W-cycle, which is available as cycle.type=kappa.
+             */
             unsigned ncycle;
+
+            /// Kind of the cycle.
+            /** The K-cycle (cycle_kind::krylov) needs a flexible outer solver. */
+            cycle_params cycle;
 
             /// Number of cycles to make as part of preconditioning.
             unsigned pre_cycles;
@@ -162,12 +172,13 @@ class amg {
                   AMGCL_PARAMS_IMPORT_VALUE(p, npre),
                   AMGCL_PARAMS_IMPORT_VALUE(p, npost),
                   AMGCL_PARAMS_IMPORT_VALUE(p, ncycle),
+                  AMGCL_PARAMS_IMPORT_CHILD(p, cycle),
                   AMGCL_PARAMS_IMPORT_VALUE(p, pre_cycles),
                   AMGCL_PARAMS_IMPORT_VALUE(p, allow_rebuild)
             {
                 check_params(p, {"coarsening", "relax", "coarse_enough",
                         "direct_coarse", "max_levels", "npre", "npost",
-                        "ncycle",  "pre_cycles", "allow_rebuild"});
+                        "ncycle", "cycle", "pre_cycles", "allow_rebuild"});
 
                 precondition(max_levels > 0, "max_levels should be positive");
             }
@@ -185,6 +196,7 @@ class amg {
                 AMGCL_PARAMS_EXPORT_VALUE(p, path, npre);
                 AMGCL_PARAMS_EXPORT_VALUE(p, path, npost);
                 AMGCL_PARAMS_EXPORT_VALUE(p, path, ncycle);
+                AMGCL_PARAMS_EXPORT_CHILD(p, path, cycle);
                 AMGCL_PARAMS_EXPORT_VALUE(p, path, pre_cycles);
                 AMGCL_PARAMS_EXPORT_VALUE(p, path, allow_rebuild);
             }
@@ -315,7 +327,7 @@ class amg {
          */
         template <class Vec1, class Vec2>
         void cycle(const Vec1 &rhs, Vec2 &&x) const {
-            cycle(levels.begin(), rhs, x, /*zero_guess*/false);
+            cycle(levels.begin(), rhs, x, /*zero_guess*/false, prm.cycle.start());
         }
 
         /// Performs single V-cycle after clearing x.
@@ -329,7 +341,7 @@ class amg {
         void apply(const Vec1 &rhs, Vec2 &&x) const {
             if (prm.pre_cycles) {
                 for(unsigned i = 0; i < prm.pre_cycles; ++i)
-                    cycle(levels.begin(), rhs, x, /*zero_guess*/i == 0);
+                    cycle(levels.begin(), rhs, x, /*zero_guess*/i == 0, prm.cycle.start());
             } else {
                 backend::copy(rhs, x);
             }
@@ -372,6 +384,9 @@ class amg {
 
             std::shared_ptr<relax_type> relax;
 
+            // Not used by the standard cycle.
+            amgcl::detail::cycle_workspace<vector> twice;
+
             size_t bytes() const {
                 size_t b = 0;
 
@@ -385,6 +400,8 @@ class amg {
 
                 if (solve) b += backend::bytes(*solve);
                 if (relax) b += backend::bytes(*relax);
+
+                b += twice.bytes();
 
                 if (rap.AP) b += backend::bytes(*rap.AP);
 
@@ -545,6 +562,10 @@ class amg {
                     backend::rows(*A) == backend::cols(*A),
                     "Matrix should be square!"
                     );
+            precondition(
+                    prm.cycle.type == cycle_kind::standard || prm.ncycle == 1,
+                    "ncycle should be equal to 1 when cycle.type is set"
+                    );
 
             bool direct_coarse_solve = true;
 
@@ -581,6 +602,9 @@ class amg {
                 }
                 AMGCL_TOC("coarsest level");
             }
+
+            amgcl::detail::init_cycle<Backend>(prm.cycle, levels, bprm,
+                    [](const level &l) { return l.rows(); });
         }
 
         // When zero_guess is set, the input value of x is ignored.
@@ -610,8 +634,26 @@ class amg {
             restrict_rhs(lvl, static_cast<const vector&>(*lvl.t), f);
         }
 
+        // Solves the problem on the level with the right-hand side lvl->f, and puts
+        // the solution to lvl->u.
+        void coarse_correction(level_iterator lvl, unsigned kappa) const {
+            if (kappa == 1 || !lvl->twice.enabled) {
+                cycle(lvl, *lvl->f, *lvl->u, /*zero_guess*/true, kappa);
+            } else if (prm.cycle.type == cycle_kind::krylov) {
+                amgcl::detail::krylov_correction(
+                        prm.cycle, *lvl->A, *lvl->f, *lvl->u, lvl->twice,
+                        solver::detail::default_inner_product(),
+                        [&](const vector &f, vector &u, unsigned step) {
+                            cycle(lvl, f, u, /*zero_guess*/true, kappa - step);
+                        });
+            } else {
+                cycle(lvl, *lvl->f, *lvl->u, /*zero_guess*/true,  kappa);
+                cycle(lvl, *lvl->f, *lvl->u, /*zero_guess*/false, kappa - 1);
+            }
+        }
+
         template <class Vec1, class Vec2>
-        void cycle(level_iterator lvl, const Vec1 &rhs, Vec2 &x, bool zero_guess) const
+        void cycle(level_iterator lvl, const Vec1 &rhs, Vec2 &x, bool zero_guess, unsigned kappa) const
         {
             level_iterator nxt = lvl, end = levels.end();
             ++nxt;
@@ -646,7 +688,7 @@ class amg {
                         backend::spmv(math::identity<scalar_type>(), *lvl->R, *lvl->t, math::zero<scalar_type>(), *nxt->f);
                     }
 
-                    cycle(nxt, *nxt->f, *nxt->u, /*zero_guess*/true);
+                    coarse_correction(nxt, kappa);
 
                     backend::spmv(math::identity<scalar_type>(), *lvl->P, *nxt->u,
                             x_is_zero ? math::zero<scalar_type>() : math::identity<scalar_type>(), x);

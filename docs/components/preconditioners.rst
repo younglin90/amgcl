@@ -110,7 +110,14 @@ AMG
 
       .. cpp:member:: unsigned ncycle = 1
 
-         The shape of AMG cycle (1 for V-cycle, 2 for W-cycle, etc).
+         The shape of AMG cycle (1 for V-cycle, 2 for W-cycle, etc). The
+         relaxation is a part of the repeated cycle, and the finest level is
+         visited ``ncycle`` times as well. This makes the value of 2 twice as
+         expensive as the W-cycle available with ``cycle.type=kappa``.
+
+      .. cpp:member:: amgcl::cycle_params cycle
+
+         The kind of the cycle, see :ref:`below <amg-cycles>`.
 
       .. cpp:member:: unsigned pre_cycles = 1
 
@@ -130,6 +137,85 @@ AMG
       The transfer operators created during the initial setup are reused in
       order to create the coarse system matrices:
       :math:`A_c^{\text{new}} = R A^{new} P`.
+
+.. _amg-cycles:
+
+Multigrid cycles
+^^^^^^^^^^^^^^^^
+
+.. cpp:class:: amgcl::cycle_params
+
+   The parameters allow to solve the coarse problems more accurately than the
+   V-cycle does. Only the coarse levels are visited more often, so this is
+   relatively cheap. The number of iterations usually grows slower with the size
+   of the problem, but each of the iterations takes more time.
+
+   .. cpp:member:: amgcl::cycle_kind::type type = standard
+
+      ``standard``
+         The shape of the cycle is defined by ``ncycle`` parameter of the AMG.
+         The rest of the parameters below have no effect.
+      ``kappa``
+         The coarse problem is solved twice: the second solve continues from the
+         solution found by the first one [AvYa22]_. The preconditioner is a fixed
+         linear operator. It is not symmetric with ``kappa=2``, even when the
+         matrix is.
+      ``krylov``
+         The K-cycle [NoVa08]_. The two solves serve as search directions for a
+         flexible Krylov method. This is more robust, but **the preconditioner
+         is not a fixed linear operator** and is only suitable for some of the
+         solvers, see below.
+
+      ``ncycle`` should be equal to 1 with the last two types.
+
+   .. cpp:member:: unsigned kappa = 0
+
+      Defines how often the coarse levels are visited. The first solve on a
+      coarse level has the same value of ``kappa``, and the second one has
+      ``kappa - 1``. So the value of 1 stands for the V-cycle, 2 for the F-cycle,
+      and the number of levels in the hierarchy (or more) for the W-cycle. Values
+      between those are cheaper than the W-cycle when there are many levels.
+
+      Zero is the W-cycle with limited cost: the second solve is skipped on the
+      levels that are not coarse enough, so that the work per cycle on level
+      :math:`i` does not exceed :math:`2 \cdot 0.75^i` of the work on the finest
+      level.
+
+   .. cpp:member:: double tol = 0.25
+
+      Skip the second solve when the relative residual of the coarse problem is
+      below the value after the first one. Only used with the K-cycle.
+
+   .. cpp:member:: bool galerkin = true
+
+      Make the residual of the coarse problem orthogonal to the search
+      directions, instead of minimizing the residual. Only used with the K-cycle.
+
+The K-cycle is supposed to be used with
+:cpp:class:`amgcl::solver::fgmres`, which allows the preconditioner to change
+between iterations. :cpp:class:`amgcl::solver::bicgstab` with the right
+preconditioning (the default), :cpp:class:`amgcl::solver::idrs` and
+:cpp:class:`amgcl::solver::richardson` have also reached the requested accuracy
+in the tests. Other solvers should be avoided:
+
+- :cpp:class:`amgcl::solver::bicgstabl` reports convergence, but the solution is
+  wrong;
+- :cpp:class:`amgcl::solver::gmres` and :cpp:class:`amgcl::solver::lgmres` need
+  about twice as many iterations;
+- :cpp:class:`amgcl::solver::cg` converges slower than ``fgmres``.
+
+Example (runtime parameters)::
+
+    solver.type = fgmres
+    precond.coarsening.type = quality_aggregation
+    precond.relax.type = ilu0
+    precond.cycle.type = krylov
+
+The K-cycle is mostly useful with
+:cpp:class:`amgcl::coarsening::quality_aggregation`. It also works with any other
+coarsening. In the distributed memory each visit to a coarse level needs up to two
+global reductions, and the number of the visits grows with the number of levels.
+Setting ``kappa`` to 2 or 3 limits that.
 
 Single-level relaxation
 -----------------------

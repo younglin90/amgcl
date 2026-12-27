@@ -203,7 +203,7 @@ int main(int argc, char *argv[]) {
         }
     }
 
-    for(auto coarsening : {"aggregation", "smoothed_aggregation", "smoothed_aggr_emin", "ruge_stuben", "lair"})
+    for(auto coarsening : {"aggregation", "smoothed_aggregation", "smoothed_aggr_emin", "ruge_stuben", "lair", "quality_aggregation"})
         for(bool merge : {false, true})
             failed += test_patterns(comm, coarsening, merge);
 

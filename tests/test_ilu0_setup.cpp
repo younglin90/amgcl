@@ -228,8 +228,11 @@ std::vector<typename amgcl::math::rhs_of<V>::type> reference(const amgcl::backen
 
 template <class Vector>
 double difference(const Vector &a, const Vector &b) {
+    // This is called from parallel regions, and the Boost.Test macros are not
+    // thread-safe.
+    if (a.size() != b.size()) return std::numeric_limits<double>::infinity();
+
     double d = 0, s = 0;
-    BOOST_REQUIRE_EQUAL(a.size(), b.size());
     for(size_t i = 0; i < a.size(); ++i) {
         d = std::max<double>(d, amgcl::math::norm(a[i] - b[i]));
         s = std::max<double>(s, amgcl::math::norm(b[i]));
