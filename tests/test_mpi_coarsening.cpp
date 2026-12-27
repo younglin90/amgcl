@@ -13,6 +13,7 @@
 #include <amgcl/value_type/static_matrix.hpp>
 #include <amgcl/adapter/crs_tuple.hpp>
 #include <amgcl/adapter/block_matrix.hpp>
+#include <amgcl/amg.hpp>
 #include <amgcl/coarsening/lair.hpp>
 #include <amgcl/coarsening/ruge_stuben.hpp>
 #include <amgcl/mpi/coarsening/rigid_body_modes.hpp>
@@ -20,7 +21,9 @@
 #include <amgcl/mpi/make_solver.hpp>
 #include <amgcl/mpi/amg.hpp>
 #include <amgcl/mpi/coarsening/runtime.hpp>
+#include <amgcl/mpi/relaxation/fc_jacobi.hpp>
 #include <amgcl/mpi/relaxation/runtime.hpp>
+#include <amgcl/relaxation/fc_jacobi.hpp>
 #include <amgcl/mpi/direct_solver/runtime.hpp>
 #include <amgcl/mpi/partition/runtime.hpp>
 #include <amgcl/mpi/solver/runtime.hpp>
@@ -213,6 +216,79 @@ static void same_as_serial(const amgcl::mpi::communicator &comm, const problem<V
             check(comm, difference(*std::get<1>(T), *std::get<1>(S), rdom[comm.rank]) == 0, name + ": R");
         }
     }
+
+    // Same without the small entries.
+    {
+        typename amgcl::coarsening::lair<B>::params prm;
+        prm.drop_r = 0.05f;
+        prm.drop_a = 0.01f;
+
+        amgcl::coarsening::lair<B> CS(prm);
+        amgcl::mpi::coarsening::lair<B> CT(prm);
+
+        auto S = CS.transfer_operators(G);
+        auto T = CT.transfer_operators(D);
+
+        check(comm, CT.splitting()->size() == static_cast<size_t>(end - beg) && std::equal(
+                    CT.splitting()->begin(), CT.splitting()->end(), CS.splitting()->begin() + beg),
+                "lair: C/F splitting");
+
+        const std::vector<ptrdiff_t> rdom = comm.exclusive_sum(std::get<1>(T)->loc_rows());
+        check(comm, difference(*std::get<1>(T), *std::get<1>(S), rdom[comm.rank]) == 0, "lair, drop: R");
+
+        auto A = CS.coarse_operator(G, *std::get<0>(S), *std::get<1>(S));
+        check(comm, difference(
+                    *CT.coarse_operator(D, *std::get<0>(T), *std::get<1>(T)), *A, rdom[comm.rank]) < 1e-12,
+                "lair, drop: coarse matrix");
+
+        amgcl::mpi::coarsening::detail::galerkin_workspace<B> w;
+        for(int pass : {1, 2})
+            check(comm, difference(
+                        *CT.coarse_operator(D, *std::get<0>(T), *std::get<1>(T), w), *A, rdom[comm.rank]) < 1e-12,
+                    "lair, drop: coarse matrix, pass " + std::to_string(pass));
+    }
+
+    // The complete cycle with the F-F-C relaxation.
+    {
+        typedef amgcl::amg<B, amgcl::coarsening::lair, amgcl::relaxation::fc_jacobi> Serial;
+        typedef amgcl::mpi::amg<B,
+                amgcl::mpi::coarsening::lair<B>, amgcl::mpi::relaxation::fc_jacobi<B>> Distributed;
+        typedef typename amgcl::math::rhs_of<V>::type rhs_type;
+
+        typename Serial::params sprm;
+        typename Distributed::params dprm;
+
+        sprm.coarse_enough = dprm.coarse_enough = 50;
+        sprm.npre = dprm.npre = 0;
+        sprm.npost = dprm.npost = 2;
+        sprm.allow_rebuild = dprm.allow_rebuild = true;
+        sprm.coarsening.drop_r = dprm.coarsening.drop_r = 0.05f;
+        sprm.coarsening.drop_a = dprm.coarsening.drop_a = 0.01f;
+
+        auto M = std::make_shared< amgcl::backend::crs<V> >(G);
+        Serial      S(M, sprm);
+        Distributed T(comm, std::make_shared<DM>(comm, p.rows(beg, end), end - beg), dprm);
+
+        std::vector<rhs_type> f(p.n), x(p.n), g, y(end - beg);
+        for(ptrdiff_t i = 0; i < p.n; ++i) f[i] = amgcl::math::constant<rhs_type>(1 + std::sin(0.1 * i));
+        g.assign(f.begin() + beg, f.begin() + end);
+
+        for(int pass : {0, 1, 2}) {
+            S.apply(f, x);
+            T.apply(g, y);
+
+            double norm = 0, diff = 0;
+            for(ptrdiff_t i = 0; i < p.n; ++i)
+                norm = std::max<double>(norm, amgcl::math::norm(x[i]));
+            for(ptrdiff_t i = beg; i < end; ++i)
+                diff = std::max<double>(diff, amgcl::math::norm(static_cast<rhs_type>(x[i] - y[i - beg])));
+
+            check(comm, norm > 0 && diff < 1e-10 * norm, "lair/fc_jacobi, pass " + std::to_string(pass));
+
+            S.rebuild(M);
+            T.rebuild(std::make_shared<DM>(comm, p.rows(beg, end), end - beg));
+        }
+    }
 }
 
 template <class B>
@@ -335,6 +411,42 @@ int main(int argc, char *argv[]) {
                         c + "/" + relax + ", eps = " + std::to_string(eps),
                         c == "aggregation" ? 40 : 25);
             }
+        }
+    }
+
+    // Reduction-based method with its own relaxation.
+    for(double eps : {1e-2, 1e-6}) {
+        auto p = convection(100, eps);
+        auto A = p.rows(strip(p.n, comm.rank), strip(p.n, comm.rank + 1));
+
+        for(bool merge : {false, true}) {
+            ptree prm;
+            prm.put("precond.coarse_enough", 100);
+            prm.put("precond.allow_rebuild", true);
+            prm.put("precond.npre", 0);
+            prm.put("precond.coarsening.type", "lair");
+            prm.put("precond.coarsening.drop_r", 0.05);
+            prm.put("precond.coarsening.drop_a", 0.01);
+            prm.put("precond.relax.type", "fc_jacobi");
+            prm.put("precond.repart.enable", merge);
+            prm.put("precond.repart.min_per_proc", 100000);
+            prm.put("precond.repart.shrink_ratio", 2);
+            prm.put("solver.type", "bicgstab");
+            solve<Backend>(comm, A, scaled(A, 2), prm,
+                    std::string("lair/fc_jacobi") + (merge ? ", merged domains" : "") +
+                    ", eps = " + std::to_string(eps), 15);
+
+            // The coarsening does not provide the C/F splitting.
+            if (merge) continue;
+            prm.get_child("precond").erase("coarsening");
+            prm.put("precond.coarsening.type", "smoothed_aggregation");
+            bool thrown = false;
+            try {
+                solver_type<Backend>::type S(comm, A, prm);
+            } catch(const std::runtime_error&) {
+                thrown = true;
+            }
+            check(comm, thrown, "smoothed_aggregation/fc_jacobi");
         }
     }
 

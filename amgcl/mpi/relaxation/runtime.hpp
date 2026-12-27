@@ -43,6 +43,7 @@ THE SOFTWARE.
 #include <amgcl/backend/interface.hpp>
 #include <amgcl/value_type/interface.hpp>
 #include <amgcl/relaxation/runtime.hpp>
+#include <amgcl/mpi/relaxation/fc_jacobi.hpp>
 #include <amgcl/mpi/relaxation/spai0.hpp>
 #include <amgcl/mpi/util.hpp>
 #include <amgcl/mpi/distributed_matrix.hpp>
@@ -86,6 +87,7 @@ struct wrapper {
                 break;
 
             AMGCL_RELAX_DISTR(spai0);
+            AMGCL_RELAX_DISTR(fc_jacobi);
             AMGCL_RELAX_LOCAL_DISTR(chebyshev);
             AMGCL_RELAX_LOCAL_LOCAL(damped_jacobi);
             AMGCL_RELAX_LOCAL_LOCAL(ilu0);
@@ -118,6 +120,7 @@ struct wrapper {
                 break;
 
             AMGCL_RELAX_DISTR(spai0);
+            AMGCL_RELAX_DISTR(fc_jacobi);
             AMGCL_RELAX_LOCAL(damped_jacobi);
             AMGCL_RELAX_LOCAL(ilu0);
             AMGCL_RELAX_LOCAL(ilu0_chow_patel);
@@ -158,6 +161,7 @@ struct wrapper {
                 break;
 
             AMGCL_RELAX_DISTR(spai0);
+            AMGCL_RELAX_DISTR(fc_jacobi);
             AMGCL_RELAX_LOCAL_DISTR(damped_jacobi);
             AMGCL_RELAX_LOCAL_DISTR(ilu0);
             AMGCL_RELAX_LOCAL_DISTR(ilu0_chow_patel);
@@ -199,6 +203,7 @@ struct wrapper {
                 break;
 
             AMGCL_RELAX_DISTR(spai0);
+            AMGCL_RELAX_DISTR(fc_jacobi);
             AMGCL_RELAX_LOCAL_DISTR(damped_jacobi);
             AMGCL_RELAX_LOCAL_DISTR(ilu0);
             AMGCL_RELAX_LOCAL_DISTR(ilu0_chow_patel);
@@ -240,6 +245,7 @@ struct wrapper {
                 break;
 
             AMGCL_RELAX_DISTR(spai0);
+            AMGCL_RELAX_DISTR(fc_jacobi);
             AMGCL_RELAX_LOCAL_DISTR(damped_jacobi);
             AMGCL_RELAX_LOCAL_DISTR(ilu0);
             AMGCL_RELAX_LOCAL_DISTR(ilu0_chow_patel);
@@ -279,6 +285,7 @@ struct wrapper {
                 break;
 
             AMGCL_RELAX_DISTR(spai0);
+            AMGCL_RELAX_DISTR(fc_jacobi);
             AMGCL_RELAX_LOCAL_DISTR(damped_jacobi);
             AMGCL_RELAX_LOCAL_LOCAL(gauss_seidel);
             AMGCL_RELAX_LOCAL_DISTR(ilu0);
@@ -296,6 +303,18 @@ struct wrapper {
             default:
                 throw std::invalid_argument("Unsupported relaxation type");
         }
+    }
+
+    /// Only fc_jacobi uses the C/F splitting.
+    void set_splitting(const std::vector<char> *cf, const backend_params &bprm) {
+        if (r == runtime::relaxation::fc_jacobi)
+            static_cast<amgcl::mpi::relaxation::fc_jacobi<Backend>*>(handle)->set_splitting(cf, bprm);
+    }
+
+    void copy_splitting(const wrapper &other, const backend_params &bprm) {
+        if (r == runtime::relaxation::fc_jacobi && other.r == r)
+            static_cast<amgcl::mpi::relaxation::fc_jacobi<Backend>*>(handle)->copy_splitting(
+                    *static_cast<const amgcl::mpi::relaxation::fc_jacobi<Backend>*>(other.handle), bprm);
     }
 
     template <template <class> class Relaxation, class Matrix>

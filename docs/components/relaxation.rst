@@ -64,7 +64,8 @@ F-F-C Jacobi
    updates with the builtin backend, and computes the complete residual with the
    others.
 
-   The class is not available with MPI.
+   The distributed version (``<amgcl/mpi/relaxation/fc_jacobi.hpp>``) gives the
+   same results for any number of MPI processes.
 
    .. cpp:class:: params
 
