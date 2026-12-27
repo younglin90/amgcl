@@ -39,6 +39,14 @@ struct threads {
 
 const int thread_counts[] = {1, 2, 3, 4, 8};
 
+// The results do not depend on the number of threads, unless the compiler uses
+// fused multiply-add instructions in some of the loops and not in the others.
+#if defined(__FMA__) || defined(__FP_FAST_FMA)
+const double rounding = 1e-14;
+#else
+const double rounding = 0;
+#endif
+
 // Values of the test matrices are made of scalars. The off-diagonal blocks are
 // not symmetric and do not commute.
 template <class T>
@@ -258,7 +266,7 @@ void check(const problem &p, double tol = 1e-12) {
                 if (first.empty())
                     first = x;
                 else
-                    BOOST_CHECK_EQUAL(difference(x, first), 0);
+                    BOOST_CHECK_LE(difference(x, first), rounding);
             }
         }
     }
@@ -358,7 +366,7 @@ BOOST_AUTO_TEST_CASE(another_number_of_threads) {
 
         for(int solve : thread_counts) {
             threads t(solve);
-            BOOST_CHECK_EQUAL(difference(relax(*R, *A), expected), 0);
+            BOOST_CHECK_LE(difference(relax(*R, *A), expected), rounding);
         }
 
         int bad = 0;
@@ -366,7 +374,7 @@ BOOST_AUTO_TEST_CASE(another_number_of_threads) {
         {
             std::vector<double> f = rhs<double>(A->nrows), x = f;
             R->apply(*A, f, x);
-            bad += (x != expected);
+            bad += !(difference(x, expected) <= rounding);
         }
         BOOST_CHECK_EQUAL(bad, 0);
     }
@@ -386,7 +394,7 @@ BOOST_AUTO_TEST_CASE(inside_of_parallel_region) {
         ilu0 R(*A, prm, Backend::params());
         std::vector<double> f = rhs<double>(A->nrows), x = f;
         R.apply(*A, f, x);
-        bad += (x != expected);
+        bad += !(difference(x, expected) <= rounding);
     }
     BOOST_CHECK_EQUAL(bad, 0);
 }

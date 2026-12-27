@@ -75,6 +75,13 @@ class level_schedule {
         /// The row at the given position.
         ptrdiff_t operator[](ptrdiff_t pos) const { return order[pos]; }
 
+        /// The first row and the size of the block at the given position.
+        std::pair<ptrdiff_t, ptrdiff_t> block_at(ptrdiff_t pos) const {
+            const ptrdiff_t n   = order.size();
+            const ptrdiff_t beg = order[pos] / block * block;
+            return std::make_pair(beg, std::min(block, n - beg));
+        }
+
         /// Range of positions in the level that belong to the given task.
         std::pair<ptrdiff_t, ptrdiff_t> split(ptrdiff_t level, int task, int ntasks) const {
             const ptrdiff_t size  = start[level + 1] - start[level];
