@@ -14,11 +14,13 @@
 #include <amgcl/adapter/crs_tuple.hpp>
 #include <amgcl/adapter/block_matrix.hpp>
 #include <amgcl/coarsening/lair.hpp>
+#include <amgcl/coarsening/pointwise_aggregates.hpp>
 #include <amgcl/coarsening/ruge_stuben.hpp>
 #include <amgcl/mpi/coarsening/rigid_body_modes.hpp>
 #include <amgcl/mpi/distributed_matrix.hpp>
 #include <amgcl/mpi/make_solver.hpp>
 #include <amgcl/mpi/amg.hpp>
+#include <amgcl/mpi/coarsening/pmis.hpp>
 #include <amgcl/mpi/coarsening/runtime.hpp>
 #include <amgcl/mpi/relaxation/runtime.hpp>
 #include <amgcl/mpi/direct_solver/runtime.hpp>
@@ -215,6 +217,59 @@ static void same_as_serial(const amgcl::mpi::communicator &comm, const problem<V
     }
 }
 
+// The strong connections should be the same as the ones for the complete matrix.
+template <class V>
+static void same_strength(const amgcl::mpi::communicator &comm, const problem<V> &p,
+        unsigned block_size, const std::string &name)
+{
+    typedef amgcl::backend::builtin<V> B;
+    typedef amgcl::mpi::distributed_matrix<B> DM;
+
+    // Uneven partitioning.
+    std::vector<ptrdiff_t> dom(1, 0);
+    for(int i = 1; i <= comm.size; ++i)
+        dom.push_back(p.n / block_size * i * (i + 1) / (comm.size * (comm.size + 1)) * block_size);
+
+    const ptrdiff_t beg = dom[comm.rank], end = dom[comm.rank + 1];
+
+    amgcl::backend::crs<V> G(p.rows(0, p.n));
+    DM D(comm, p.rows(beg, end), end - beg);
+
+    std::vector<char> plain;
+    for(bool symmetrize : {false, true}) {
+        amgcl::coarsening::pointwise_aggregates::params sprm;
+        sprm.symmetrize = symmetrize;
+        sprm.block_size = block_size;
+        amgcl::coarsening::pointwise_aggregates s(G, sprm, 1);
+
+        typename amgcl::mpi::coarsening::pmis<B>::params dprm;
+        dprm.symmetrize = symmetrize;
+        dprm.block_size = block_size;
+        amgcl::mpi::coarsening::pmis<B> d(D, dprm);
+
+        // Rows of the matrix with ones for the strong connections.
+        amgcl::backend::crs<char> S(G.nrows, G.ncols,
+                amgcl::make_iterator_range(G.ptr, G.ptr + G.nrows + 1),
+                amgcl::make_iterator_range(G.col, G.col + G.nnz), s.strong_connection);
+
+        size_t wrong = 0;
+        for(ptrdiff_t i = 0; i < end - beg; ++i) {
+            std::vector<ptrdiff_t> a, b;
+            for(auto j = d.conn->local()->ptr[i];  j < d.conn->local()->ptr[i+1];  ++j) a.push_back(d.conn->local()->col[j] + beg);
+            for(auto j = d.conn->remote()->ptr[i]; j < d.conn->remote()->ptr[i+1]; ++j) a.push_back(d.conn->remote()->col[j]);
+            for(auto j = S.ptr[beg + i]; j < S.ptr[beg + i + 1]; ++j)
+                if (S.val[j] || S.col[j] == beg + i) b.push_back(S.col[j]);
+            std::sort(a.begin(), a.end());
+            std::sort(b.begin(), b.end());
+            if (a != b) ++wrong;
+        }
+
+        check(comm, wrong == 0, name + (symmetrize ? ", symmetrized strength" : ", strength"));
+        check(comm, plain != s.strong_connection, name + ": the option makes no difference");
+        plain = s.strong_connection;
+    }
+}
+
 template <class B>
 struct solver_type {
     typedef amgcl::mpi::make_solver<
@@ -289,6 +344,56 @@ int main(int argc, char *argv[]) {
     typedef amgcl::static_matrix<double, 3, 3> Block3;
 
     auto strip = [&](ptrdiff_t n, int r) { return n * r / comm.size; };
+
+    // Same strong connections as in the shared memory.
+    for(double eps : {1e-3, 1e-4, 0.0}) {
+        const std::string name = "eps = " + std::to_string(eps);
+
+        auto p = convection(24, eps);
+        same_strength(comm, p, 1, name);
+
+        problem<Block2> b;
+        b.n = p.n; b.ptr = p.ptr; b.col = p.col;
+        for(double v : p.val) {
+            b.val.push_back(v * amgcl::math::identity<Block2>());
+            b.val.back()(0,1) = 0.1 * v;
+        }
+        same_strength(comm, b, 1, name + ", block values");
+
+        problem<double> q;
+        q.n = 2 * p.n; q.ptr.push_back(0);
+        for(ptrdiff_t i = 0; i < p.n; ++i) {
+            for(int k = 0; k < 2; ++k) {
+                for(ptrdiff_t j = p.ptr[i]; j < p.ptr[i+1]; ++j) {
+                    q.col.push_back(2 * p.col[j] + k);
+                    q.val.push_back(p.val[j] * (k + 1));
+                }
+                q.ptr.push_back(q.col.size());
+            }
+        }
+        same_strength(comm, q, 2, name + ", pointwise");
+    }
+
+    // Symmetrized strength of connection.
+    for(double peclet : {10.0, 1e4}) {
+        problem<double> p;
+        p.n = convection_diffusion(24, peclet, true, p.ptr, p.col, p.val);
+        auto A = p.rows(strip(p.n, comm.rank), strip(p.n, comm.rank + 1));
+
+        size_t iters[2];
+        for(bool symmetrize : {false, true}) {
+            ptree prm;
+            prm.put("precond.coarse_enough", 50);
+            prm.put("precond.allow_rebuild", true);
+            prm.put("precond.coarsening.type", "smoothed_aggregation");
+            prm.put("precond.coarsening.aggr.symmetrize", symmetrize);
+            prm.put("precond.relax.type", "ilu0");
+            prm.put("solver.type", "bicgstab");
+            iters[symmetrize] = solve<Backend>(comm, A, scaled(A, 2), prm,
+                    "Pe = " + std::to_string(peclet) + (symmetrize ? ", symmetrized strength" : ""), 40);
+        }
+        check(comm, iters[1] < iters[0], "symmetrized strength should help");
+    }
 
     // Same operators as in the shared memory.
     for(double eps : {1.0, 1e-2, 0.0}) {

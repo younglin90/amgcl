@@ -148,7 +148,7 @@ std::shared_ptr<Matrix> device_tentative_prolongation(
 {
     if (prm.aggr.block_size == 1 && prm.nullspace.cols == 0) {
         AMGCL_TIC("aggregates");
-        device_aggregates aggr(A, prm.aggr.eps_strong);
+        device_aggregates aggr(A, prm.aggr.eps_strong, prm.aggr.symmetrize);
         AMGCL_TOC("aggregates");
 
         strong_connection.swap(aggr.strong_connection);
