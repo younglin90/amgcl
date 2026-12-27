@@ -62,7 +62,10 @@ struct lair {
 
     params prm;
 
-    lair(const params &prm = params()) : prm(prm), base(prm) {}
+    lair(const params &prm = params()) : prm(prm), base(prm) {
+        amgcl::precondition(prm.drop_r == 0 && prm.drop_a == 0,
+                "lAIR: drop tolerances are not supported by the distributed version");
+    }
 
     std::tuple< std::shared_ptr<matrix>, std::shared_ptr<matrix> >
     transfer_operators(const matrix &D) const {
