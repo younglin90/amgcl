@@ -8,11 +8,22 @@ from pathlib import Path
 import statistics
 import subprocess
 import sys
+import tempfile
+from mpi_bench_host import ticks, steal
 
 # A fresh supervisor per rank avoids cumulative high-water marks across launches.
 MEASURE = """
-import resource, subprocess, sys
-p = subprocess.run(sys.argv[1:])
+import os, resource, subprocess, sys
+if sys.argv[1]:
+    rank = int(os.environ['OMPI_COMM_WORLD_LOCAL_RANK']) if sys.argv[2] == 'mpi' else 0
+    cpus = set(map(int, sys.argv[1].split()[rank].split(',')))
+    for var in ('OMP_PLACES', 'GOMP_CPU_AFFINITY', 'KMP_AFFINITY'):
+        os.environ.pop(var, None)
+    os.environ['OMP_PROC_BIND'] = 'FALSE'
+    os.sched_setaffinity(0, cpus)
+    if os.sched_getaffinity(0) != cpus:
+        raise RuntimeError('could not bind benchmark worker')
+p = subprocess.run(sys.argv[3:])
 print('AMGCL_RSS_KIB', resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss, file=sys.stderr)
 sys.exit(p.returncode)
 """
@@ -47,7 +58,7 @@ def parse(stdout, stderr, ranks):
                 iterations=max(s["iterations"] for s in samples))
 
 
-def compare(pairs):
+def compare(pairs, max_steal=None):
     if len(pairs) < 6:
         raise ValueError("at least six pairs required")
     before, after = zip(*pairs)
@@ -73,19 +84,40 @@ def compare(pairs):
         timing = "inconclusive"
     else:
         timing = "within_budget"
+    if max_steal is not None:
+        # Keep every pair. A missing counter or noisy launch cannot certify
+        # a pass. Never erase a detected failure in another metric.
+        peaks = [trial.get("peak_steal") for pair in pairs for trial in pair]
+        missing = sum(x is None for x in peaks)
+        noisy = sum(x is not None and x > max_steal for x in peaks)
+        summary.update(missing_steal=missing, high_steal=noisy)
+        if (missing or noisy) and timing == "within_budget":
+            timing = "inconclusive"
     summary.update(timing=timing, median_ratio=ratio, relative_mad=spread,
                    slow_pairs=slow, failures=failures)
     return summary
 
 
-def run(binary, matrix, ranks):
-    cmd = [sys.executable, "-c", MEASURE, str(binary.resolve()), str(matrix.resolve())]
+def run(binary, matrix, ranks, groups=None):
+    cpus = [cpu for group in groups or [] for cpu in group]
+    binding = " ".join(",".join(map(str, group)) for group in groups or [])
+    cmd = [sys.executable, "-c", MEASURE, binding, "mpi" if ranks else "cpu",
+           str(binary.resolve()), str(matrix.resolve())]
     if ranks:
-        cmd = ["mpiexec", "--bind-to", "none", "-n", str(ranks)] + cmd + ["1"]
-    p = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+        host = ["--host", "localhost:" + str(ranks)] if groups else []
+        cmd = ["mpiexec", "--bind-to", "none", *host, "-n", str(ranks)] + cmd + ["1"]
+    before = ticks(cpus) if groups else {}
+    with tempfile.TemporaryDirectory(prefix="amgcl-pressure-") as runtime:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=180,
+                           env=dict(os.environ, TMPDIR=runtime))
+    counters = steal(before, ticks(cpus)) if groups else {}
     if p.returncode:
         raise RuntimeError(f"{binary} failed ({p.returncode}): {p.stdout[-500:]} {p.stderr[-500:]}")
-    return parse(p.stdout, p.stderr, ranks)
+    result = parse(p.stdout, p.stderr, ranks)
+    if groups:
+        result.update(steal=counters,
+                      peak_steal=max(counters.values()) if len(counters) == len(cpus) else None)
+    return result
 
 
 def main():
@@ -97,7 +129,13 @@ def main():
     cli.add_argument("--ranks", type=int, default=0, help="0 for pressure_single")
     cli.add_argument("--threads", type=int, default=1, help="OpenMP threads per process")
     cli.add_argument("--blocks", type=int, default=3, help="number of ABBA blocks")
+    cli.add_argument("--max-steal", type=float,
+                     help="pin local workers and limit per-CPU guest steal fraction per launch")
+    cli.add_argument("--require-conclusive", action="store_true",
+                     help="return nonzero for inconclusive timings")
     args = cli.parse_args()
+    if args.max_steal is not None and not 0 <= args.max_steal <= 1:
+        cli.error("--max-steal must be between zero and one")
     if args.ranks < 0 or args.blocks < 3 or not sys.platform.startswith("linux"):
         cli.error("requires Linux, nonnegative ranks and at least three blocks")
     if args.threads < 1 or args.threads * max(1, args.ranks) > len(os.sched_getaffinity(0)):
@@ -108,20 +146,27 @@ def main():
                   affinity=sorted(os.sched_getaffinity(0)), omp_threads=args.threads,
                   base=os.getenv("BASE_SHA"), candidate=os.getenv("GITHUB_SHA"),
                   warmup=[], pairs=[])
+    groups = None
+    if args.max_steal is not None:
+        cpus = report["affinity"][:args.threads * max(1, args.ranks)]
+        groups = [cpus[i:i+args.threads] for i in range(0, len(cpus), args.threads)]
+        report.update(cpu_groups=groups, max_steal=args.max_steal)
+    report["require_conclusive"] = args.require_conclusive
     try:
         for exe in (args.base, args.candidate):
-            report["warmup"].append(run(exe, args.matrix, args.ranks))
+            report["warmup"].append(run(exe, args.matrix, args.ranks, groups))
         for _ in range(args.blocks):
             for order in ((0, 1), (1, 0)):
                 pair = [None, None]
                 for i in order:
-                    pair[i] = run((args.base, args.candidate)[i], args.matrix, args.ranks)
+                    pair[i] = run((args.base, args.candidate)[i], args.matrix, args.ranks, groups)
                 report["pairs"].append(pair)
-        summary = report["summary"] = compare(report["pairs"])
+        summary = report["summary"] = compare(report["pairs"], args.max_steal)
         print(json.dumps(summary, sort_keys=True))
         if summary["timing"] == "inconclusive":
             print("::warning::Timing inconclusive. Inspect raw paired samples.")
-        return int(bool(summary["failures"]))
+        return int(bool(summary["failures"]) or
+                   (args.require_conclusive and summary["timing"] == "inconclusive"))
     except (ValueError, OSError, RuntimeError, subprocess.TimeoutExpired) as e:
         report["error"] = str(e)
         raise

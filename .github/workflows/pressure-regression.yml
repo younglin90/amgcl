@@ -34,6 +34,14 @@ jobs:
           if [[ -z "$REFERENCE" || "$REFERENCE" == 0000000000000000000000000000000000000000 ]]; then
             REFERENCE=$(git rev-parse HEAD^)
           fi
+          # An unchanged master header tree would compare the solver to itself.
+          baseline=7c4255ae8af39560683946eb2d5d9e85b1f9a0e6
+          if [[ "$GITHUB_EVENT_NAME" == push ]] &&
+             git diff --quiet "$REFERENCE" HEAD -- amgcl &&
+             git merge-base --is-ancestor "$baseline" HEAD; then
+            REFERENCE=$baseline
+          fi
+          echo "Comparing headers at $REFERENCE and $GITHUB_SHA"
           echo "BASE_SHA=$REFERENCE" >> "$GITHUB_ENV"
           mkdir -p build-pressure/{base,candidate,results}
           git archive "$REFERENCE" amgcl | tar -x -C build-pressure/base
@@ -68,7 +76,7 @@ jobs:
               if [[ "$mode" == mpi ]]; then ranks=2; fi
               echo "Comparing $grid $mode"
               python3 ../tests/pressure_regression.py "base/$mode" "candidate/$mode" \
-                "$grid.mtx" "results/$grid-$mode.json" --ranks "$ranks" || status=1
+                "$grid.mtx" "results/$grid-$mode.json" --ranks "$ranks" --max-steal 0.05 || status=1
             done
           done
           exit "$status"

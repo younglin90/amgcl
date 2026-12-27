@@ -2,7 +2,10 @@
 
 The pressure regression workflow compares the current checkout against the
 pull-request base, the previous master SHA on push, or HEAD^ on manual runs.
-Both builds use the same current driver, compiler and flags. A driver that
+For a master push with unchanged headers, the workflow instead uses
+7c4255ae8af39560683946eb2d5d9e85b1f9a0e6 when it is an ancestor.
+This checks cumulative changes when the immediate comparison would use
+identical solver code. Both builds use the same current driver, compiler and flags. A driver that
 requires an API absent in the base must be made compatible before the
 comparison can run. No precomputed timings or external matrix downloads are
 needed.
@@ -61,3 +64,24 @@ allowed CPUs. For example, on a host with CPUs 0 through 3 available,
 This command binds a single process. For multiple ranks the launcher
 uses --bind-to none. The affinity-size check alone cannot establish
 disjoint per-rank placement. Use mpi_bench_host.py for placement studies.
+
+### Requiring a low-interference run
+
+On a single Linux host, add --max-steal 0.05 --require-conclusive to
+require a conclusive result with at most 5% guest steal on every selected
+logical CPU for each measured launch. The value 0.05 is an example.
+The CLI defaults to no limit. The hosted workflow records a 5% limit
+and emits a warning on inconclusive timings. The optional guard assigns consecutive
+groups from the sorted available CPU list to local ranks, with --threads
+CPUs in each group. Each supervisor binds its process before launching
+the driver and clears conflicting OpenMP placement overrides. Use a
+restricted parent affinity to specify which CPUs are eligible.
+
+The report records per-CPU fractions from /proc/stat over the launcher
+interval, including process startup and input. A missing sample or an
+over-limit CPU makes an otherwise passing timing result inconclusive.
+All six or more pairs remain in the report. Warmups are recorded separately.
+Timing regressions, RSS failures and convergence failures remain failures.
+The --require-conclusive flag returns nonzero for inconclusive results,
+including short or noisy runs even when --max-steal is omitted. A quiet
+guest steal counter cannot exclude other sources of contention.

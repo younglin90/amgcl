@@ -397,3 +397,117 @@ The cfd2 two-rank iteration count increased despite a smaller cut.
 Seven of nine observed total times increased. Scheduling interference
 was substantial. For example, cfd2 default at four ranks took 3.91 and
 12.90 s. This experiment does not justify changing the default.
+
+## MPI interface damping sensitivity
+
+We ran 30 additional solves on the same three pressure matrices. Only the existing cut-dependent
+0.8 multiplier in amgcl/mpi/relaxation/ilu0.hpp changed. Both the original matrix
+and the adaptive power stopping implementation stayed fixed. One launch per
+trial. Raw timings are not an acceptance gate due to guest steal and
+concurrent compiler activity. All 30 true relative residuals passed 1e-8.
+
+| Operator | MPI | 0.60 | 0.70 | 0.80 reference | 0.90 | 0.95 |
+|---|---:|---:|---:|---:|---:|---:|
+| cfd1 | 2 | 83 | 83 | 83 | 83 | 83 |
+| cfd1 | 4 | 104 | 98 | 92 | 95 | 132 |
+| cfd1 | 8 | 105 | 99 | 94 | 107 | 104 |
+| cfd2 | 2 | 141 | 141 | 141 | 141 | 141 |
+| cfd2 | 4 | 221 | 221 | 221 | 221 | 221 |
+| cfd2 | 8 | 224 | 210 | 198 | 213 | 241 |
+| parabolic_fem | 2 | - | - | 10 | 10 | 10 |
+| parabolic_fem | 4 | - | - | 11 | 11 | 11 |
+| parabolic_fem | 8 | - | - | 11 | 11 | 11 |
+
+No candidate beat 0.80 in iterations. Retain current interface multiplier.
+
+## MPI waiting and guest scheduling
+
+The table below separates MPI_Wait plus MPI_Waitall from MPI_Allreduce.
+A Linux PMPI probe timed each call between the initial timed barrier and
+finalization, including setup, residual verification and teardown. Entries
+are rank-summed wall seconds divided by rank-summed wall time for the
+interval. One FP64 CG run per condition, one thread per rank. They are
+observations of the default path. They include scheduling delays.
+
+| Matrix | Ranks | Wait % | Allreduce % | Guest steal % |
+|---|---:|---:|---:|---:|
+| cfd1 | 1 | 0.0 | 0.0 | 24.9 |
+| cfd1 | 2 | 3.9 | 0.6 | 25.7 |
+| parabolic_fem | 2 | 1.6 | 0.3 | 17.8 |
+| cfd2 | 2 | 5.2 | 0.4 | 27.6 |
+| cfd1 | 4 | 43.0 | 6.4 | 46.1 |
+| parabolic_fem | 4 | 9.0 | 3.8 | 42.1 |
+| cfd2 | 4 | 45.7 | 6.6 | 44.4 |
+| cfd1 | 8 | 57.4 | 20.5 | 53.7 |
+| parabolic_fem | 8 | 36.0 | 18.1 | 60.8 |
+| cfd2 | 8 | 62.4 | 17.8 | 61.0 |
+
+On cfd1 wait calls per rank fell from about 865 at two ranks to 612 at
+four, but their share of elapsed time rose from 3.9% to 43%. The waiting
+thread accumulated CPU time for more than 95% of its measured wait duration
+on all three eight-rank jobs. Open MPI can keep polling while a peer is
+descheduled. Neither these counters nor the guest steal samples determine
+how much delay was caused by the host, the network or work imbalance.
+
+A diagnostic PMPI wrapper tested all waits for completion and requested
+a one-microsecond sleep between tests after 15 microseconds. In the
+four-rank ABBA trial it increased cfd1 from 1.91 to 2.58 s and parabolic_fem
+from 0.85 to 1.15 s. At eight ranks it reduced observed time on all three
+matrices, but steal also fell. The wrapper is not part of the library.
+
+## Adaptive halo trial
+
+The first local variant applies a 15 microsecond polling interval before sleeps
+on all persistent halo exchanges. parabolic_fem slowed down across two
+eight-rank blocks. Hold this version. The second local variant waits for 64 calls
+on a request set before sampling 16 waits. At least two longer than
+500 microseconds enable sleep after 15 microseconds of polling for the
+next 64 calls. The process then reenters sampling. The 144-message
+delayed-sender test passed and the receiving CPU used 0.329 seconds
+instead of 0.515 seconds. Both point-to-point and neighbor collectives
+passed tests/test_mpi_communication.cpp on 1/2/4/8 ranks. All timings
+below are medians with one ABBA block at 2 and 4 and ABBA plus BAAB at
+8 ranks. Solver reference is dda591e, with no edits to its MPI solver
+path through a25e72d. All 48 launches passed 1e-8. All pairs have
+identical reported iteration counts and true relative residuals.
+
+| Matrix | Ranks | Iterations | Reference / trial total s | Guest steal % |
+|---|---:|---:|---:|---:|
+| cfd1 | 2 | 83 | 2.722 / 2.400 | 40.5 / 44.3 |
+| cfd1 | 4 | 92 | 2.313 / 1.268 | 39.6 / 29.7 |
+| cfd1 | 8 | 94 | 8.978 / 6.482 | 63.0 / 62.9 |
+| cfd2 | 2 | 141 | 3.743 / 3.665 | 20.9 / 22.9 |
+| cfd2 | 4 | 221 | 11.201 / 7.773 | 54.6 / 46.9 |
+| cfd2 | 8 | 198 | 11.493 / 8.764 | 52.8 / 45.1 |
+| parabolic_fem | 2 | 10 | 1.560 / 1.136 | 21.3 / 18.8 |
+| parabolic_fem | 4 | 11 | 1.663 / 1.752 | 42.0 / 41.5 |
+| parabolic_fem | 8 | 11 | 3.760 / 1.937 | 63.8 / 52.5 |
+
+The instrumented follow-up recorded 1700/4528 backoff paths on cfd1
+and 5920/10312 on cfd2 at eight ranks. parabolic_fem completed only 35
+calls per request set at most, so backoff was never enabled. Its variation
+illustrates the timing noise. Both trials remain local pending low-noise hardware runs.
+
+## Pinned baseline comparison on the shared VM
+
+Both 7c4255a and a25e72d were rebuilt from archived headers with the
+same GCC -O2 FP64 drivers. One CPU thread or two single-thread MPI
+ranks, one warmup per executable, six measured pairs in ABBA order.
+The solve count and maximum original residual include warmups. Total
+seconds are the median of measured launches, each CPU launch itself
+using the median of three independent one-shot solves. The guard counts
+measured launches with guest steal above 5% on any assigned CPU.
+All per-CPU counters were present. Iterations agreed for every solve.
+
+| Grid and mode | Solves | Iterations | Maximum relative residual | Total s baseline / candidate | Over limit out of 12 | Timing |
+|---|---:|---:|---:|---:|---:|---|
+| cube-cpu | 42 | 4 | 2.15e-09 | 0.4279 / 0.4264 | 12 | inconclusive |
+| cube-mpi | 14 | 8 | 7.72e-09 | 0.3300 / 0.3641 | 11 | inconclusive |
+| duct-cpu | 42 | 4 | 1.67e-09 | 0.5757 / 0.5571 | 12 | inconclusive |
+| duct-mpi | 14 | 9 | 2.34e-09 | 0.6434 / 0.5310 | 12 | inconclusive |
+
+Run tests/pressure_regression.py with --max-steal 0.05 and
+--require-conclusive for this acceptance test. All four commands
+returned nonzero for inconclusive timing. No iteration or RSS gate
+failed. The large difference on duct-mpi cannot be attributed to the
+solver with these measurements.

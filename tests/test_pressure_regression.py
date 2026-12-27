@@ -54,11 +54,48 @@ class RegressionTests(unittest.TestCase):
 
     def pairs(self, times, **changes):
         base = dict(seconds=1, iterations=50, rss_kib=100000)
-        return [(base, dict(base, seconds=t, **changes)) for t in times]
+        return [(dict(base), dict(base, seconds=t, **changes)) for t in times]
 
     def test_consistent_regression(self):
         s = compare(self.pairs([1.3]*6, iterations=54, rss_kib=130000))
         self.assertEqual(set(s["failures"]), {"seconds", "rss_kib", "iterations"})
+
+    def test_steal_guard(self):
+        pairs = self.pairs([1.] * 6, peak_steal=.05)
+        for a, b in pairs:
+            a['peak_steal'] = 0
+        self.assertEqual(compare(pairs, .05)['timing'], 'within_budget')
+        pairs[2][1]['peak_steal'] = .051
+        pairs[3][0]['peak_steal'] = None
+        report = compare(pairs, .05)
+        self.assertEqual(report['timing'], 'inconclusive')
+        self.assertEqual((report['missing_steal'], report['high_steal']), (1, 1))
+        self.assertEqual(compare(pairs)['timing'], 'within_budget')
+        for a, b in pairs:
+            b['seconds'] = 1.5
+        self.assertEqual(compare(pairs, .05)['failures'], ['seconds'])
+
+    @patch.dict(os.environ)
+    @patch("pressure_regression.os.sched_getaffinity", return_value={1, 3, 5, 8, 9})
+    def test_strict_local_placement(self, _):
+        def sample(binary, matrix, ranks, groups):
+            self.assertEqual(groups, [[1, 3], [5, 8]])
+            return dict(seconds=1., iterations=2, rss_kib=100, peak_steal=.1)
+        with tempfile.TemporaryDirectory() as directory:
+            report = Path(directory) / "run.json"
+            argv = ["regression", "old", "new", "grid", str(report), "--ranks", "2",
+                    "--threads", "2", "--max-steal", ".05"]
+            for extra, code in (([], 0), (["--require-conclusive"], 1)):
+                with patch("sys.argv", argv + extra), patch("pressure_regression.run", sample):
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        self.assertEqual(main(), code)
+                result = json.loads(report.read_text())
+                self.assertEqual(result["summary"]["high_steal"], 12)
+                self.assertEqual(len(result["pairs"]), 6)
+            for invalid in ("-0.1", "nan", "1.5"):
+                with patch("sys.argv", argv[:-1]+[invalid]), contextlib.redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit):
+                        main()
 
     def test_noise(self):
         self.assertEqual(compare(self.pairs([1]*5+[10]))["timing"], "within_budget")
