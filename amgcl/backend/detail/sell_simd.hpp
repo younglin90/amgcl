@@ -33,6 +33,7 @@ THE SOFTWARE.
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 
 // The vector instructions are selected at run time with GCC and Clang, and at
 // compile time (/arch:AVX2, /arch:AVX512) with MSVC. The portable version is
@@ -63,7 +64,70 @@ THE SOFTWARE.
 
 namespace amgcl {
 namespace backend {
+
+/// 16-bit number with the range of the single precision and 8 significant bits.
+/**
+ * These are the higher bits of a single precision number, rounded to nearest.
+ * Only used for storage.
+ */
+struct bfloat16 {
+    uint16_t bits;
+
+    bfloat16() = default;
+
+    explicit bfloat16(float v) {
+        uint32_t u;
+        std::memcpy(&u, &v, sizeof(u));
+        // Adding to a NaN could turn it into a zero.
+        bits = static_cast<uint16_t>(v == v ? (u + 0x7fff + (u >> 16 & 1)) >> 16 : 0x7fc0);
+    }
+
+    explicit bfloat16(double v) : bfloat16(static_cast<float>(v)) {}
+
+    operator float() const {
+        const uint32_t u = static_cast<uint32_t>(bits) << 16;
+        float v;
+        std::memcpy(&v, &u, sizeof(v));
+        return v;
+    }
+};
+
 namespace detail {
+
+/// How a chunk of a matrix in the SELL format is stored.
+/**
+ * There are C rows in a chunk, and w is the length of the longest one.
+ */
+enum sell_layout {
+    sell_short,  ///< w first (smallest) 32-bit columns, then C * w 16-bit distances to those.
+    sell_long,   ///< C * w 32-bit columns.
+    sell_by_rows ///< 32-bit columns of the first row, then those of the second one, and so on.
+};
+
+struct sell_chunk {
+    ptrdiff_t   val;    ///< Position of the first value.
+    ptrdiff_t   col;    ///< Position of the first column.
+    int32_t     width;  ///< The length of the longest row.
+    sell_layout layout;
+};
+
+/// The storage of a matrix in the SELL format.
+template <class T>
+struct sell_view {
+    const sell_chunk *chunks;
+    const int32_t    *len;
+    const uint16_t   *col;
+    const T          *val;
+};
+
+// 32-bit numbers are saved in the array of 16-bit ones.
+inline int32_t sell_int32(const uint16_t *p) {
+    int32_t v;
+    std::memcpy(&v, p, sizeof(v));
+    return v;
+}
+
+inline void sell_int32(uint16_t *p, int32_t v) { std::memcpy(p, &v, sizeof(v)); }
 
 enum sell_isa_type { sell_portable, sell_avx2, sell_avx512 };
 
@@ -86,7 +150,7 @@ inline sell_isa_type& sell_isa() {
 }
 
 // Vector operations on `lanes` rows.
-//   T -- type of the matrix elements;
+//   T -- type used to store the matrix elements;
 //   X -- type of the vector elements, the sum is accumulated in this type.
 template <class T, class X> struct sell_ops_avx2   { static const int lanes = 0; };
 template <class T, class X> struct sell_ops_avx512 { static const int lanes = 0; };
@@ -96,24 +160,42 @@ template <class T, class X> struct sell_ops_avx512 { static const int lanes = 0;
 
 struct sell_index_avx2_8 {
     typedef __m256i index;
-    AMGCL_SELL_OP index columns(const int32_t *p) { return _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p)); }
-    AMGCL_SELL_OP index scale(index i, int n)     { return _mm256_mullo_epi32(i, _mm256_set1_epi32(n)); }
+    AMGCL_SELL_OP index columns(const uint16_t *p) { return _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p)); }
+    AMGCL_SELL_OP index columns(int32_t base, const uint16_t *p) {
+        return _mm256_add_epi32(_mm256_set1_epi32(base),
+                _mm256_cvtepu16_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(p))));
+    }
+    AMGCL_SELL_OP index scale(index i, int n) { return _mm256_mullo_epi32(i, _mm256_set1_epi32(n)); }
 };
 
 struct sell_index_avx2_4 {
     typedef __m128i index;
-    AMGCL_SELL_OP index columns(const int32_t *p) { return _mm_loadu_si128(reinterpret_cast<const __m128i*>(p)); }
-    AMGCL_SELL_OP index scale(index i, int n)     { return _mm_mullo_epi32(i, _mm_set1_epi32(n)); }
+    AMGCL_SELL_OP index columns(const uint16_t *p) { return _mm_loadu_si128(reinterpret_cast<const __m128i*>(p)); }
+    AMGCL_SELL_OP index columns(int32_t base, const uint16_t *p) {
+        return _mm_add_epi32(_mm_set1_epi32(base),
+                _mm_cvtepu16_epi32(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(p))));
+    }
+    AMGCL_SELL_OP index scale(index i, int n) { return _mm_mullo_epi32(i, _mm_set1_epi32(n)); }
 };
 
-template <> struct sell_ops_avx2<float, float> : sell_index_avx2_8 {
+struct sell_ops_avx2_float : sell_index_avx2_8 {
     static const int lanes = 8;
     typedef __m256 reg;
     AMGCL_SELL_OP reg  zero()                       { return _mm256_setzero_ps(); }
-    AMGCL_SELL_OP reg  values(const float *p)       { return _mm256_loadu_ps(p); }
     AMGCL_SELL_OP reg  gather(const float *x, index i) { return _mm256_i32gather_ps(x, i, 4); }
     AMGCL_SELL_OP reg  fmadd(reg a, reg b, reg c)   { return _mm256_fmadd_ps(a, b, c); }
     AMGCL_SELL_OP void store(float *p, reg a)       { _mm256_storeu_ps(p, a); }
+};
+
+template <> struct sell_ops_avx2<float, float> : sell_ops_avx2_float {
+    AMGCL_SELL_OP reg values(const float *p) { return _mm256_loadu_ps(p); }
+};
+
+template <> struct sell_ops_avx2<bfloat16, float> : sell_ops_avx2_float {
+    AMGCL_SELL_OP reg values(const bfloat16 *p) {
+        return _mm256_castsi256_ps(_mm256_slli_epi32(_mm256_cvtepu16_epi32(
+                        _mm_loadu_si128(reinterpret_cast<const __m128i*>(p))), 16));
+    }
 };
 
 struct sell_ops_avx2_double : sell_index_avx2_4 {
@@ -133,30 +215,55 @@ template <> struct sell_ops_avx2<float, double> : sell_ops_avx2_double {
     AMGCL_SELL_OP reg values(const float *p) { return _mm256_cvtps_pd(_mm_loadu_ps(p)); }
 };
 
+template <> struct sell_ops_avx2<bfloat16, double> : sell_ops_avx2_double {
+    AMGCL_SELL_OP reg values(const bfloat16 *p) {
+        return _mm256_cvtps_pd(_mm_castsi128_ps(_mm_slli_epi32(_mm_cvtepu16_epi32(
+                            _mm_loadl_epi64(reinterpret_cast<const __m128i*>(p))), 16)));
+    }
+};
+
 #undef AMGCL_SELL_OP
 #endif
 
 #ifdef AMGCL_SELL_AVX512
 #define AMGCL_SELL_OP static AMGCL_SELL_TARGET_AVX512 AMGCL_SELL_INLINE
 
-template <> struct sell_ops_avx512<float, float> {
+struct sell_ops_avx512_float {
     static const int lanes = 16;
     typedef __m512  reg;
     typedef __m512i index;
-    AMGCL_SELL_OP index columns(const int32_t *p)     { return _mm512_loadu_si512(p); }
+    AMGCL_SELL_OP index columns(const uint16_t *p)    { return _mm512_loadu_si512(p); }
+    AMGCL_SELL_OP index columns(int32_t base, const uint16_t *p) {
+        return _mm512_add_epi32(_mm512_set1_epi32(base),
+                _mm512_cvtepu16_epi32(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(p))));
+    }
     AMGCL_SELL_OP index scale(index i, int n)         { return _mm512_mullo_epi32(i, _mm512_set1_epi32(n)); }
     AMGCL_SELL_OP reg   zero()                        { return _mm512_setzero_ps(); }
-    AMGCL_SELL_OP reg   values(const float *p)        { return _mm512_loadu_ps(p); }
     AMGCL_SELL_OP reg   gather(const float *x, index i) { return _mm512_i32gather_ps(i, x, 4); }
     AMGCL_SELL_OP reg   fmadd(reg a, reg b, reg c)    { return _mm512_fmadd_ps(a, b, c); }
     AMGCL_SELL_OP void  store(float *p, reg a)        { _mm512_storeu_ps(p, a); }
+};
+
+template <> struct sell_ops_avx512<float, float> : sell_ops_avx512_float {
+    AMGCL_SELL_OP reg values(const float *p) { return _mm512_loadu_ps(p); }
+};
+
+template <> struct sell_ops_avx512<bfloat16, float> : sell_ops_avx512_float {
+    AMGCL_SELL_OP reg values(const bfloat16 *p) {
+        return _mm512_castsi512_ps(_mm512_slli_epi32(_mm512_cvtepu16_epi32(
+                        _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p))), 16));
+    }
 };
 
 struct sell_ops_avx512_double {
     static const int lanes = 8;
     typedef __m512d reg;
     typedef __m256i index;
-    AMGCL_SELL_OP index columns(const int32_t *p)     { return _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p)); }
+    AMGCL_SELL_OP index columns(const uint16_t *p)    { return _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p)); }
+    AMGCL_SELL_OP index columns(int32_t base, const uint16_t *p) {
+        return _mm256_add_epi32(_mm256_set1_epi32(base),
+                _mm256_cvtepu16_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(p))));
+    }
     AMGCL_SELL_OP index scale(index i, int n)         { return _mm256_mullo_epi32(i, _mm256_set1_epi32(n)); }
     AMGCL_SELL_OP reg   zero()                        { return _mm512_setzero_pd(); }
     AMGCL_SELL_OP reg   gather(const double *x, index i) { return _mm512_i32gather_pd(i, x, 8); }
@@ -172,28 +279,25 @@ template <> struct sell_ops_avx512<float, double> : sell_ops_avx512_double {
     AMGCL_SELL_OP reg values(const float *p) { return _mm512_cvtps_pd(_mm256_loadu_ps(p)); }
 };
 
+template <> struct sell_ops_avx512<bfloat16, double> : sell_ops_avx512_double {
+    AMGCL_SELL_OP reg values(const bfloat16 *p) {
+        return _mm512_cvtps_pd(_mm256_castsi256_ps(_mm256_slli_epi32(_mm256_cvtepu16_epi32(
+                            _mm_loadu_si128(reinterpret_cast<const __m128i*>(p))), 16)));
+    }
+};
+
 #undef AMGCL_SELL_OP
 #endif
 
-/// The storage of a matrix in the SELL format.
-template <class T>
-struct sell_view {
-    const ptrdiff_t *ptr;
-    const int32_t   *width;
-    const int32_t   *len;
-    const int32_t   *col;
-    const T         *val;
-};
-
 // Computes the sums of the rows for a chunk that is stored by rows.
 #define AMGCL_SELL_CHUNK_BY_ROWS()                                             \
-    const int32_t *col = A.col + A.ptr[c];                                     \
-    const T       *val = A.val + A.ptr[c] * N * N;                             \
+    const uint16_t *col = A.col + h.col;                                       \
+    const T        *val = A.val + h.val;                                       \
     const ptrdiff_t beg = c * C, end = beg + C < nrows ? beg + C : nrows;      \
     for(ptrdiff_t i = beg; i < end; ++i, sum += N) {                           \
         X s[N] = {};                                                           \
-        for(int32_t j = 0; j < A.len[i]; ++j, ++col) {                         \
-            const X *y = x + static_cast<ptrdiff_t>(*col) * N;                 \
+        for(int32_t j = 0; j < A.len[i]; ++j, col += 2) {                      \
+            const X *y = x + static_cast<ptrdiff_t>(sell_int32(col)) * N;      \
             for(int k = 0; k < N; ++k)                                         \
                 for(int l = 0; l < N; ++l, ++val)                              \
                     s[k] += static_cast<X>(*val) * y[l];                       \
@@ -214,23 +318,33 @@ target void name(const sell_view<T> &A, ptrdiff_t nrows, const X *x,           \
     const int L = op::lanes;                                                   \
                                                                                \
     for(; c < c_end; ++c, out += C * N) {                                      \
-        const int32_t w = A.width[c];                                          \
+        const sell_chunk h = A.chunks[c];                                      \
+        const ptrdiff_t  w = h.width;                                          \
                                                                                \
-        if (w < 0) {                                                           \
+        if (h.layout == sell_by_rows) {                                        \
             X *sum = out;                                                      \
             AMGCL_SELL_CHUNK_BY_ROWS();                                        \
             continue;                                                          \
         }                                                                      \
                                                                                \
         for(int r = 0; r < C; r += L) {                                        \
-            const int32_t *col = A.col + A.ptr[c] + r;                         \
-            const T       *val = A.val + A.ptr[c] * N * N + r;                 \
+            const bool      is_long = h.layout == sell_long;                   \
+            const uint16_t *base = A.col + h.col;                              \
+            const uint16_t *col  = is_long ? base + 2 * r : base + 2 * w + r;  \
+            const T        *val  = A.val + h.val + r;                          \
                                                                                \
             typename op::reg sum[N];                                           \
             for(int k = 0; k < N; ++k) sum[k] = op::zero();                    \
                                                                                \
-            for(int32_t j = 0; j < w; ++j, col += C, val += C * N * N) {       \
-                typename op::index i = op::columns(col);                       \
+            for(ptrdiff_t j = 0; j < w; ++j, val += C * N * N) {               \
+                typename op::index i;                                          \
+                if (is_long) {                                                 \
+                    i = op::columns(col);                                      \
+                    col += 2 * C;                                              \
+                } else {                                                       \
+                    i = op::columns(sell_int32(base + 2 * j), col);            \
+                    col += C;                                                  \
+                }                                                              \
                 if (N > 1) i = op::scale(i, N);                                \
                                                                                \
                 for(int l = 0; l < N; ++l) {                                   \

@@ -32,11 +32,13 @@ THE SOFTWARE.
  *         incomplete LU factorization.
  */
 
-#include <tuple>
+#include <limits>
+#include <memory>
 
 #include <amgcl/backend/interface.hpp>
 #include <amgcl/backend/builtin.hpp>
 #include <amgcl/backend/builtin_hybrid.hpp>
+#include <amgcl/relaxation/detail/level_solver.hpp>
 #include <amgcl/relaxation/detail/level_schedule.hpp>
 #include <amgcl/util.hpp>
 
@@ -145,6 +147,11 @@ class ilu_solve< backend::builtin<value_type, col_type, ptr_type> > {
 
         struct params {
             /// Use serial version of the algorithm
+            /**
+             * This is the default for a single thread. The parallel version
+             * works there as well: it is faster on structured grids, but takes
+             * more time to set up.
+             */
             bool serial;
 
             /// Number of Jacobi iterations.
@@ -153,7 +160,7 @@ class ilu_solve< backend::builtin<value_type, col_type, ptr_type> > {
             /// Damping factor.
             scalar_type damping;
 
-            params() : serial(num_threads() < 4), iters(0), damping(0.72) {}
+            params() : serial(num_threads() < 2), iters(0), damping(0.72) {}
 
 #ifndef AMGCL_NO_BOOST
             params(const boost::property_tree::ptree &p)
@@ -233,22 +240,6 @@ class ilu_solve< backend::builtin<value_type, col_type, ptr_type> > {
 #endif
         }
 
-        static int team_size() {
-#ifdef _OPENMP
-            return omp_get_num_threads();
-#else
-            return 1;
-#endif
-        }
-
-        static int thread_id() {
-#ifdef _OPENMP
-            return omp_get_thread_num();
-#else
-            return 0;
-#endif
-        }
-
         // copies of the input matrices for the fallback (serial)
         // implementation:
         std::shared_ptr<matrix>          L;
@@ -296,176 +287,53 @@ class ilu_solve< backend::builtin<value_type, col_type, ptr_type> > {
         // distributed across threads to improve cache and NUMA locality.
         template <bool lower>
         struct sptr_solve {
-            // a task is a set of rows that can be computed independently by a
-            // single thread.
-            struct task {
-                ptrdiff_t beg, end; // rows to process
-
-                task(ptrdiff_t beg, ptrdiff_t end) : beg(beg), end(end) {}
-            };
-
-            // The input matrix and the diagonal, if the levels are too small
-            // to be split. The rows are then processed in the natural order by
-            // a single thread, and the rest of the storage is not used.
+            // The input matrix and the diagonal, if the levels are too small.
+            // The rows are then processed in the natural order by a single
+            // thread, and the rest of the storage is not used.
             std::shared_ptr<build_matrix>    A;
             std::shared_ptr<matrix_diagonal> dia;
 
-            // The number of tasks in a level. The tasks are created for the
-            // threads available in the constructor, but any number of threads
-            // may process them.
-            int ntasks;
-            ptrdiff_t nlev;
-
-            // task-specific storage:
-            std::vector< std::vector<task> > tasks;
-            std::vector< backend::numa_vector<ptrdiff_t>  > ptr;
-            std::vector< backend::numa_vector<ptrdiff_t>  > col;
-            std::vector< backend::numa_vector<value_type> > val;
-            std::vector< backend::numa_vector<ptrdiff_t>  > ord; // rows ordered by levels
-            std::vector< backend::numa_vector<value_type> > D;
+            // The row numbers are stored as int, unless the matrix is too large
+            // for that.
+            std::unique_ptr< level_solver<value_type, int, lower> >       small;
+            std::unique_ptr< level_solver<value_type, ptrdiff_t, lower> > large;
 
             sptr_solve(
                     std::shared_ptr<build_matrix> matrix,
                     std::shared_ptr<matrix_diagonal> diagonal,
                     const level_schedule &levels
                     )
-                : ntasks(0), nlev(levels.size())
             {
-                const build_matrix    &A  = *matrix;
-                const matrix_diagonal &_D = *diagonal;
+                const build_matrix &A = *matrix;
+                const ptrdiff_t n = backend::rows(A);
 
-                const double work = 1.0 * backend::nonzeros(A) + 4.0 * backend::rows(A);
+                const double work = 1.0 * backend::nonzeros(A) + 4.0 * n;
 
-                if (!levels.pays_off(work, num_threads())) {
+                // A single thread only gains from processing several rows at
+                // once. This requires jumping between the rows, which is not
+                // worth it unless these come in blocks.
+                const bool pays_off = num_threads() > 1 ?
+                    levels.pays_off(work, num_threads()) :
+                    simd_lanes<value_type>::value > 1 && levels.block_size() > 1;
+
+                if (!pays_off) {
                     this->A = matrix;
                     if (!lower) dia = diagonal;
-                    return;
-                }
-
-#pragma omp parallel
-                {
-#pragma omp single
-                    {
-                        ntasks = team_size();
-                        std::vector< std::vector<task> >(ntasks).swap(tasks);
-                        std::vector< backend::numa_vector<ptrdiff_t>  >(ntasks).swap(ptr);
-                        std::vector< backend::numa_vector<ptrdiff_t>  >(ntasks).swap(col);
-                        std::vector< backend::numa_vector<value_type> >(ntasks).swap(val);
-                        std::vector< backend::numa_vector<ptrdiff_t>  >(ntasks).swap(ord);
-                        if (!lower) std::vector< backend::numa_vector<value_type> >(ntasks).swap(D);
-                    }
-
-                    const int tid = thread_id();
-
-                    // 1. Split each level into ntasks tasks. The tasks of a
-                    //    thread are numbered consecutively in its storage.
-                    std::vector<task> mine;
-                    mine.reserve(nlev);
-
-                    ptrdiff_t loc_rows = 0;
-                    ptrdiff_t loc_cols = 0;
-
-                    for(ptrdiff_t lev = 0; lev < nlev; ++lev) {
-                        ptrdiff_t beg, end;
-                        std::tie(beg, end) = levels.split(lev, tid, ntasks);
-
-                        mine.push_back(task(loc_rows, loc_rows + end - beg));
-
-                        loc_rows += end - beg;
-                        for(ptrdiff_t r = beg; r < end; ++r) {
-                            ptrdiff_t i = levels[r];
-                            loc_cols += A.ptr[i+1] - A.ptr[i];
-                        }
-                    }
-
-                    // 2. Reorganize matrix data for better cache and NUMA
-                    //    locality. The descriptors of the arrays share cache
-                    //    lines with those of the other threads, so only use
-                    //    raw pointers in the loop.
-                    ptr[tid].resize(loc_rows + 1, false);
-                    ord[tid].resize(loc_rows,     false);
-                    col[tid].resize(loc_cols,     false);
-                    val[tid].resize(loc_cols,     false);
-                    if (!lower) D[tid].resize(loc_rows, false);
-
-                    ptrdiff_t  *p = ptr[tid].data();
-                    ptrdiff_t  *o = ord[tid].data();
-                    ptrdiff_t  *c = col[tid].data();
-                    value_type *v = val[tid].data();
-                    value_type *d = lower ? 0 : D[tid].data();
-
-                    ptrdiff_t row  = 0;
-                    ptrdiff_t head = 0;
-                    p[0] = 0;
-
-                    for(ptrdiff_t lev = 0; lev < nlev; ++lev) {
-                        ptrdiff_t beg, end;
-                        std::tie(beg, end) = levels.split(lev, tid, ntasks);
-
-                        for(ptrdiff_t r = beg; r < end; ++r) {
-                            const ptrdiff_t i = levels[r];
-
-                            for(ptrdiff_t j = A.ptr[i], e = A.ptr[i+1]; j < e; ++j, ++head) {
-                                c[head] = A.col[j];
-                                v[head] = A.val[j];
-                            }
-
-                            if (!lower) d[row] = _D[i];
-                            o[row] = i;
-                            p[++row] = head;
-                        }
-                    }
-
-                    tasks[tid].swap(mine);
+                } else if (n <= (std::numeric_limits<int>::max)()) {
+                    small.reset(new level_solver<value_type, int, lower>(levels, A, *diagonal));
+                } else {
+                    large.reset(new level_solver<value_type, ptrdiff_t, lower>(levels, A, *diagonal));
                 }
             }
 
             template <class Vector>
             void solve(Vector &x) const {
-                if (A) {
+                if (small)
+                    small->solve(x);
+                else if (large)
+                    large->solve(x);
+                else
                     serial_solve(x);
-                    return;
-                }
-
-#pragma omp parallel
-                {
-                    const int tid = thread_id();
-                    const int nt  = team_size();
-
-                    for(ptrdiff_t lev = 0; lev < nlev; ++lev) {
-                        // There is a single task per thread, unless the size
-                        // of the team has changed since the setup.
-                        for(int id = tid; id < ntasks; id += nt)
-                            process(id, lev, x);
-
-                        // rows of the next level depend on the current one, so
-                        // we need to synchronize across threads at this point:
-#pragma omp barrier
-                    }
-                }
-            }
-
-            template <class Vector>
-            void process(int id, ptrdiff_t lev, Vector &x) const {
-                const task &t = tasks[id][lev];
-
-                const ptrdiff_t  *p = ptr[id].data();
-                const ptrdiff_t  *o = ord[id].data();
-                const ptrdiff_t  *c = col[id].data();
-                const value_type *v = val[id].data();
-
-                for(ptrdiff_t r = t.beg; r < t.end; ++r) {
-                    const ptrdiff_t i = o[r];
-
-                    rhs_type X = math::zero<rhs_type>();
-                    for(ptrdiff_t j = p[r], e = p[r+1]; j < e; ++j)
-                        X += v[j] * x[c[j]];
-
-                    if (lower)
-                        x[i] -= X;
-                    else
-                        x[i] = D[id][r] * (x[i] - X);
-                }
             }
 
             // Does the same operations as the parallel version, so the results
@@ -491,18 +359,10 @@ class ilu_solve< backend::builtin<value_type, col_type, ptr_type> > {
             size_t bytes() const {
                 size_t b = 0;
 
-                if (A)   b += backend::bytes(*A);
-                if (dia) b += backend::bytes(*dia);
-
-                for(int i = 0; i < ntasks; ++i) {
-                    b += sizeof(task) * tasks[i].size();
-                    b += backend::bytes(ptr[i]);
-                    b += backend::bytes(col[i]);
-                    b += backend::bytes(val[i]);
-                    b += backend::bytes(ord[i]);
-
-                    if (!lower) b += backend::bytes(D[i]);
-                }
+                if (A)     b += backend::bytes(*A);
+                if (dia)   b += backend::bytes(*dia);
+                if (small) b += small->bytes();
+                if (large) b += large->bytes();
 
                 return b;
             }

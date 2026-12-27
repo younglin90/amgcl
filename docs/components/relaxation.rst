@@ -177,15 +177,23 @@ algorithm are defined as follows:
    factors are solved using the OpenMP-parallel level scheduling
    approach. When the levels are too small to be split between the threads
    (this is common for coarse levels of the AMG hierarchy), the factors are
-   solved by a single thread. For the GPGPU backends, the triangular factors are solved
-   approximately, using multiple damped Jacobi iterations [ChPa15]_.
+   solved by a single thread. For real values, the rows of a level are
+   processed eight at once, so that a compiler may use SIMD instructions for
+   these. It helps to enable the instruction set of the CPU, for example with
+   ``-march=native``. The factors are stored with 32-bit indices, regardless
+   of the index type of the backend, unless the matrix is too large for that.
+
+   For the GPGPU backends, the triangular factors are solved approximately,
+   using multiple damped Jacobi iterations [ChPa15]_.
 
    .. cpp:class:: params
 
-      .. cpp:member:: bool serial = (number of threads < 4)
+      .. cpp:member:: bool serial = (number of threads < 2)
 
          Use the serial version of the algorithm. This parameter is only
-         used with the :cpp:class:`amgcl::backend::builtin` backend.
+         used with the :cpp:class:`amgcl::backend::builtin` backend. The other
+         version works with a single thread as well. It is faster there for
+         matrices on structured grids, but takes more time to set up.
 
       .. cpp:member:: unsigned iters = 2
 

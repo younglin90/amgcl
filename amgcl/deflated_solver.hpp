@@ -50,6 +50,10 @@ class deflated_solver : public amgcl::detail::non_copyable {
             >::value,
             "Backends for preconditioner and iterative solver should be compatible"
             );
+    static_assert(
+            !backend::approximate_matrix<typename Precond::backend_type>::value,
+            "The deflation needs the exact system matrix, which is rounded by the preconditioner"
+            );
     public:
         typedef typename IterativeSolver::backend_type backend_type;
         typedef typename backend_type::matrix matrix;

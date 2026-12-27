@@ -110,11 +110,12 @@ OpenMP (builtin) backend with SELL matrices
     matrices are then copied to the sliced ELLPACK (SELL) format. Each group of
     16 (single precision) or 8 (double precision) consecutive rows is stored
     column-wise, so that several rows are multiplied at once with the vector
-    instructions, and the column numbers take 32 bits. The results are the same
-    as with the builtin backend, up to rounding. This only affects the solution
-    phase, and is most useful with the relaxations based on the matrix-vector
-    product, such as SPAI-0, damped Jacobi, or Chebyshev. The triangular solves
-    of the incomplete LU smoothers are not changed.
+    instructions. The column numbers take 16 bits each, plus 32 bits for each
+    group of 16 (8) nonzeros, or 32 bits where that is not possible. The results
+    are the same as with the builtin backend, up to rounding. This only affects
+    the solution phase, and is most useful with the relaxations based on the
+    matrix-vector product, such as SPAI-0, damped Jacobi, or Chebyshev. The
+    triangular solves of the incomplete LU smoothers are not changed.
 
     The backend uses AVX-512 or AVX2 when those are supported by the processor.
     With GCC and Clang this is found at run time, and no special compiler
@@ -154,6 +155,35 @@ OpenMP (builtin) backend with SELL matrices
     The backend has no parameters.
 
     .. cpp:class:: params
+
+.. cpp:class:: template <class ValueType> \
+                amgcl::backend::builtin_sell_bf16
+
+    Include ``<amgcl/backend/builtin_sell.hpp>``.
+
+    Same as ``amgcl::backend::builtin_sell``, but the elements of the matrices
+    are rounded to the ``bfloat16`` format: the 16 higher bits of a single
+    precision number, with 8 significant bits. The range is the same as with the
+    single precision, so the matrices do not need any scaling. The vectors have
+    the usual precision.
+
+    This backend is only suitable for a preconditioner. The matrices take about
+    two thirds of the memory needed for the single precision ones, and the number
+    of iterations may grow slightly. The system matrix stored by the
+    preconditioner is rounded as well, so the iterative solver has to be given
+    the exact one.
+    ``solve(f, x)`` does not compile in this case:
+
+    .. code-block:: cpp
+
+        typedef amgcl::backend::builtin_sell<double>     SBackend;
+        typedef amgcl::backend::builtin_sell_bf16<float> PBackend;
+
+        // Solver is defined as above.
+        Solver solve(A, prm);
+
+        amgcl::backend::sell<double> A_d(A);
+        solve(A_d, f, x);
 
 NVIDIA CUDA backend
 -------------------
