@@ -16,7 +16,8 @@ Preconditioners    AMG, single-level relaxation, dummy, nested solver, CPR,
 Coarsening         ``aggregation``, ``smoothed_aggregation``,
                    ``smoothed_aggr_emin``, ``ruge_stuben``, ``lair``,
                    ``as_scalar``
-Relaxation         All of the smoothers from :doc:`relaxation`
+Relaxation         All of the smoothers from :doc:`relaxation` except for
+                   ``fc_jacobi``
 Direct solvers     ``skyline_lu``, ``eigen_splu``, ``pastix`` (5 or 6),
                    ``cudss``
 Coupled solvers    ``mpi::make_solver``, ``mpi::make_block_solver``,

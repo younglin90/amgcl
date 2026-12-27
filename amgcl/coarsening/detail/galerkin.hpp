@@ -57,6 +57,9 @@ struct galerkin_workspace {
     std::shared_ptr<Matrix> AP;
     std::shared_ptr<Matrix> RAP;
 
+    // RAP without the small entries, see amgcl/coarsening/detail/drop.hpp.
+    std::shared_ptr<Matrix> lumped;
+
     galerkin_workspace() {}
 
     // The matrices are updated in place, so they are never shared by copies.
@@ -65,6 +68,7 @@ struct galerkin_workspace {
     galerkin_workspace& operator=(const galerkin_workspace&) {
         AP.reset();
         RAP.reset();
+        lumped.reset();
         return *this;
     }
 
@@ -73,6 +77,12 @@ struct galerkin_workspace {
     bool reusable() const {
         using backend::shared_views;
         return AP && RAP && RAP.use_count() + shared_views(*RAP) <= 2;
+    }
+
+    // Same for the matrix without the small entries.
+    bool lumped_reusable() const {
+        using backend::shared_views;
+        return lumped && lumped.use_count() + shared_views(*lumped) <= 2;
     }
 };
 

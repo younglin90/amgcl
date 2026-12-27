@@ -10,7 +10,7 @@ take advantage of this by providing the ``apply_pre_zero(A, rhs, x, tmp)``
 method, which should ignore the input value of ``x``. It is used in place of
 ``apply_pre()`` for that sweep, and saves a matrix-vector product (with a halo
 exchange when MPI is used) on each level. The method is optional. All of the
-relaxations below except for Gauss-Seidel provide it.
+relaxations below except for Gauss-Seidel and F-F-C Jacobi provide it.
 
 Damped Jacobi
 -------------
@@ -40,6 +40,47 @@ Damped Jacobi
 
          The damping factor
 
+
+F-F-C Jacobi
+------------
+
+.. cpp:class:: template <class Backend> \
+               amgcl::relaxation::fc_jacobi
+
+   .. rubric:: Include ``<amgcl/relaxation/fc_jacobi.hpp>``
+
+   Jacobi sweeps over the fine points of the C/F splitting followed by the ones
+   over the coarse points (in the reverse order for the pre-relaxation). This is
+   the companion of the reduction-based coarsening
+   (:cpp:class:`amgcl::coarsening::lair`), where the coarse correction is
+   accurate at the coarse points, and has to be extended to the fine ones. It is
+   intended for the post-relaxation, and is used with ``npre=0``, ``npost=1``.
+   With zero initial guess and ``npre=0`` the V-cycle also skips the computation
+   of the residual before the restriction.
+
+   The coarsening has to provide the C/F splitting, which is only done by
+   ``lair``. The levels that are not coarsened any further use ``f_sweeps``
+   sweeps of the usual Jacobi relaxation. A sweep only visits the rows it
+   updates with the builtin backend, and computes the complete residual with the
+   others.
+
+   The class is not available with MPI.
+
+   .. cpp:class:: params
+
+      F-F-C Jacobi relaxation parameters
+
+      .. cpp:member:: unsigned f_sweeps = 2
+
+         Number of sweeps over the fine points
+
+      .. cpp:member:: unsigned c_sweeps = 1
+
+         Number of sweeps over the coarse points
+
+      .. cpp:member:: scalar_type damping = 1.0
+
+         The damping factor
 
 Gauss-Seidel
 ------------

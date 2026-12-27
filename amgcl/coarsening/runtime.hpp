@@ -34,6 +34,7 @@ THE SOFTWARE.
 #include <iostream>
 #include <stdexcept>
 #include <type_traits>
+#include <vector>
 
 #ifdef AMGCL_NO_BOOST
 #  error Runtime interface relies on Boost.PropertyTree!
@@ -251,6 +252,12 @@ struct wrapper {
             default:
                 throw std::invalid_argument("Unsupported coarsening type");
         }
+    }
+
+    /// C/F splitting found by the last call to transfer_operators().
+    /** Returns null if this is not provided by the coarsening. */
+    const std::vector<char>* splitting() const {
+        return c == lair ? static_cast<amgcl::coarsening::lair<Backend>*>(handle)->splitting() : nullptr;
     }
 
     template <template <class> class Coarsening>
