@@ -360,3 +360,40 @@ At eight ranks polling increased time on all three pressure matrices.
 The neighbor variant helped cfd2 but more than doubled time on cfd1.
 Polling remains an unpublished experiment. These measurements cannot
 isolate progress overhead from wait time induced by host scheduling.
+
+## Weighted graph partition trial at 095cfd5
+
+MPI FP64 CG with one thread per rank, default pressure layout followed
+by two METIS runs and a repeat of the default. All 36 solves passed
+the original relative residual tolerance of 1e-8. Both paths used the
+same manufactured load and SPD ILU settings as mpi_pressure_modes.
+The experimental root partition used METIS_PartGraphKway with seed 42,
+a symmetric graph without self-loops, and vertex weights equal to row
+length plus one. The root broadcast the permutation, retaining original
+order within each part. Both policies used their pressure coarse settings
+for the resulting layout. Each rank already had a copy of the full matrix.
+
+Each pair is default / METIS. Cut counts off-rank matrix entries in both
+directions. Preparation includes partition, broadcast and local CSR
+assembly. Total includes preparation, setup and CG. Times are means of
+two maximum-rank measurements per policy. Steal is the mean across
+assigned guest CPUs for the whole four-solve launch.
+
+| Matrix | Ranks | Cut | Iterations | Preparation s | Total s | Steal % |
+|---|---:|---:|---:|---:|---:|---:|
+| cfd1 | 2 | 42736 / 13088 | 83 / 83 | 0.012 / 0.089 | 1.318 / 1.411 | 20.0 |
+| parabolic_fem | 2 | 2050 / 2090 | 10 / 14 | 0.295 / 0.435 | 1.574 / 2.645 | 33.8 |
+| cfd2 | 2 | 21582 / 18234 | 141 / 199 | 0.070 / 0.164 | 3.843 / 7.155 | 33.3 |
+| cfd1 | 4 | 90804 / 33310 | 92 / 87 | 0.026 / 0.113 | 2.088 / 2.673 | 39.3 |
+| parabolic_fem | 4 | 6152 / 6182 | 11 / 14 | 0.292 / 0.389 | 0.871 / 1.338 | 44.0 |
+| cfd2 | 4 | 72156 / 47164 | 221 / 212 | 0.021 / 0.214 | 8.402 / 5.464 | 38.5 |
+| cfd1 | 8 | 195610 / 54980 | 94 / 89 | 0.028 / 0.531 | 12.239 / 14.615 | 63.8 |
+| parabolic_fem | 8 | 13156 / 10850 | 11 / 14 | 0.970 / 1.625 | 4.056 / 7.041 | 60.8 |
+| cfd2 | 8 | 155394 / 75264 | 198 / 188 | 0.029 / 0.861 | 21.738 / 18.137 | 58.4 |
+
+On cfd1, partitioning reduced cut entries at eight ranks by 72% but
+saved only five iterations. The mean preparation penalty was 0.50 s.
+The cfd2 two-rank iteration count increased despite a smaller cut.
+Seven of nine observed total times increased. Scheduling interference
+was substantial. For example, cfd2 default at four ranks took 3.91 and
+12.90 s. This experiment does not justify changing the default.

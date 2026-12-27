@@ -35,7 +35,8 @@ jobs:
             os: ubuntu-24.04
             cc: gcc
             cxx: g++
-            packages: libopenmpi-dev openmpi-bin
+            packages: libopenmpi-dev openmpi-bin libsuitesparse-dev
+            umfpack: 'ON'
             examples: 'ON'
           - name: Ubuntu 26.04, GCC (tests, examples, MPI)
             os: ubuntu-26.04
@@ -73,6 +74,7 @@ jobs:
           -DCMAKE_BUILD_TYPE=Release
           -DAMGCL_BUILD_TESTS=ON
           -DAMGCL_BUILD_EXAMPLES=${{ matrix.examples }}
+          -DAMGCL_TEST_UMFPACK=${{ matrix.umfpack || 'OFF' }}
 
       - name: Build
         run: cmake --build build

@@ -33,3 +33,40 @@ The cache score alone cannot predict the effect of changing the order
 of incomplete elimination or aggregation. Pressure solves keep the
 input order by default. The product timings are sensitive to scheduling,
 including a 0.600 s weighted CSR outlier on cfd2 with one thread.
+
+## Single RHS SIMD and solver convergence
+
+The following separate FP64 CG experiment compares native CSR and
+sliced SELL for the outer operator only. Inputs are sorted 32-bit
+column CSR. The AMG preconditioner always uses CSR with smoothed
+aggregation, a coarse threshold of 500, SPD pivot retry and adaptive
+ILU damping capped at 12 estimates. The load is A times 1+sin(0.013 i).
+Each policy starts at zero with a new preconditioner. All 24 original
+CSR relative residuals passed 1e-8. Total includes operator conversion
+and setup. Each pair is CSR / SELL, mean seconds over two ABBA samples
+on a shared virtual machine using GCC -O3 with OpenMP passive waiting.
+
+| Matrix | Threads | Iterations | Solve s | Total s |
+|---|---:|---:|---:|---:|
+| cfd1 | 1 | 79 / 79 | 1.787 / 1.618 | 2.160 / 1.965 |
+| parabolic_fem | 1 | 13 / 13 | 0.745 / 0.729 | 2.419 / 2.234 |
+| cfd2 | 1 | 182 / 182 | 5.982 / 5.486 | 6.608 / 6.016 |
+| cfd1 | 4 | 76 / 79 | 1.456 / 1.842 | 2.849 / 2.425 |
+| parabolic_fem | 4 | 13 / 13 | 0.908 / 0.732 | 2.420 / 1.854 |
+| cfd2 | 4 | 182 / 182 | 7.838 / 8.055 | 9.843 / 10.038 |
+
+Reproduce the solver comparison with tests/pressure_simd.cpp and a
+Matrix Market file. Format 1 is native and 3 is sliced. The four-thread
+cfd2 totals also include concurrent compiler activity. These short runs
+do not establish a timing win.
+
+To isolate the three extra cfd1 iterations at four threads, reuse one
+AMG hierarchy for CSR, portable SELL, SIMD SELL and their reverse order.
+Both CSR and portable SELL took 76 iterations with relative residual
+8.95486e-9. AVX-512 SELL took 79 with 7.16947e-9. In a diagnostic build
+replacing the explicit vector fused multiply-adds with multiply followed
+by add and compiling with -ffp-contract=off, SIMD SELL returned to 76
+and 8.95486e-9. The shift is consistent with rounding in CG from fused
+products. Changing storage alone reproduced the CSR result. There is
+no basis here for disabling FMA globally or for switching every CG solve
+to SELL.

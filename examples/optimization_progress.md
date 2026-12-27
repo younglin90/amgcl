@@ -18,7 +18,7 @@ does not count as a pass.
 | 9 | Active coarse communicators | In progress | Three CFD matrices in ABBA order. Two slowdowns at eight ranks. See optimization_benchmarks.md. |
 | 10 | Cost-aware rank merging | In progress | Opt-in message and value cost model. See mpi_cost_merge.md. |
 | 11 | Hierarchical MPI | In progress | Existing hierarchical dot tested on one host. Multi-node pending. |
-| 12 | Weighted load balancing | In progress | Combined row and nonzero weighting tested on small systems. |
+| 12 | Weighted load balancing | In progress | METIS weighted by rows and nonzeros, nine pressure configurations. Seven observed total times increased. Default unchanged. |
 | 13 | Rank sensitivity of convergence | In progress | 7c4255a and 0ff0e02 matched on all 12 matrix/rank pairs. cfd1 default 83/92/94 iterations at 2/4/8. Distributed estimator 89/96/99. |
 | 14 | Distributed spectral estimation | In progress | Optional distributed_spd_ilu0 smoke passed 1/2/4/8. CFD iterations regressed. |
 | 15 | Adaptive damping | In progress | No default switch after cfd1 comparison. Adaptive selection open. |
@@ -31,7 +31,7 @@ does not count as a pass.
 | 22 | Interpolation sparsification | In progress | Interpolation row sums, R=P transpose and coarse coverage checked. Dropping hurt cfd1 iterations. |
 | 23 | Adaptive smoothing | In progress | Optional extra symmetric sweeps below half the finest NNZ. Three large pilots passed. |
 | 24 | Cycle choice | In progress | Seven candidates on small grids. Two ILU candidates on three large grids. Calibration costs remain. |
-| 25 | Graph partitioning | In progress | Opt-in BFS and candidate comparison. External partitioners untested. |
+| 25 | Graph partitioning | In progress | Opt-in BFS and candidate comparison. METIS reduced cfd1 off-rank entries by 72% at eight ranks with five fewer iterations. Timing did not improve. See optimization_benchmarks.md. |
 | 26 | Distributed reordering | In progress | Dense and sparse BFS produced identical small permutation data at 1/2/3/4/8 ranks. |
 | 27 | Dynamic repartitioning | In progress | Movement penalty and bounded search tested. parabolic_fem 2/4/8, cfd1 and cfd2 4 ranks measured. See mpi_frontier.md. |
 | 28 | Communication volume objective | In progress | Eight ranks reduced halo from 190 to 14 on the interleaved path and 1816378 to 8471 on parabolic_fem. Eight-rank setup still dominates. |
@@ -45,7 +45,7 @@ does not count as a pass.
 | 36 | OpenMP team reuse | In progress | Single and eight RHS measured at 1/2/3/4/8 threads, all converged in 40 sweeps. See host_batch.md. |
 | 37 | Triangular solve scheduling | In progress | Independent residue classes reduced barrier cost on structured factors. Validated against serial substitution. Serial sometimes faster. |
 | 38 | Small-level serial dispatch | In progress | 2048-row scalar schedule used one worker for 1/2/3/4/8 requested. Hierarchy tuning pending. |
-| 39 | SIMD | In progress | Interleaved SIMD lanes, eight RHS. Single-vector optimization pending. |
+| 39 | SIMD | In progress | Interleaved SIMD lanes, eight RHS. Single-vector CSR and SIMD SELL tested in 24 CG solves. See pressure_cache.md. |
 | 40 | Thread load balancing | In progress | Weighted partition tested including dynamic teams. Mixed timings on three large matrices. See pressure_cache.md. |
 | 41 | Shared memory halo | In progress | Opt-in shared windows, MPI fallback, 1/2/4/8 passed. Multi-node untested. |
 | 42 | CPU topology | In progress | Three layout unit checks and affinity fallback passed. No physical topology visible. |
@@ -66,7 +66,7 @@ does not count as a pass.
 | 57 | Coupled flow systems | In progress | Manufactured three-variable flow, 6912 DOF, four preconditioners passed. Pivoted solves also passed on ex40 and Goodwin_127 with manufactured loads. See coupled_flow.md and nonsymmetric_direct.md. |
 | 58 | Million to ten-million row systems | In progress | 1M and 10M numerical tests passed. See mpi_transport.md for timing limits. |
 | 59 | Multi-node 16/32/64 ranks | In progress | Placement validation and 2-rank smoke passed. Single-host rejected in full mode. 16/32/64 ranks on distinct hosts pending. |
-| 60 | CI regression checks | In progress | All five cross-platform jobs passed on 3a05d99. Hosted pressure check passed on dda591e. Later commits require separate runs. |
+| 60 | CI regression checks | In progress | Five cross-platform jobs passed on dda591e. Hosted pressure checks passed on 095cfd5 and 9efb4a3. UMFPACK auto-discovery passed locally. Newer runs tracked separately. |
 
 ## Reproduction and outstanding checks
 
