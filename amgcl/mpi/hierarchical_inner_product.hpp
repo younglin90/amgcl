@@ -9,8 +9,9 @@ class hierarchical_inner_product {
     struct groups {
         MPI_Comm node=MPI_COMM_NULL,leaders=MPI_COMM_NULL;
         int local=0,size=0;
-        explicit groups(communicator world) {
-            MPI_Comm_split_type(world,MPI_COMM_TYPE_SHARED,world.rank,MPI_INFO_NULL,&node);
+        groups(communicator world,int color) {
+            if(color>=0) MPI_Comm_split(world,color,world.rank,&node);
+            else MPI_Comm_split_type(world,MPI_COMM_TYPE_SHARED,world.rank,MPI_INFO_NULL,&node);
             MPI_Comm_rank(node,&local);
             MPI_Comm_size(node,&size);
             MPI_Comm_split(world,local ? MPI_UNDEFINED : 0,world.rank,&leaders);
@@ -27,8 +28,9 @@ class hierarchical_inner_product {
     communicator comm;
     std::shared_ptr<groups> g;
 public:
-    explicit hierarchical_inner_product(communicator world)
-        :comm(world),g(std::make_shared<groups>(world)) {}
+    // Supply a nonnegative locality group on every rank or omit on all ranks.
+    explicit hierarchical_inner_product(communicator world,int color=-1)
+        :comm(world),g(std::make_shared<groups>(world,color)) {}
     int rank() const {return comm.rank;}
     int local_rank() const {return g->local;}
     int local_size() const {return g->size;}

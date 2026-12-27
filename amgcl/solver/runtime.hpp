@@ -43,6 +43,7 @@ THE SOFTWARE.
 
 #include <amgcl/util.hpp>
 #include <amgcl/solver/cg.hpp>
+#include <amgcl/solver/verified.hpp>
 #include <amgcl/solver/bicgstab.hpp>
 #include <amgcl/solver/bicgstabl.hpp>
 #include <amgcl/solver/gmres.hpp>
@@ -199,6 +200,17 @@ struct wrapper {
 
 #undef AMGCL_RUNTIME_SOLVER
         }
+    }
+
+    // Common true-residual acceptance across runtime host methods.
+    template<class Matrix, class Precond>
+    amgcl::solver::verified_result verified(const Matrix &A,const Precond &P,
+            const std::vector<double> &b,std::vector<double> &x,
+            double tol=1e-8,double abstol=0) const {
+        return amgcl::solver::verified_solve(A,
+            [&](const std::vector<double> &f,std::vector<double> &y) {
+                return (*this)(A,P,f,y);
+            },b,x,tol,abstol);
     }
 
     template <class Matrix, class Precond, class Vec1, class Vec2>

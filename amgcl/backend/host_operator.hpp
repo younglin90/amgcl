@@ -4,6 +4,9 @@
 #include <algorithm>
 #include <memory>
 #include <limits>
+#ifdef __linux__
+#include <unistd.h>
+#endif
 
 namespace amgcl { namespace backend {
 
@@ -14,7 +17,7 @@ class host_operator {
 public:
     typedef double value_type;
     typedef crs<double,Index,ptrdiff_t> matrix;
-    enum format { automatic, native, weighted, sliced };
+    enum format { automatic, native, weighted, sliced, blocked };
     explicit host_operator(std::shared_ptr<const matrix> p, format mode=automatic)
       : a(p), selected(mode) {
         precondition(bool(a),"null operator");
@@ -36,13 +39,21 @@ public:
                 else if (padding<1.08*nonzeros() && cols()<=size_t(INT32_MAX)) selected=sliced;
             }
         }
+        if ((mode==automatic && selected!=weighted && n>=128) || mode==blocked) {
+            for (int d : {8,6,5,4,3,2}) if (dense_blocks(d)) {
+                pack_blocks(d);
+                selected=blocked;
+                break;
+            }
+            precondition(mode!=blocked || width,"expected aligned dense blocks");
+        }
         if(selected==sliced) packed.reset(new sell<double>(*a));
     }
     format storage() const { return selected; }
     size_t rows() const { return a->nrows; }
     size_t cols() const { return a->ncols; }
     size_t nonzeros() const { return a->nnz; }
-    size_t bytes() const { return backend::bytes(*a)+(packed ? packed->bytes() : 0); }
+    size_t bytes() const { return backend::bytes(*a)+offsets.size()*sizeof(size_t)+columns.size()*sizeof(Index)+values.size()*sizeof(double)+(packed ? packed->bytes() : 0); }
 
     // First-touch output on the same partitions as the weighted product.
     // Use a fixed, bound OpenMP team for locality across calls.
@@ -55,7 +66,8 @@ public:
 
     template<class X,class Y>
     void product(double alpha,const X &x,double beta,Y &y) const {
-        if(packed) backend::spmv(alpha,*packed,x,beta,y);
+        if(width) block_apply(x,[&](size_t i,double sum){ y[i]=alpha*sum+(beta==0 ? 0 : beta*y[i]); });
+        else if(packed) backend::spmv(alpha,*packed,x,beta,y);
         else if(selected==weighted) apply(x,[&](size_t i,double sum) {
             y[i]=alpha*sum+(beta==0 ? 0 : beta*y[i]);
         });
@@ -63,7 +75,8 @@ public:
     }
     template<class F,class X,class Y>
     void defect(const F &f,const X &x,Y &y) const {
-        if(packed) backend::residual(f,*packed,x,y);
+        if(width) block_apply(x,[&](size_t i,double sum){ y[i]=f[i]-sum; });
+        else if(packed) backend::residual(f,*packed,x,y);
         else if(selected==weighted) apply(x,[&](size_t i,double sum){ y[i]=f[i]-sum; });
         else backend::residual(f,*a,x,y);
     }
@@ -71,6 +84,61 @@ private:
     std::shared_ptr<const matrix> a;
     format selected;
     std::unique_ptr<sell<double>> packed;
+    size_t width=0, tile=1;
+    std::vector<size_t> offsets;
+    std::vector<Index> columns;
+    std::vector<double> values;
+    bool dense_blocks(size_t d) const {
+        if(!nonzeros() || rows()%d || cols()%d || nonzeros()%(d*d)) return false;
+        for(size_t i=0;i<rows();i+=d) {
+            const auto len=a->ptr[i+1]-a->ptr[i];
+            if(len%d) return false;
+            for(size_t r=0;r<d;++r) {
+                auto start=a->ptr[i+r];
+                if(a->ptr[i+r+1]-start!=len) return false;
+                for(ptrdiff_t j=0;j<len;++j) {
+                    auto base=a->col[a->ptr[i]+j-j%d];
+                    if(base%d || size_t(a->col[start+j])!=size_t(base)+j%d) return false;
+                }
+            }
+        }
+        return true;
+    }
+    void pack_blocks(size_t d) {
+        width=d;
+        offsets.push_back(0);
+        for(size_t i=0;i<rows();i+=d) {
+            for(auto j=a->ptr[i];j<a->ptr[i+1];j+=d) {
+                columns.push_back(a->col[j]);
+                for(size_t r=0;r<d;++r) {
+                    auto p=a->val+a->ptr[i+r]+(j-a->ptr[i]);
+                    values.insert(values.end(),p,p+d);
+                }
+            }
+            offsets.push_back(columns.size());
+        }
+        long cache=32768;
+#if defined(__linux__) && defined(_SC_LEVEL1_DCACHE_SIZE)
+        long detected=sysconf(_SC_LEVEL1_DCACHE_SIZE);
+        if(detected>0) cache=detected;
+#endif
+        const size_t bytes=sizeof(Index)+(d*d+d)*sizeof(double);
+        tile=(std::max)(size_t(1),size_t(cache)/2/bytes);
+    }
+    template<class X,class Store>
+    void block_apply(const X &x,Store store) const {
+        const size_t d=width;
+#pragma omp parallel for schedule(static)
+        for(ptrdiff_t i=0;i<ptrdiff_t(rows()/d);++i) {
+            double sum[8]={};
+            for(size_t t=offsets[i];t<offsets[i+1];t+=tile)
+                for(size_t j=t;j<(std::min)(t+tile,offsets[i+1]);++j)
+                    for(size_t r=0;r<d;++r)
+                        for(size_t k=0;k<d;++k)
+                            sum[r]+=values[(j*d+r)*d+k]*x[columns[j]+k];
+            for(size_t r=0;r<d;++r) store(i*d+r,sum[r]);
+        }
+    }
     static int threads() {
 #ifdef _OPENMP
         return omp_get_max_threads();

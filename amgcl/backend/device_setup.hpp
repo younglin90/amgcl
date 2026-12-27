@@ -286,7 +286,19 @@ struct setup_ops< device_csr<real, Col, Ptr> > {
     template <class Backend>
     static std::shared_ptr<typename Backend::direct_solver>
     create_solver(std::shared_ptr<matrix> A, const typename Backend::params &bprm) {
-        return Backend::create_solver(A->to_host(), bprm);
+        return make_coarse<Backend>(A,bprm,0);
+    }
+
+    // Direct solvers may provide a native factory for this matrix type.
+    template<class B>
+    static auto make_coarse(std::shared_ptr<matrix> A,const typename B::params &p,int)
+        -> decltype(B::direct_solver::from_device(A,p)) {
+        return B::direct_solver::from_device(A,p);
+    }
+    template<class B>
+    static std::shared_ptr<typename B::direct_solver>
+    make_coarse(std::shared_ptr<matrix> A,const typename B::params &p,long) {
+        return B::create_solver(A->to_host(), p);
     }
 
     private:

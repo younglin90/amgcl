@@ -22,5 +22,10 @@ int main(int argc,char **argv) {
     comm.check(ok,"partition error");
     double sums[]={double(c.size()),double(comm.rank)};
     dot.sum(sums,2);
+    mpi::hierarchical_inner_product split(comm,comm.rank/2);
+    double count=double(c.size());
+    split.sum(&count,1);
+    const double squared=split(v,v);
+    comm.check(count==6 && squared==91,"hierarchical reduction failed");
     return !(dot(v,v)==91 && sums[0]==6 && sums[1]==comm.size*(comm.size-1)/2);
 }

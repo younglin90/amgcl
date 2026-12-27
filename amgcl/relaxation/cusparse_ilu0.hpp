@@ -70,14 +70,19 @@ struct cusparse_ilu0 {
 #endif
     } prm;
 
+    template<class T> static const T* start(const T *p) { return p; }
+    template<class T> static auto start(const thrust::device_vector<T> &v) -> decltype(v.begin()) {
+        return v.begin();
+    }
+
     /// \copydoc amgcl::relaxation::damped_jacobi::damped_jacobi
     template <class Matrix>
     cusparse_ilu0( const Matrix &A, const params &prm, const typename Backend::params &bprm)
         : prm(prm), handle(bprm.cusparse_handle),
           n(backend::rows(A)), nnz(backend::nonzeros(A)),
-          ptr(A.ptr, A.ptr + n+1),
-          col(A.col, A.col + nnz),
-          val(A.val, A.val + nnz),
+          ptr(start(A.ptr), start(A.ptr) + n+1),
+          col(start(A.col), start(A.col) + nnz),
+          val(start(A.val), start(A.val) + nnz),
           y(n)
     {
         // LU decomposition

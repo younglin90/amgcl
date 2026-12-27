@@ -12,6 +12,8 @@
 #include <amgcl/coarsening/smoothed_aggregation.hpp>
 #include <amgcl/relaxation/ilu0.hpp>
 #include <amgcl/solver/bicgstab.hpp>
+#include <amgcl/solver/cg.hpp>
+#include <type_traits>
 #include <amgcl/make_solver.hpp>
 #include <amgcl/solver/detail/scaled_norm.hpp>
 
@@ -69,6 +71,19 @@ struct pressure {
 
     static result solve(const matrix &A, const std::vector<double> &b,
             std::vector<double> &x, const params &p) {
+        return dispatch<false>(A,b,x,p);
+    }
+
+    // Opt-in for SPD problems with a fixed SPD preconditioner.
+    static result solve_cg(const matrix &A, const std::vector<double> &b,
+            std::vector<double> &x, const params &p) {
+        precondition(!p.mixed,"pressure CG requires FP64");
+        return dispatch<true>(A,b,x,p);
+    }
+private:
+    template<bool CG>
+    static result dispatch(const matrix &A, const std::vector<double> &b,
+            std::vector<double> &x, const params &p) {
         precondition(A.nrows == A.ncols && A.nrows == b.size() && !b.empty(),
                 "pressure: invalid dimensions");
         precondition(p.tol > 0 && p.tol < 1 && p.maxiter > 0, "pressure: invalid tolerance or budget");
@@ -76,18 +91,18 @@ struct pressure {
         for(size_t j = 0; j < A.nnz; ++j)
             precondition(A.col[j] >= 0 && A.col[j] < n, "pressure: column out of range");
         if (p.compact && n <= (std::numeric_limits<int32_t>::max)())
-            return run<int32_t>(A,b,x,p);
-        return run<ptrdiff_t>(A,b,x,p);
+            return run<CG,int32_t>(A,b,x,p);
+        return run<CG,ptrdiff_t>(A,b,x,p);
     }
 
-private:
-    template<class V, class I>
-    static unsigned correction(const backend::crs<double,I,ptrdiff_t> &A,
+    template<bool CG,class V, class I>
+    static unsigned correction(const std::shared_ptr<backend::crs<double,I,ptrdiff_t>> &owner,
             const backend::numa_vector<double> &r, backend::numa_vector<double> &dx,
             const params &p, unsigned budget, double tol) {
         typedef backend::builtin<V,I,ptrdiff_t> B;
+        using Outer=backend::builtin<double,I,ptrdiff_t>;
         typedef make_solver<amg<B,coarsening::smoothed_aggregation,relaxation::ilu0>,
-            bicgstab<backend::builtin<double,I,ptrdiff_t> > > Solver;
+            typename std::conditional<CG,cg<Outer>,bicgstab<Outer>>::type> Solver;
         typename Solver::params q;
         q.solver.maxiter = budget;
         q.solver.tol = tol;
@@ -95,40 +110,49 @@ private:
         q.precond.rows_per_thread = p.rows_per_thread;
         q.precond.coarsening.estimate_spectral_radius = true;
         q.precond.relax.damping_iters = 12;
-        Solver S(A,q);
+        if (!CG) {
+            Solver S(*owner,q);
+            backend::clear(dx);
+            return static_cast<unsigned>(std::get<0>(S(*owner,r,dx)));
+        }
+        Solver S(owner,q);
         backend::clear(dx);
-        return static_cast<unsigned>(std::get<0>(S(A,r,dx)));
+        return static_cast<unsigned>(std::get<0>(S(*owner,r,dx)));
     }
 
-    template<class I>
+    template<bool CG,class I>
     static result run(const matrix &A, const std::vector<double> &b,
             std::vector<double> &x, const params &p) {
         const ptrdiff_t n = A.nrows;
-        const auto perm = order(A,p.color_block);
-        std::vector<I> inverse(n);
-        backend::crs<double,I,ptrdiff_t> H;
+        const bool reorder=!CG || p.color_block;
+        const auto perm = reorder ? order(A,p.color_block) : std::vector<ptrdiff_t>();
+        std::vector<I> inverse(reorder ? n : 0);
+        auto owner=std::make_shared<backend::crs<double,I,ptrdiff_t>>();
+        auto &H=*owner;
         H.set_size(n,n);
         H.ptr[0] = 0;
         for(ptrdiff_t i = 0; i < n; ++i) {
-            const ptrdiff_t k = perm[i];
-            inverse[k] = static_cast<I>(i);
+            const ptrdiff_t k = reorder ? perm[i] : i;
+            if (reorder) inverse[k] = static_cast<I>(i);
             H.ptr[i+1] = H.ptr[i] + A.ptr[k+1] - A.ptr[k];
         }
         H.set_nonzeros(A.nnz);
         backend::numa_vector<double> f(n,false), r(n,false), dx(n,false), y(n,false);
+        int unsorted=0;
         // First touch CSR storage and work vectors on the owning threads.
-#pragma omp parallel for schedule(static)
+#pragma omp parallel for schedule(static) reduction(|:unsorted)
         for(ptrdiff_t i = 0; i < n; ++i) {
-            const ptrdiff_t k = perm[i];
+            const ptrdiff_t k = reorder ? perm[i] : i;
             f[i] = r[i] = b[k];
             y[i] = dx[i] = 0;
             ptrdiff_t z = H.ptr[i];
             for(ptrdiff_t j = A.ptr[k]; j < A.ptr[k+1]; ++j, ++z) {
-                H.col[z] = inverse[A.col[j]];
+                H.col[z] = reorder ? inverse[A.col[j]] : static_cast<I>(A.col[j]);
                 H.val[z] = A.val[j];
+                if (CG && j>A.ptr[k] && A.col[j]<A.col[j-1]) unsorted=1;
             }
         }
-        backend::sort_rows(H);
+        if (reorder || unsorted) backend::sort_rows(H);
         const double norm = detail::scaled_norm(f);
         precondition(std::isfinite(norm), "pressure: invalid RHS norm");
         result out;
@@ -151,11 +175,11 @@ private:
             const unsigned budget = p.maxiter/2;
             try {
                 const unsigned probe=p.mixed_probe ? (std::min)(budget,p.mixed_probe) : budget;
-                out.iterations = correction<float>(H,r,dx,p,probe,p.tol);
+                out.iterations = correction<false,float>(owner,r,dx,p,probe,p.tol);
                 backend::copy(dx,y);
                 out.residual = check();
                 if (probe<budget && out.residual>p.tol && out.residual<p.mixed_progress) {
-                    out.iterations+=correction<float>(H,r,dx,p,budget-probe,p.tol/out.residual);
+                    out.iterations+=correction<false,float>(owner,r,dx,p,budget-probe,p.tol/out.residual);
                     backend::axpby(1.,dx,1.,y);
                     out.residual=check();
                 }
@@ -173,14 +197,14 @@ private:
             out.fallback = out.residual > p.tol;
         }
         if (out.residual > p.tol) {
-            out.iterations += correction<double>(H,r,dx,p,p.maxiter-out.iterations,
+            out.iterations += correction<CG,double>(owner,r,dx,p,p.maxiter-out.iterations,
                     (std::min)(0.5,p.tol/out.residual));
             backend::axpby(1.,dx,1.,y);
             out.residual = check();
         }
         x.resize(n);
 #pragma omp parallel for schedule(static)
-        for(ptrdiff_t i = 0; i < n; ++i) x[perm[i]] = scale*y[i];
+        for(ptrdiff_t i = 0; i < n; ++i) x[reorder ? perm[i] : i] = scale*y[i];
         return out;
     }
 };

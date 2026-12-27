@@ -42,14 +42,14 @@ int main(int argc,char **argv) {
     std::vector<double> b(n),x(n),r(n);
     for(ptrdiff_t i=0;i<n;++i) x[i]=1+std::sin(.013*i);
     amgcl::backend::spmv(1.,A,x,0.,b);
-    for(int mode : {-2,0,4,-1}) {
+    for(int mode : {-2,0,4,-1,-3}) {
         P::params p;
         p.color_block=(std::max)(0,mode);
         p.compact=mode!=-2;
         p.mixed=mode==-1;
         p.rows_per_thread=mode==-2?0:4096;
         auto start=clock::now();
-        auto result=P::solve(A,b,x,p);
+        auto result=mode==-3 ? P::solve_cg(A,b,x,p) : P::solve(A,b,x,p);
         double seconds=std::chrono::duration<double>(clock::now()-start).count();
         amgcl::backend::residual(b,A,x,r);
         double rel=std::sqrt(amgcl::backend::inner_product(r,r)/amgcl::backend::inner_product(b,b));
