@@ -1,0 +1,227 @@
+#ifndef AMGCL_BACKEND_HOST_BATCH_HPP
+#define AMGCL_BACKEND_HOST_BATCH_HPP
+
+#include <amgcl/backend/builtin.hpp>
+#include <amgcl/relaxation/detail/level_schedule.hpp>
+#include <algorithm>
+#include <cmath>
+#include <memory>
+#include <type_traits>
+#include <vector>
+
+namespace amgcl { namespace backend {
+
+/// Independent dense RHS lanes, interleaved by row. Supply immutable CSR.
+/// K is a small compile-time width, typically 4 or 8 in FP64.
+template<unsigned K, class T=double, class Col=ptrdiff_t, class Ptr=ptrdiff_t>
+struct host_batch {
+    static_assert(K && std::is_floating_point<T>::value, "expected positive real batch width");
+    using matrix=crs<T,Col,Ptr>;
+    using vector=std::vector<T>;
+
+    // An approximate number of matrix terms times RHS count per worker.
+    explicit host_batch(size_t grain=32768) : grain(grain) {
+        precondition(grain>0,"empty host batch grain");
+    }
+
+    void product(const matrix &A,const vector &x,vector &y,T alpha=1,T beta=0) const {
+        precondition(&x!=&y && fits(x,A.ncols) && fits(y,A.nrows),"invalid batch product");
+        rows(A,[&](size_t i) {
+            T s[K]={};
+            accumulate(A,i,x.data(),s);
+#pragma omp simd
+            for (unsigned k=0;k<K;++k)
+                y[K*i+k]=alpha*s[k]+(beta==0 ? T(0) : beta*y[K*i+k]);
+        });
+    }
+
+    void residual(const matrix &A,const vector &b,const vector &x,vector &r) const {
+        precondition(&x!=&r && fits(x,A.ncols) && fits(b,A.nrows) &&
+                fits(r,A.nrows),"invalid batch residual");
+        rows(A,[&](size_t i) {
+            T s[K]={};
+            accumulate(A,i,x.data(),s);
+#pragma omp simd
+            for (unsigned k=0;k<K;++k) r[K*i+k]=b[K*i+k]-s[k];
+        });
+    }
+
+    /// inv contains one inverse diagonal per matrix row, not per RHS lane.
+    /// The caller supplies a separate scratch vector of the same size as x.
+    void jacobi(const matrix &A,const vector &inv,const vector &b,vector &x,
+                vector &tmp,unsigned steps,T omega) const {
+        precondition(A.nrows==A.ncols && fits(b,A.nrows) && x.size()==b.size() &&
+                tmp.size()==b.size() && inv.size()==A.nrows && &x!=&b && &x!=&tmp &&
+                &b!=&tmp && &x!=&inv && &tmp!=&inv && std::isfinite(omega),
+                "invalid batch Jacobi");
+        if (!steps || !A.nrows) return;
+        team(work(A),[&](int id,int nt) {
+            const size_t beg=boundary(A,id,nt), end=boundary(A,id+1,nt);
+            T *in=x.data(), *out=tmp.data();
+            for (unsigned j=0;j<steps;++j) {
+                for (size_t i=beg;i<end;++i) {
+                    T s[K]={};
+                    accumulate(A,i,in,s);
+                    const T d=omega*inv[i];
+#pragma omp simd
+                    for (unsigned k=0;k<K;++k)
+                        out[K*i+k]=in[K*i+k]+d*(b[K*i+k]-s[k]);
+                }
+                std::swap(in,out);
+                if (nt>1 && j+1<steps) {
+#pragma omp barrier
+                }
+            }
+        });
+        if (steps%2) x.swap(tmp);
+    }
+
+    /// In-place application of existing strict lower/upper factors and
+    /// inverse upper diagonal. Factors must outlive this schedule.
+    class triangular {
+        using levels=amgcl::relaxation::detail::level_schedule;
+        const matrix &L, &U;
+        const vector &D;
+        std::unique_ptr<levels> forward, backward;
+        int threads;
+
+        static const matrix& check(const matrix &A,bool lower) {
+            precondition(A.nrows==A.ncols && A.nrows>0,"invalid triangular shape");
+            for (size_t i=0;i<A.nrows;++i)
+                for (auto j=A.ptr[i]; j<A.ptr[i+1]; ++j) {
+                    const size_t c=A.col[j];
+                    precondition(c<A.nrows && (lower ? c<i : c>i),
+                            "expected strict triangular factors");
+                }
+            return A;
+        }
+
+        void row(const matrix &A,size_t i,T *x,bool lower) const {
+            T *dst=x+K*i;
+            for (auto j=A.ptr[i]; j<A.ptr[i+1]; ++j) {
+                const T a=A.val[j], *src=x+K*size_t(A.col[j]);
+#pragma omp simd
+                for (unsigned k=0;k<K;++k) dst[k]-=a*src[k];
+            }
+            if (!lower) {
+#pragma omp simd
+                for (unsigned k=0;k<K;++k) dst[k]*=D[i];
+            }
+        }
+
+        void sweep(const matrix &A,const levels &schedule,T *x,
+                bool lower,int id,int nt) const {
+            for (ptrdiff_t l=0;l<schedule.size();++l) {
+                auto range=schedule.split(l,id,nt);
+                for (auto p=range.first;p<range.second;++p) {
+                    auto block=schedule[p];
+                    for (ptrdiff_t j=0;j<block.second;++j)
+                        row(A,block.first+(lower ? j : block.second-1-j),x,lower);
+                }
+#pragma omp barrier
+            }
+        }
+
+    public:
+        triangular(const matrix &lower,const matrix &upper,const vector &inv,
+                   size_t grain=32768)
+            : L(check(lower,true)), U(check(upper,false)), D(inv), threads(1)
+        {
+            precondition(grain && L.nrows==U.nrows && D.size()==L.nrows,
+                    "invalid batch factors");
+            threads=host_batch(grain).workers(work(L)+work(U));
+            if (threads>1) {
+                forward.reset(new levels(L,true,threads));
+                backward.reset(new levels(U,false,threads));
+                if (!forward->pays_off(work(L),threads) ||
+                        !backward->pays_off(work(U),threads)) {
+                    threads=1;
+                    forward.reset();
+                    backward.reset();
+                } else {
+                    forward->balance(L);
+                    backward->balance(U);
+                }
+            }
+        }
+
+        int team_size() const { return threads; }
+
+        void solve(vector &x) const {
+            precondition(&x!=&D && fits(x,L.nrows),"invalid triangular RHS");
+            if (threads==1 || available()==1) {
+                for (size_t i=0;i<L.nrows;++i) row(L,i,x.data(),true);
+                for (size_t i=U.nrows;i-->0;) row(U,i,x.data(),false);
+            } else {
+#ifdef _OPENMP
+                int nt=(std::min)(threads,available());
+#pragma omp parallel num_threads(nt)
+                {
+                    const int id=omp_get_thread_num(), count=omp_get_num_threads();
+                    sweep(L,*forward,x.data(),true,id,count);
+                    sweep(U,*backward,x.data(),false,id,count);
+                }
+#endif
+            }
+        }
+    };
+
+private:
+    size_t grain;
+    static bool fits(const vector &x,size_t n) {
+        return x.size()%K==0 && x.size()/K==n;
+    }
+    static double work(const matrix &A) {return K*(double(A.nrows)+A.nnz);}
+    static int available() {
+#ifdef _OPENMP
+        return omp_in_parallel() ? 1 : omp_get_max_threads();
+#else
+        return 1;
+#endif
+    }
+    int workers(double cost) const {
+        return int((std::max)(1.,(std::min)(double(available()),cost/grain)));
+    }
+    template<class F>
+    void team(double cost,F body) const {
+#ifdef _OPENMP
+        int nt=workers(cost);
+        if (nt>1) {
+#pragma omp parallel num_threads(nt)
+            { body(omp_get_thread_num(),omp_get_num_threads()); }
+            return;
+        }
+#endif
+        body(0,1);
+    }
+    static size_t boundary(const matrix &A,int id,int nt) {
+        if (!id) return 0;
+        if (id==nt) return A.nrows;
+        const size_t total=A.nrows+A.nnz;
+        const size_t aim=(total/nt)*id+(total%nt)*id/nt;
+        size_t lo=0,hi=A.nrows;
+        while (lo<hi) {
+            const auto i=lo+(hi-lo)/2;
+            if (size_t(A.ptr[i])+i<aim) lo=i+1;
+            else hi=i;
+        }
+        return lo;
+    }
+    template<class F>
+    void rows(const matrix &A,F body) const {
+        team(work(A),[&](int id,int nt) {
+            auto end=boundary(A,id+1,nt);
+            for (auto i=boundary(A,id,nt);i<end;++i) body(i);
+        });
+    }
+    static void accumulate(const matrix &A,size_t i,const T *x,T *s) {
+        for (auto j=A.ptr[i];j<A.ptr[i+1];++j) {
+            const T a=A.val[j], *src=x+K*size_t(A.col[j]);
+#pragma omp simd
+            for (unsigned k=0;k<K;++k) s[k]+=a*src[k];
+        }
+    }
+};
+
+}}
+#endif

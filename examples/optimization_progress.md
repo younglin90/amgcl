@@ -11,9 +11,9 @@ does not count as a pass.
 | 2 | Benchmark controls and host interference | In progress | mpi_bench_host.py records pinning and guest steal. Two unit tests and noncontiguous affinity check passed. NUMA unavailable. |
 | 3 | Halo and interior SpMV overlap | In progress | Existing local SpMV overlaps exchange. Direct receive path tested on 1/2/4/8. Progress experiments pending. |
 | 4 | Halo packing and message aggregation | In progress | Optional direct builtin receive. Point-to-point and neighbor tests passed. Mixed timings, default unchanged. |
-| 5 | Wait and synchronization reduction | In progress | Wait instrumentation available. Synchronization audit pending. |
-| 6 | Global reduction fusion | In progress | Pipelined CG startup fusion under evaluation. |
-| 7 | Pipelined CG | In progress | Pipelined CG regression test pending. |
+| 5 | Wait and synchronization reduction | In progress | Shared host path uses one nonblocking barrier. Wait time analysis pending. |
+| 6 | Global reduction fusion | Local trial | Pipelined CG fuses startup norms. 256x256 grid passed on 1/2/4/8. Timings variable. |
+| 7 | Pipelined CG | Local trial | Poisson CG true relative residual below 9.67e-9 across 1/2/4/8. CFD comparison pending. |
 | 8 | Pipelined BiCGStab | In progress | 1M transport 24 iterations on 1/2/4/8. Four-rank regression. See mpi_transport.md. |
 | 9 | Active coarse communicators | In progress | Cost merge with active communicators passed 1/2/4/8 smoke. CFD speed open. |
 | 10 | Cost-aware rank merging | In progress | Opt-in message and value cost model. See mpi_cost_merge.md. |
@@ -24,30 +24,30 @@ does not count as a pass.
 | 15 | Adaptive damping | In progress | No default switch after cfd1 comparison. Adaptive selection open. |
 | 16 | Overlapping Schwarz | In progress | Restricted and summed one-layer ILU corrections, Thomas reference tests passed. |
 | 17 | Selective overlap | In progress | Strong coupling selection and asymmetric overlap tested. Large timing pending. |
-| 18 | Adaptive pivot repair | Open |  |
-| 19 | Coarse correction | Open |  |
-| 20 | Coarse solver selection | Open |  |
-| 21 | Operator complexity | Open |  |
-| 22 | Interpolation sparsification | Open |  |
-| 23 | Adaptive smoothing | Open |  |
-| 24 | Cycle choice | Open |  |
+| 18 | Adaptive pivot repair | Local trial | Optional scale-dependent SPD pivot floor. FP32/64 CG at three scales, OMP 1/4 passed. Larger tests open. |
+| 19 | Coarse correction | Local trial | Pressure tuner compares V, limited W and K coarse corrections. |
+| 20 | Coarse solver selection | Local trial | Direct vs smoother tested on 1024-row pressure grid. |
+| 21 | Operator complexity | Local trial | Operator complexity and rejection tested. See pressure_tuner.md. |
+| 22 | Interpolation sparsification | Local trial | Constant-preserving interpolation drop tested, 5840 to 5548 transfer entries. |
+| 23 | Adaptive smoothing | Local trial | One and two sweeps compared. Per-level adaptation pending. |
+| 24 | Cycle choice | Local trial | Pilot calibration on 45 small solves passed. End-to-end impact open. |
 | 25 | Graph partitioning | In progress | Opt-in BFS and candidate comparison. External partitioners untested. |
 | 26 | Distributed reordering | In progress | Distributed permutation and inverse tested on 1/2/3/4/8 ranks. |
 | 27 | Dynamic repartitioning | In progress | Movement penalty and bounded search tested. Large CFD validation pending. |
 | 28 | Communication volume objective | In progress | 96-row interleaved path on eight ranks reduced halo from 190 to 14 entries. |
 | 29 | NUMA placement | In progress | NUMA detection with affinity fallback tested. Hardware binding unverified. |
-| 30 | Cache-aware ordering | Open |  |
-| 31 | SpMV bandwidth | Open |  |
+| 30 | Cache-aware ordering | In progress | Optional cache-scored BFS / reverse ordering. Large performance pending. |
+| 31 | SpMV bandwidth | In progress | Batched eight-RHS SpMV smoke. See host_batch.md. |
 | 32 | Local index compression | In progress | Checked local narrowing and storage donation tests passed. Slower 10M total, opt-in only. |
-| 33 | Vector fusion | Open |  |
-| 34 | RAP workspace reuse | Open |  |
+| 33 | Vector fusion | In progress | Fused residual and norm checked on 500k rows at 1/4 threads. Timing variable. |
+| 34 | RAP workspace reuse | In progress | Cached AP/RAP compared with full product on six coefficient sets, 500k rows. |
 | 35 | MPI and OpenMP tuning | In progress | cfd1, four workers, forward/reverse 1x4, 2x2 and 4x1. See mpi_transport.md. |
-| 36 | OpenMP team reuse | Open |  |
-| 37 | Triangular solve scheduling | Open |  |
-| 38 | Small-level serial dispatch | Open |  |
-| 39 | SIMD | Open |  |
-| 40 | Thread load balancing | Open |  |
-| 41 | Shared memory halo | Open |  |
+| 36 | OpenMP team reuse | In progress | Team reuse in batched Jacobi. Single-RHS measurements pending. |
+| 37 | Triangular solve scheduling | In progress | Batched triangular solve with level schedule tested. Scaling pending. |
+| 38 | Small-level serial dispatch | In progress | Small batch serial dispatch. Hierarchy tuning pending. |
+| 39 | SIMD | In progress | Interleaved SIMD lanes, eight RHS. Single-vector optimization pending. |
+| 40 | Thread load balancing | In progress | Weighted thread partition tested including dynamic teams. Timing pending. |
+| 41 | Shared memory halo | In progress | Opt-in shared windows, MPI fallback, 1/2/4/8 passed. Multi-node untested. |
 | 42 | CPU topology | In progress | Three layout unit checks and affinity fallback passed. No physical topology visible. |
 | 43 | GPU AMG setup | Open | GPU hardware required |
 | 44 | GPU sparse formats | Open | GPU hardware required |
@@ -59,11 +59,29 @@ does not count as a pass.
 | 50 | GPU coarse placement | Open | GPU hardware required |
 | 51 | Level precision | In progress | Prototype under development. Physical GPU required. |
 | 52 | Residual-triggered precision recovery | In progress | Prototype under development. Physical GPU required. |
-| 53 | Hierarchy reuse | In progress | Sequence reuse audit in progress. |
-| 54 | Partial rebuild | In progress | Partial update implementation in progress. |
-| 55 | Warm starts and recycling | In progress | Reprojection implementation in progress. |
+| 53 | Hierarchy reuse | In progress | Bounded lagged refresh tested on repeated updates. See cfd_sequence.md. |
+| 54 | Partial rebuild | In progress | Fine-only rebuild and cumulative drift checks passed. Production updates pending. |
+| 55 | Warm starts and recycling | In progress | Reprojection reduced five-solve total from five to two iterations on 100k rows. |
 | 56 | Nonsymmetric CFD | In progress | Manufactured nonsymmetric upwind transient problem. Production CFD validation pending. |
-| 57 | Coupled flow systems | Open |  |
+| 57 | Coupled flow systems | In progress | Manufactured three-variable flow, 6912 DOF, four preconditioners passed. See coupled_flow.md. |
 | 58 | Million to ten-million row systems | In progress | 1M and 10M numerical tests passed. See mpi_transport.md for timing limits. |
-| 59 | Multi-node 16/32/64 ranks | Open | Multiple physical hosts required |
+| 59 | Multi-node 16/32/64 ranks | Local trial | Host-aware benchmark under development. Multiple physical hosts required. |
 | 60 | CI regression checks | In progress | Five unit tests passed. CPU and MPI same-binary smoke passed. Hosted CI pending. |
+
+## Reproduction and outstanding checks
+
+Use test_reuse_kernels --timing to compare six Galerkin updates and residual
+norms on 500,000 rows. The uncached and cached paths are run in ABBA order.
+Independent stencil formulas check every updated coarse-matrix value, residual
+and norm. With one thread the full-product pair took 0.910/0.274 s versus
+0.140/0.129 s for reuse. Four-thread observations were 0.568/0.450 versus
+0.531/0.145 s. Fused norms took 0.027/0.030 versus 0.072/0.028 s with one
+thread and 0.046/0.037 versus 0.075/0.035 s with four. These are kernel
+timings on a shared VM, with substantial variance.
+
+The CPU and MPI checks in tests/pressure_regression.py used six pairs per
+grid against 7c4255a. Solver iterations agreed on cube (4 CPU, 8 MPI) and
+duct (4 CPU, 9 MPI). Timing was inconclusive in all four comparisons, with
+relative MAD between 27% and 50%. Recheck on isolated workers. The candidate
+was built before the SPD pivot floor experiment. Preserve the baseline SHA
+and rebuild after header changes.

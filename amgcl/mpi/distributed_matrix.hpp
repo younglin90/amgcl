@@ -41,6 +41,9 @@ THE SOFTWARE.
 #include <amgcl/util.hpp>
 #include <amgcl/mpi/util.hpp>
 #include <amgcl/mpi/detail/column_index.hpp>
+#ifdef AMGCL_MPI_SHARED_HALO
+#  include <amgcl/mpi/detail/shared_halo.hpp>
+#endif
 
 /**
  * \file   amgcl/mpi/distributed_matrix.hpp
@@ -460,6 +463,23 @@ class comm_pattern {
             }
         }
 
+#ifdef AMGCL_MPI_SHARED_HALO
+        /// Collective, once after move_to_backend() and before starting exchanges.
+        void enable_shared_halo(int limit=0,
+                size_t byte_limit=(std::numeric_limits<size_t>::max)()) const {
+            static_assert(shared_supported, "shared halos require built-in real scalar vectors");
+            communicator c = comm;
+            const int min_limit = c.reduce(MPI_MIN, limit);
+            c.check(x_rem && !shared && limit>=0 && min_limit==limit,
+                    "shared halo requires backend storage, a fresh pattern and consistent group limit");
+            shared = std::make_shared<shared_type>(c, send, recv, limit, byte_limit);
+        }
+
+        size_t shared_send_count() const {
+            return shared ? shared->shared_sends() : 0;
+        }
+#endif
+
         /// Position (in recv.nbr) of the process that owns the remote column.
         int domain(ptrdiff_t col) const {
             return neighbor(idx->at(col));
@@ -509,6 +529,9 @@ class comm_pattern {
 
         template <class Vector>
         void start_exchange(const Vector &x) const {
+#ifdef AMGCL_MPI_SHARED_HALO
+            if (shared) return shared->start(x);
+#endif
             if (!requests.ready) init_requests();
 
 #if defined(AMGCL_GPU_AWARE_MPI) && defined(AMGCL_CUDA_ASYNC_HALO)
@@ -522,6 +545,14 @@ class comm_pattern {
         }
 
         void finish_exchange() const {
+#ifdef AMGCL_MPI_SHARED_HALO
+            if (shared) {
+                AMGCL_TIC("MPI Wait");
+                shared->finish(*x_rem);
+                AMGCL_TOC("MPI Wait");
+                return;
+            }
+#endif
             AMGCL_TIC("MPI Wait");
 #if defined(AMGCL_GPU_AWARE_MPI) && defined(AMGCL_CUDA_ASYNC_HALO)
             if (deferred) {
@@ -591,6 +622,13 @@ class comm_pattern {
         }
 
     private:
+#ifdef AMGCL_MPI_SHARED_HALO
+        static constexpr bool shared_supported = std::is_floating_point<rhs_type>::value &&
+            std::is_same<vector, backend::numa_vector<rhs_type>>::value;
+        using shared_type = typename std::conditional<shared_supported,
+              detail::shared_halo<rhs_type>, detail::no_shared_halo>::type;
+        mutable std::shared_ptr<shared_type> shared;
+#endif
         typedef typename Backend::gather Gather;
 
         static const int tag_set_comm = 1001;

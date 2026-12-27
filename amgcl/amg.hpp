@@ -325,6 +325,23 @@ class amg {
             rebuild(*M, bprm);
         }
 
+        /// Refresh the finest operator and relaxation only.
+        /**
+         * This intentionally leaves the coarse hierarchy and transfers frozen.
+         * Return false without modifying a single-level hierarchy. The caller
+         * must supply a compatible matrix and monitor true residuals.
+         */
+        bool rebuild_fine(std::shared_ptr<build_matrix> A,
+                          const backend_params &bprm = backend_params()) {
+            precondition(prm.allow_rebuild, "allow_rebuild is not set!");
+            precondition(A && backend::rows(*A) == backend::rows(system_matrix()) &&
+                    backend::cols(*A) == backend::rows(*A), "Invalid fine matrix");
+            if (levels.size() < 2) return false;
+            coarsening_type C(prm.coarsening);
+            levels.front().rebuild(A, C, prm, bprm, false);
+            return true;
+        }
+
         /// Performs single V-cycle for the given right-hand side and solution.
         /**
          * \param rhs Right-hand side vector.
@@ -491,7 +508,8 @@ class amg {
                     std::shared_ptr<build_matrix> A,
                     const coarsening_type &C,
                     const params &prm,
-                    const backend_params &bprm
+                    const backend_params &bprm,
+                    bool update_coarse = true
                     )
             {
                 if (this->A) {
@@ -514,7 +532,7 @@ class amg {
                     AMGCL_TOC("coarsest level");
                 }
 
-                if (bP && bR) {
+                if (update_coarse && bP && bR) {
                     AMGCL_TIC("coarse operator");
                     A = rebuild_coarse(C, *A, *bP, *bR, rap, 0);
                     AMGCL_TOC("coarse operator");

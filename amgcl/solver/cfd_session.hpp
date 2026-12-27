@@ -30,13 +30,17 @@ public:
         bool equilibrate = false, constant_nullspace = false, spd = true;
         bool fewer_reductions = false;
         bool adaptive_damping = false;
+        // Optional sequence policies. Bound drift against the last full setup.
+        double reuse_threshold = 0;
+        size_t partial_rows = 0;
+        bool retain_history = false;
     };
     struct result {
         unsigned iterations = 0, replacements = 0;
         double residual = 0;
         bool converged = false, recovered = false;
     };
-    enum update { reused, rebuilt, reset };
+    enum update { reused, rebuilt, reset, lagged, partial };
 
     explicit cfd_session(const pressure::matrix &A, const params &p=params())
       : cfg(p), n(A.nrows), krylov(n), r(n), dx(n), f(n), backup(n) {
@@ -44,6 +48,8 @@ public:
                 p.maxiter && p.restart && p.tol>0 && p.tol<1 && p.abstol>=0 &&
                 std::isfinite(p.abstol) && p.stagnation>0 && p.stagnation<=1 &&
                 p.shift>=0 && std::isfinite(p.shift) && p.rebuild_threshold>=0 &&
+                p.reuse_threshold>=0 && p.reuse_threshold<=p.rebuild_threshold &&
+                std::isfinite(p.reuse_threshold) &&
                 (!p.constant_nullspace || p.spd), "invalid CFD session options");
         krylov.prm.fewer_reductions=cfg.fewer_reductions;
         set_matrix(A);
@@ -54,11 +60,16 @@ public:
         precondition(A.nrows==n && A.ncols==n && A.ptr && A.ptr[0]==0 &&
                 size_t(A.ptr[n])==A.nnz, "invalid CSR shape");
         bool same=op && op->nnz==A.nnz && std::equal(A.ptr,A.ptr+n+1,op->ptr);
+        // A sequence of small updates must not bypass a full refresh forever.
+        const matrix *reference = anchor ? anchor.get() : op.get();
         double change=0;
+        bool identical=same;
+        size_t dirty_rows=0;
         vector d(n,1);
         for (size_t i=0;i<n;++i) {
             precondition(A.ptr[i]>=0 && A.ptr[i]<=A.ptr[i+1] &&
                     size_t(A.ptr[i+1])<=A.nnz,"invalid CSR offsets");
+            bool dirty=false;
             double diag=0, sum=0, mag=0;
             ptrdiff_t last=-1;
             for (ptrdiff_t j=A.ptr[i];j<A.ptr[i+1];++j) {
@@ -71,18 +82,34 @@ public:
                 mag+=std::abs(a);
                 if (same) {
                     if (op->col[j]!=c) same=false;
-                    else if (op->val[j]!=a)
-                        change=(std::max)(change,std::abs(a-op->val[j])/
-                                (std::max)(std::abs(a),std::abs(op->val[j])));
+                    else {
+                        identical = identical && op->val[j]==a;
+                        const double old = reference->val[j];
+                        if (old!=a) {
+                            dirty = true;
+                            change=(std::max)(change,std::abs(a-old)/
+                                    (std::max)(std::abs(a),std::abs(old)));
+                        }
+                    }
                 }
             }
+            dirty_rows += dirty;
             precondition(cfg.spd ? diag>0 : diag!=0,"missing or invalid diagonal");
             if (cfg.constant_nullspace)
                 precondition(std::abs(sum)<=1e-12*mag,"matrix does not annihilate constants");
             if (cfg.equilibrate) d[i]=1/std::sqrt(std::abs(diag));
         }
-        if (same && change==0 && pc && !stale) return reused;
+        if (same && identical && pc && !stale) return reused;
         auto next=std::make_shared<matrix>(A);
+        if (same && pc && !stale && !fine_changed &&
+                cfg.reuse_threshold>0 && change<=cfg.reuse_threshold) {
+            // Keep both the old preconditioner and its matching equilibration.
+            // Krylov SpMVs and final checks always use the current matrix.
+            if (!anchor) anchor = op;
+            op = next;
+            refresh_history();
+            return lagged;
+        }
         auto M=next;
         if (cfg.shift || cfg.equilibrate || cfg.constant_nullspace) {
             M=std::make_shared<matrix>(*next);
@@ -98,7 +125,15 @@ public:
         update action=reset;
         if (same && !stale && change<=cfg.rebuild_threshold && pc) {
             // In-place rebuild may fail after changing some levels.
-            try { pc->rebuild(M); action=rebuilt; }
+            try {
+                if (cfg.partial_rows && dirty_rows<=cfg.partial_rows &&
+                        pc->rebuild_fine(M)) {
+                    action=partial;
+                } else {
+                    pc->rebuild(M);
+                    action=rebuilt;
+                }
+            }
             catch (...) { pc.reset(); throw; }
         } else {
             typename hierarchy::params q;
@@ -111,9 +146,14 @@ public:
             pc.reset(new hierarchy(M,q));
         }
         stale=false;
+        fine_changed=action==partial;
+        if (fine_changed) {
+            if (!anchor) anchor=op;
+        } else anchor.reset();
         op=next;
         scaling.swap(d);
-        basis.clear();
+        if (action==reset) basis.clear();
+        else refresh_history();
         return action;
     }
 
@@ -141,6 +181,13 @@ public:
             backend::axpby(-a,v.c,1.,r);
         }
         double rel=basis.empty() ? 1 : verify(f,x,norm/scale);
+        if (cfg.retain_history && (!std::isfinite(rel) || rel>1)) {
+            // A numerically poor projection must never worsen a cold start.
+            basis.clear();
+            x.assign(n,0);
+            r=f;
+            rel=1;
+        }
         const double goal=(std::max)(cfg.tol,cfg.abstol/norm);
         bool use_gmres=cfg.algorithm==flexible;
         unsigned remaining=cfg.maxiter;
@@ -210,12 +257,15 @@ public:
     size_t bytes() const {
         return (pc ? pc->bytes() : 0) + krylov.bytes() + (gm ? gm->bytes() : 0)
             + n*sizeof(double)*(5+2*basis.size())
-            + (pc && op.get()!=pc->system_matrix_ptr().get() ? backend::bytes(*op) : 0);
+            + (pc && op.get()!=pc->system_matrix_ptr().get() ? backend::bytes(*op) : 0)
+            + (anchor && (!pc || anchor.get()!=pc->system_matrix_ptr().get())
+                    ? backend::bytes(*anchor) : 0);
     }
 private:
     params cfg;
     size_t n;
-    std::shared_ptr<matrix> op;
+    std::shared_ptr<matrix> op, anchor;
+    bool fine_changed=false;
     std::unique_ptr<hierarchy> pc;
     bicgstab<B> krylov;
     std::unique_ptr<fgmres<B>> gm;
@@ -236,6 +286,13 @@ private:
     double verify(const vector &b,const vector &x,double norm) {
         backend::residual(b,*op,x,r);
         return detail::scaled_norm(r)/norm;
+    }
+    void refresh_history() {
+        if (!cfg.retain_history) { basis.clear(); return; }
+        // Recompute A*U and orthogonalize against the new operator.
+        std::deque<pair> previous;
+        previous.swap(basis);
+        for (const auto &v : previous) remember(v.u);
     }
     void remember(const vector &x) {
         pair v{x,vector(n)};
