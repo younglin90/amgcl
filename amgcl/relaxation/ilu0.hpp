@@ -111,7 +111,8 @@ struct ilu0 {
 
     /// \copydoc amgcl::relaxation::damped_jacobi::damped_jacobi
     template <class Matrix>
-    ilu0( const Matrix &A, const params &prm, const typename Backend::params &bprm)
+    ilu0( const Matrix &A, const params &prm, const typename Backend::params &bprm,
+            bool shift_diagonal = false, scalar_type shift_factor = scalar_type(1.05))
       : prm(prm)
     {
         typedef typename backend::builtin<value_type, col_type, ptr_type>::matrix build_matrix;
@@ -146,11 +147,13 @@ struct ilu0 {
 
         {
             factorization<Matrix, build_matrix> F(A, *L, *U, *D);
+            F.shift = shift_diagonal;
+            F.shift_factor = shift_factor;
             F.run(prm.balance_setup);
 
             // An SPD operator may have indefinite incomplete factors. Retry
             // only the factorization, leaving A and coarse operators intact.
-            if (prm.adaptive_damping && prm.damping_iters &&
+            if (!shift_diagonal && prm.adaptive_damping && prm.damping_iters &&
                     invalid_pivot(*D, std::is_floating_point<value_type>())) {
                 F.shift = true;
                 F.run(prm.balance_setup);
@@ -312,6 +315,7 @@ struct ilu0 {
         template <class Matrix, class build_matrix>
         struct factorization {
             bool shift = false;
+            scalar_type shift_factor = scalar_type(1.05);
             const Matrix &A;
             build_matrix &L;
             build_matrix &U;
@@ -412,7 +416,7 @@ struct ilu0 {
                         ++Lhead;
                     } else if (c == i) {
                         D[i] = A.val[j];
-                        if (shift) D[i] = D[i] * scalar_type(1.05);
+                        if (shift) D[i] = D[i] * shift_factor;
                     } else {
                         U.col[Uhead] = c;
                         U.val[Uhead] = A.val[j];

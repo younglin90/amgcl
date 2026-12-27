@@ -82,13 +82,39 @@ struct spd_ilu0 {
         }
         shorten(p,0);
         try {
-            local = std::make_shared<Local>(*A.local(), p, bprm);
+            // Prefer less perturbation on distributed blocks. Retain
+            // the full shift if the smaller one cannot repair the pivots.
+            if (A.comm().size > 1 && p.adaptive_damping) {
+                try {
+                    local = std::make_shared<Local>(*A.local(), p, bprm, false, 1.025);
+                } catch (const std::runtime_error&) {
+                    local = std::make_shared<Local>(*A.local(), p, bprm, true);
+                }
+            } else {
+                local = std::make_shared<Local>(*A.local(), p, bprm);
+            }
+            // Positive pivots alone do not exclude a nearly singular block.
+            // Retry with the same diagonal shift used for indefinite factors.
+            if (A.comm().size > 1 && p.adaptive_damping && local->prm.damping < 0.5 * p.damping) {
+                auto retry = std::make_shared<Local>(*A.local(), p, bprm, true, 1.025);
+                if (retry->prm.damping > local->prm.damping) local.swap(retry);
+            }
         } catch (const std::runtime_error&) {
             // All ranks must participate before reporting setup failure.
         }
         double d = A.comm().reduce(MPI_MIN, local ? double(local->prm.damping) : -1.0);
         amgcl::precondition(d>0, "MPI SPD ILU setup failed on at least one rank");
-        // The fixed block-diagonal correction can use different positive scales.
+        // The local spectral probes omit interface couplings. On heavily
+        // cut levels with a strong mode, reserve an additional stability
+        // margin while keeping the correction fixed throughout CG.
+        // Branch on collective information even if local settings differ.
+        if (A.comm().size > 1 && d < 0.8) {
+            const auto remote = A.comm().reduce(MPI_SUM, ptrdiff_t(A.remote()->nnz));
+            const double cut = double(remote) / (std::max)(ptrdiff_t(1), ptrdiff_t(A.glob_nonzeros()));
+            // Use a larger margin for a single interface between two blocks.
+            const double threshold = A.comm().size == 2 ? 0.03 : 0.02;
+            if (p.adaptive_damping && cut > threshold) local->prm.damping *= 0.8;
+        }
     }
     template<class... Args> void apply_pre(Args&&... args) const {
         local->apply_pre(std::forward<Args>(args)...);
