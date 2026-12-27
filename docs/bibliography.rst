@@ -38,6 +38,7 @@ Bibliography
 .. [PaSa75] Paige, Christopher C., and Michael A. Saunders. `Solution of sparse indefinite systems of linear equations <https://doi.org/10.1137/0712047>`_. SIAM Journal on Numerical Analysis 12.4 (1975): 617-629.
 .. [Saad03] Saad, Yousef. Iterative methods for sparse linear systems. Siam, 2003.
 .. [SaTu08] Sala, Marzio, and Raymond S. Tuminaro. `A new Petrov-Galerkin smoothed aggregation preconditioner for nonsymmetric linear systems <https://doi.org/10.1137/060659545>`_. SIAM Journal on Scientific Computing 31.1 (2008): 143-166.
+.. [SiTS26] Siefert, C. M., Tuminaro, R. S., & Sunderland, D. J. (2026). `Improving smoothed aggregation AMG robustness on stretched mesh applications <https://arxiv.org/abs/2601.20119>`_. arXiv:2601.20119.
 .. [SlDi93] Sleijpen, Gerard LG, and Diederik R. Fokkema. "BiCGstab (l) for linear equations involving unsymmetric matrices with complex spectrum." Electronic Transactions on Numerical Analysis 1.11 (1993): 2000.
 .. [Stue07] Stüben, Klaus, et al. `Algebraic multigrid methods (AMG) for the efficient solution of fully implicit formulations in reservoir simulation <https://doi.org/10.2118/105832-MS>`_. SPE Reservoir Simulation Symposium. Society of Petroleum Engineers, 2007.
 .. [Stue99] Stüben, Klaus. Algebraic multigrid (AMG): an introduction with applications. GMD-Forschungszentrum Informationstechnik, 1999.

@@ -236,14 +236,16 @@ static void same_strength(const amgcl::mpi::communicator &comm, const problem<V>
     DM D(comm, p.rows(beg, end), end - beg);
 
     std::vector<char> plain;
-    for(bool symmetrize : {false, true}) {
+    for(int type : {0, 1, 2}) {
         amgcl::coarsening::pointwise_aggregates::params sprm;
-        sprm.symmetrize = symmetrize;
+        sprm.symmetrize = (type == 1);
+        sprm.eps_signed = (type == 2) ? 0.32f : 0;
         sprm.block_size = block_size;
         amgcl::coarsening::pointwise_aggregates s(G, sprm, 1);
 
         typename amgcl::mpi::coarsening::pmis<B>::params dprm;
-        dprm.symmetrize = symmetrize;
+        dprm.symmetrize = sprm.symmetrize;
+        dprm.eps_signed = sprm.eps_signed;
         dprm.block_size = block_size;
         amgcl::mpi::coarsening::pmis<B> d(D, dprm);
 
@@ -264,9 +266,64 @@ static void same_strength(const amgcl::mpi::communicator &comm, const problem<V>
             if (a != b) ++wrong;
         }
 
-        check(comm, wrong == 0, name + (symmetrize ? ", symmetrized strength" : ", strength"));
+        check(comm, wrong == 0, name + (type == 0 ? ", strength" :
+                    type == 1 ? ", symmetrized strength" : ", signed strength"));
         check(comm, plain != s.strong_connection, name + ": the option makes no difference");
         plain = s.strong_connection;
+    }
+}
+
+// Sums of the rows of the smoothed prolongation. When all of the strong neighbors
+// are aggregated, it is 1 - omega (row sum) / (diagonal of the filtered matrix).
+static void lumping(const amgcl::mpi::communicator &comm, const problem<double> &p, const std::string &name) {
+    typedef amgcl::mpi::distributed_matrix<Backend> DM;
+    typedef amgcl::mpi::coarsening::smoothed_aggregation<Backend> SA;
+
+    const ptrdiff_t beg = p.n * comm.rank / comm.size, end = p.n * (comm.rank + 1) / comm.size;
+
+    amgcl::backend::crs<double> G(p.rows(0, p.n));
+    DM D(comm, p.rows(beg, end), end - beg);
+
+    typename amgcl::coarsening::pointwise_aggregates::params aprm;
+    aprm.eps_strong = 0.3f;
+    aprm.symmetrize = true;
+    amgcl::coarsening::pointwise_aggregates s(G, aprm, 1);
+
+    for(bool distribute : {false, true}) {
+        typename SA::params prm;
+        prm.aggr.eps_strong = 0.3f;
+        prm.aggr.symmetrize = true;
+        prm.distributed_lumping = distribute;
+        SA C(prm);
+        auto P = std::get<0>(C.transfer_operators(D));
+
+        size_t wrong = 0, changed = 0;
+        for(ptrdiff_t i = beg; i < end; ++i) {
+            double dia = 0, dropped = 0, total = 0, sum = 0;
+            bool skip = false;
+            for(ptrdiff_t j = p.ptr[i]; j < p.ptr[i+1]; ++j) {
+                const ptrdiff_t c = p.col[j];
+                sum += p.val[j];
+                if (c == i) dia = p.val[j];
+                if (c == i || s.strong_connection[j]) {
+                    total += std::abs(p.val[j]);
+                    if (s.id[c] < 0) skip = true;
+                } else {
+                    dropped += p.val[j];
+                }
+            }
+            if (skip) continue;
+
+            const double d = distribute && dropped < 0 ? dia * (1 + dropped / total) : dia + dropped;
+            double r = 0;
+            for(auto a = P->local()->row_begin(i - beg); a; ++a) r += a.value();
+            for(auto a = P->remote()->row_begin(i - beg); a; ++a) r += a.value();
+            if (std::abs(r - (1 - 2.0 / 3 * sum / d)) > 1e-5) ++wrong;
+            if (dropped < 0) ++changed;
+        }
+
+        check(comm, wrong == 0, name + (distribute ? ", distributed lumping" : ", diagonal lumping"));
+        check(comm, comm.reduce(MPI_SUM, static_cast<ptrdiff_t>(changed)) > 100, name + ": nothing to lump");
     }
 }
 
@@ -374,25 +431,34 @@ int main(int argc, char *argv[]) {
         same_strength(comm, q, 2, name + ", pointwise");
     }
 
-    // Symmetrized strength of connection.
+    {
+        problem<double> p;
+        p.n = convection_diffusion(16, 1e4, true, p.ptr, p.col, p.val);
+        lumping(comm, p, "Pe = 1e4");
+    }
+
+    // Options for the strength of connection.
     for(double peclet : {10.0, 1e4}) {
         problem<double> p;
         p.n = convection_diffusion(24, peclet, true, p.ptr, p.col, p.val);
         auto A = p.rows(strip(p.n, comm.rank), strip(p.n, comm.rank + 1));
 
-        size_t iters[2];
-        for(bool symmetrize : {false, true}) {
+        size_t iters[4];
+        for(int type : {0, 1, 2, 3}) {
             ptree prm;
             prm.put("precond.coarse_enough", 50);
             prm.put("precond.allow_rebuild", true);
             prm.put("precond.coarsening.type", "smoothed_aggregation");
-            prm.put("precond.coarsening.aggr.symmetrize", symmetrize);
+            if (type == 1) prm.put("precond.coarsening.aggr.symmetrize", true);
+            if (type >= 2) prm.put("precond.coarsening.aggr.eps_signed", 0.32);
+            if (type == 3) prm.put("precond.coarsening.distributed_lumping", true);
             prm.put("precond.relax.type", "ilu0");
             prm.put("solver.type", "bicgstab");
-            iters[symmetrize] = solve<Backend>(comm, A, scaled(A, 2), prm,
-                    "Pe = " + std::to_string(peclet) + (symmetrize ? ", symmetrized strength" : ""), 40);
+            const char *name[] = {"", ", symmetrized strength", ", signed strength", ", signed strength, distributed lumping"};
+            iters[type] = solve<Backend>(comm, A, scaled(A, 2), prm, "Pe = " + std::to_string(peclet) + name[type], 40);
         }
         check(comm, iters[1] < iters[0], "symmetrized strength should help");
+        check(comm, iters[2] < iters[0], "signed strength should help");
     }
 
     // Same operators as in the shared memory.
