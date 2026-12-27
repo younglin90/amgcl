@@ -105,3 +105,67 @@ The SPD session at 095cfd5 failed setup on cfd2. Both columns here use
 the SPD pivot retry on setup failure. The other two SPD iteration counts
 were unchanged across revisions. These artificial changes exercise the
 update policy without reproducing a production transient simulation.
+
+## Time-dependent Taylor–Green pressure projection
+
+Build pressure_vortex, then run it with the number of cells per side,
+the step count and the number of previous solutions to store. The
+registered CTest cases run 64 8 0 and 64 8 3. The domain is periodic
+on [0,2 pi] squared. Let X=x-0.25t and Y=y-0.125t. The exact velocity
+at viscosity 0.01 is the sum of the drift (0.25,0.125) and
+exp(-0.02t) times (sin X cos Y, -cos X sin Y).
+
+An explicit Euler predictor uses centered advection and diffusion
+on staggered velocity faces. Each step forms a fresh pressure RHS from
+its divergence, solves with a constant nullspace and subtracts the
+pressure gradient. The same pressure operator is used throughout. Each
+step checks the original five-point pressure equation independently
+and measures the RMS divergence after correction. The analytical
+velocity is used only for initialization and the final error check.
+
+### Revision comparison
+
+GCC -O2 FP64 with passive OpenMP waiting. Use the same driver against
+7c4255a and 9721ffe. The time interval includes construction of the
+solver hierarchy, the flow steps and their checks. Mesh and CSR creation
+are excluded. Runs use the same final time with dt=0.15h. Only the linear
+algebra uses OpenMP. Each time is the mean of two runs in forward and
+reverse order. The time columns list baseline cold, current cold,
+baseline history 3 and current history 3. Iterations are summed over
+steps for cold and history 3. Each count matched across revisions.
+
+| Threads | Cells per side | Steps | Total iterations | Total s in the four modes | Relative velocity L2 error |
+|---|---:|---:|---:|---:|---:|
+| 1 | 64 | 8 | 40 / 25 | 0.0417 / 0.0332 / 0.0216 / 0.0215 | 9.11e-05 |
+| 1 | 128 | 16 | 80 / 54 | 0.2600 / 0.2251 / 0.1738 / 0.3298 | 4.13e-05 |
+| 1 | 256 | 32 | 224 / 138 | 3.5559 / 3.4378 / 2.3644 / 2.3681 | 2.02e-05 |
+| 4 | 64 | 8 | 40 / 25 | 0.1247 / 0.1889 / 0.2987 / 0.2774 | 9.11e-05 |
+| 4 | 128 | 16 | 80 / 54 | 0.8510 / 0.6017 / 0.6921 / 0.6171 | 4.13e-05 |
+| 4 | 256 | 32 | 224 / 138 | 5.6086 / 5.0796 / 3.8801 / 3.8306 | 2.02e-05 |
+
+Across 896 pressure solves the largest true relative pressure residual
+was 9.41e-9 or less and the maximum RMS divergence was below 1.38e-10.
+Velocity error fell with refinement. This is a combined time and space
+study. It does not isolate the spatial order. The runs used a shared VM
+with other activity during part of the four-thread series. They cannot
+establish regression-free timing.
+
+### History length on 9721ffe
+
+Two forward/reverse blocks per grid, median seconds over four samples
+for each history size. The columns within each cell use 0, 1, 2, 3.
+
+| Threads | Cells per side | Total iterations | Total s |
+|---|---:|---:|---:|
+| 1 | 64 | 40 / 35 / 31 / 25 | 0.0352 / 0.0236 / 0.0301 / 0.0201 |
+| 1 | 128 | 80 / 72 / 64 / 54 | 0.4145 / 0.2188 / 0.2076 / 0.1947 |
+| 4 | 64 | 40 / 35 / 31 / 25 | 0.1374 / 0.1529 / 0.1722 / 0.1480 |
+| 4 | 128 | 80 / 72 / 64 / 54 | 0.7641 / 0.7193 / 0.6270 / 0.6166 |
+
+On the 4096-cell four-thread case every nonempty history took longer
+than cold starts despite fewer iterations. Projection and two-pass
+orthogonalization add vector sweeps and inner products. At 16384 cells
+history 3 had the lowest observed median in this sweep. The history
+feature predates these revisions. This test adds a physical trajectory
+with feedback from prior steps, but does not validate a production case
+or a time-dependent matrix.

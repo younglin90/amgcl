@@ -61,12 +61,12 @@ does not count as a pass.
 | 52 | Residual-triggered precision recovery | Local trial | Residual-triggered fallback passed simulated checks. Real GPU verification pending. |
 | 53 | Hierarchy reuse | In progress | Lagged refresh tested on five SuiteSparse operators. See cfd_sequence.md. |
 | 54 | Partial rebuild | In progress | Three partial updates after one lagged step passed on five operators. Production updates pending. |
-| 55 | Warm starts and recycling | In progress | Retained history plus partial updates reduced cfd1 iterations from 248 to 143 and cfd2 from 341 to 253. Production loads pending. |
+| 55 | Warm starts and recycling | In progress | Retained history plus partial updates reduced cfd1 iterations from 248 to 143 and cfd2 from 341 to 253. Taylor–Green 256 by 256 reduced iterations from 224 to 138. Production loads pending. |
 | 56 | Nonsymmetric CFD | In progress | Five real operators with manufactured loads tested. See nonsymmetric_direct.md. Production CFD validation pending. |
 | 57 | Coupled flow systems | In progress | Manufactured three-variable flow, 6912 DOF, four preconditioners passed. Pivoted solves also passed on ex40 and Goodwin_127 with manufactured loads. See coupled_flow.md and nonsymmetric_direct.md. |
 | 58 | Million to ten-million row systems | In progress | 1M and 10M numerical tests passed. See mpi_transport.md for timing limits. |
 | 59 | Multi-node 16/32/64 ranks | In progress | Placement validation and 2-rank smoke passed. Single-host rejected in full mode. 16/32/64 ranks on distinct hosts pending. |
-| 60 | CI regression checks | In progress | All five hosted jobs and pressure checks passed on 9efb4a3 and a25e72d. New monitoring changes require separate checks. |
+| 60 | CI regression checks | In progress | All five hosted jobs and pressure checks passed on 9efb4a3 and a25e72d. Five CI jobs and the baseline pressure regression passed on 9721ffe. See cfd_sequence.md for new vortex checks. |
 
 ## Reproduction and outstanding checks
 
