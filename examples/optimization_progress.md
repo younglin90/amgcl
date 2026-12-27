@@ -15,7 +15,7 @@ does not count as a pass.
 | 6 | Global reduction fusion | In progress | Pipelined CG fuses startup norms. 256x256 grid passed on 1/2/4/8. Timings variable. |
 | 7 | Pipelined CG | In progress | Paired 128 by 128 Poisson trial, 16 solves per method and rank. Eight-rank timing inconclusive. |
 | 8 | Pipelined BiCGStab | In progress | 1M transport 24 iterations on 1/2/4/8. Four-rank regression. See mpi_transport.md. |
-| 9 | Active coarse communicators | In progress | Cost merge with active communicators passed 1/2/4/8 smoke. CFD speed open. |
+| 9 | Active coarse communicators | In progress | Three CFD matrices in ABBA order. Two slowdowns at eight ranks. See optimization_benchmarks.md. |
 | 10 | Cost-aware rank merging | In progress | Opt-in message and value cost model. See mpi_cost_merge.md. |
 | 11 | Hierarchical MPI | In progress | Existing hierarchical dot tested on one host. Multi-node pending. |
 | 12 | Weighted load balancing | In progress | Combined row and nonzero weighting tested on small systems. |
@@ -50,7 +50,7 @@ does not count as a pass.
 | 41 | Shared memory halo | In progress | Opt-in shared windows, MPI fallback, 1/2/4/8 passed. Multi-node untested. |
 | 42 | CPU topology | In progress | Three layout unit checks and affinity fallback passed. No physical topology visible. |
 | 43 | GPU AMG setup | Local trial | Region-constrained device setup passed virtual H100. Physical testing pending. |
-| 44 | GPU sparse formats | Local trial | SELL and CSR fallback FP32/64 passed simulation. Real BSR comparison pending. |
+| 44 | GPU sparse formats | Local trial | Virtual cuSPARSE, SELL and CSR fallback PCG passed on 64 and 120 rows. Physical verification pending. |
 | 45 | GPU kernel fusion | Local trial | Fused device residual tested in simulation. Physical timing pending. |
 | 46 | GPU triangular solves | Local trial | cuSPARSE cached descriptors passed host-emulated FP32/64 tests. Physical timing pending. |
 | 47 | CUDA Graph | Local trial | Two CUDA graph replays for SELL in simulation. Full cycle and hardware pending. |
@@ -66,7 +66,7 @@ does not count as a pass.
 | 57 | Coupled flow systems | In progress | Manufactured three-variable flow, 6912 DOF, four preconditioners passed. See coupled_flow.md. |
 | 58 | Million to ten-million row systems | In progress | 1M and 10M numerical tests passed. See mpi_transport.md for timing limits. |
 | 59 | Multi-node 16/32/64 ranks | In progress | Placement validation and 2-rank smoke passed. Single-host rejected in full mode. 16/32/64 ranks on distinct hosts pending. |
-| 60 | CI regression checks | In progress | Hosted workflow passed on 078b37c. Full CI and genuine performance checks still pending. |
+| 60 | CI regression checks | In progress | Hosted pressure workflow passed on a5ebc2d. Full cross-platform CI pending. |
 
 ## Reproduction and outstanding checks
 

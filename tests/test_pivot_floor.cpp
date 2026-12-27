@@ -1,3 +1,6 @@
+#ifndef AMGCL_ENABLE_SPD_PIVOT_FLOOR
+#define AMGCL_ENABLE_SPD_PIVOT_FLOOR
+#endif
 #include <amgcl/backend/builtin.hpp>
 #include <amgcl/relaxation/ilu0.hpp>
 #include <amgcl/solver/cg.hpp>

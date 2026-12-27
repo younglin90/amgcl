@@ -98,7 +98,7 @@ iteration counts matched the parent revision.
 
 ## SPD pivot experiment
 
-The optional ILU parameter spd_pivot_floor sets the minimum eliminated
+The optional ILU parameter spd_pivot_floor (AMGCL_ENABLE_SPD_PIVOT_FLOOR) sets the minimum eliminated
 pivot relative to its own input diagonal, after any requested shift.
 It defaults to zero. Positive settings require finite positive diagonals
 and real floating-point scalar values. This policy is for SPD systems.
@@ -113,3 +113,35 @@ ratios 0, 0.05 and 0.15 all took 83 iterations at two ranks and 92 at
 four. Total seconds in order 0 / 0.05 / 0.15 / 0 were
 3.018 / 3.858 / 2.967 / 2.046 and 2.055 / 3.748 / 2.878 / 3.987,
 respectively. These observations do not justify a positive default.
+
+## Isolated active-communicator trial
+
+One rank per virtual CPU, one OpenMP thread, GCC -O2 -march=native,
+pressure mode 1. In the alternate mode active_communicators is enabled,
+min_per_proc is 1400 and target_rows is 4096 at four and eight ranks.
+This differs from the main comparison in compiler flags and placement.
+Each row summarizes one ABBA block, two observations per policy.
+
+| Matrix | Ranks | Iterations both | Peak true residual | Median total s standard / alternate | Guest steal % standard / alternate |
+|---|---:|---:|---:|---:|---:|
+| cfd1 | 4 | 92 | 9.83e-9 | 3.946 / 3.559 | 46.5 / 43.4 |
+| cfd2 | 4 | 223 | 9.38e-9 | 6.913 / 6.091 | 32.3 / 32.7 |
+| parabolic_fem | 4 | 11 | 5.42e-9 | 1.998 / 1.852 | 45.1 / 40.6 |
+| cfd1 | 8 | 94 | 9.32e-9 | 4.043 / 4.764 | 42.2 / 42.2 |
+| cfd2 | 8 | 198 | 9.88e-9 | 21.53 / 25.62 | 50.1 / 54.4 |
+| parabolic_fem | 8 | 11 | 7.47e-9 | 12.20 / 7.915 | 62.9 / 56.9 |
+
+The change cost extra time on both cfd matrices at eight ranks. Leave
+the default intact. A larger set of paired trials on dedicated cores
+would be required to distinguish policy effects from scheduling noise.
+
+## Default-path isolation
+
+[Hosted pressure comparison on a5ebc2d](https://github.com/younglin90/amgcl/actions/runs/52121345184)
+passed its regression budget, with paired time ratios 1.0068 and 1.0044
+on cube and 1.0093 and 1.0140 on duct (serial and MPI 2 respectively).
+These are small increases. They do not prove a causal effect. To keep
+the default elimination loop unchanged, define AMGCL_ENABLE_SPD_PIVOT_FLOOR
+consistently in all translation units to enable the experimental parameter.
+With it disabled, preprocessing the pressure_single and mpi_pressure_modes
+drivers matched 078b37c after normalizing source paths and blank lines.

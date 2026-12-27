@@ -108,7 +108,16 @@ int main(int argc,char **argv) {
             auto ans=use_cg ? cg(I,P,b,x) : pipe(I,P,b,x,work);
             if (std::get<0>(ans)!=1 || !(std::get<1>(ans)<=1e-8) ||
                     (n && std::abs(x.front()/a-.5)>1e-12)) ++errors;
-            if (use_cg && a==1 && blocking!=4) ++errors;
+            if (use_cg && a==1) {
+                // Size and scale are collective. On a singleton the initial
+                // and final norms and the two recurrence dots are local.
+                const int expected=comm.size==1 ? 2 : 4;
+                if (blocking!=expected || async_calls!=(comm.size==1 ? 0 : 2)) {
+                    std::cerr<<"CG reductions rank "<<comm.rank<<" blocking "<<blocking
+                             <<" nonblocking "<<async_calls<<std::endl;
+                    ++errors;
+                }
+            }
         }
     }
     return comm.reduce(MPI_SUM,errors) ? 1 : 0;
