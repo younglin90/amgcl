@@ -248,6 +248,25 @@ ILU0
 
          The damping factor
 
+      .. cpp:member:: int damping_iters = 0
+
+         A positive value enables a per-level estimate for real scalar
+         :cpp:class:`amgcl::backend::builtin` systems. Use this for symmetric
+         positive definite matrices with positive ILU pivots and exact
+         triangular solves (``solve.iters = 0``). The matrix is not checked
+         for symmetry or positive definiteness.
+
+         At setup, apply power iteration to :math:`(LU)^{-1} A` this many
+         times and limit the relaxation factor to
+         :math:`\min(\mathrm{damping}, 1.5 / \hat\rho)`, where
+         :math:`\hat\rho` is the last norm growth factor. The estimate
+         can underestimate the largest eigenvalue. The margin below 2 is
+         heuristic and does not guarantee convergence. Each step costs one
+         matrix-vector product and one application of the ILU factors.
+         Two temporary vectors are allocated during setup. This option affects
+         smoothing, not the standalone triangular solve. With the default of
+         zero the specified damping is used unchanged.
+
       .. cpp:member:: typename amgcl::relaxation::detail::ilu_solve<Backend>::params solve
 
          The parameters for the triangular factor solver

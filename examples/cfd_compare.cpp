@@ -83,8 +83,16 @@ struct problem {
 
 int main(int argc, char **argv) try {
     const std::string mode = argc > 1 ? argv[1] : "";
-    if (argc < 3 || (mode != "sa" && mode != "eps0" && mode != "cpr3")) {
-        std::cerr << "Usage: cfd_compare {sa|eps0|cpr3} A.mtx [B.mtx ...]\n";
+    bool valid = mode == "sa" || mode == "eps0" || mode == "cpr3";
+#ifndef AMGCL_BASELINE
+    valid = valid || mode == "pressure";
+#endif
+    if (argc < 3 || !valid) {
+        std::cerr << "Usage: cfd_compare {sa|eps0|cpr3"
+#ifndef AMGCL_BASELINE
+                  << "|pressure"
+#endif
+                  << "} A.mtx [B.mtx ...]\n";
         return 2;
     }
     bool failed = false;
@@ -105,6 +113,13 @@ int main(int argc, char **argv) try {
 #ifdef AMGCL_BASELINE
                 failed |= !A.run<Scalar>(p, mode + "_upstream", trial);
 #else
+                if (mode == "pressure") {
+                    // Real SPD pressure systems with positive ILU pivots.
+                    p.precond.coarsening.estimate_spectral_radius = true;
+                    p.precond.relax.damping_iters = 12;
+                    failed |= !A.run<Scalar>(p, mode, trial);
+                    continue;
+                }
                 // Alternate the order to reduce bias from the first run.
                 for (int step = 0; step < 2; ++step) {
                     const bool sym = (step + trial) % 2;

@@ -56,3 +56,49 @@ as pressure. It uses CPR with SA/ILU(0) on pressure, ILU(0) on the full
 system and FGMRES. Both checkouts reach 9.85e-9 in 40 iterations on sherman5.
 This changes both the outer solver and preconditioner. It does not isolate
 the cost of CPR or exercise its rebuild path.
+
+## Pressure mode for cfd1
+
+Build the revised fork as above and run:
+
+```sh
+OMP_NUM_THREADS=1 ./fork-cfd pressure cfd1/cfd1.mtx
+OMP_NUM_THREADS=4 ./fork-cfd pressure cfd1/cfd1.mtx
+```
+
+The original 300-step result was an iteration limit. Extending just the
+limit gave convergence at 347 iterations with one thread. The original
+three levels had 70656, 2972 and 126 unknowns. Both ILU levels had positive
+pivots, but 80 power iterations on the fine-grid operator (LU)^-1 A gave
+a dominant eigenvalue of about 2.716. With unit damping, the error multiplier
+1 - damping * lambda is about -1.716 for this mode. The outer solver can
+still converge despite amplification in the smoother.
+
+A separate issue concerns smoothing the tentative prolongator. On the fine
+level, the diagonal-scaled filtered operator has an estimated largest
+eigenvalue of 6.96 (150 power steps). The standard weight 2/3 can amplify
+high modes. The existing SA spectral option uses a Gershgorin bound on the
+unfiltered operator by default. This is a proxy for the filtered operator.
+
+The pressure mode keeps the same BiCGStab solver, tolerance, coarse threshold
+and iteration cap. It enables two settings for real SPD systems:
+
+```cpp
+p.precond.coarsening.estimate_spectral_radius = true;
+p.precond.relax.damping_iters = 12;
+```
+
+| One-thread change from the fork baseline | Iterations | True relative residual |
+|---|---:|---:|
+| Neither | 300 (limit) | 6.12e-8 |
+| SA spectral estimate alone | 289 | 1.37e-9 |
+| ILU0 damping estimate alone | 78 | 3.72e-9 |
+| Both | 50 | 7.39e-9 |
+
+Three timed runs after warm-up took 50 iterations each at both thread counts.
+For the manufactured RHS the relative solution error was 7.46e-6 at one
+thread. The residual tolerance is not a forward error guarantee. Additional
+one-thread solves with b[j] = 1 and b[j] = sin(0.013 j) took 76 and 70
+iterations respectively. Results can vary with the build and hardware.
+The mode is opt-in, does not check matrix definiteness and does not change
+the original comparison modes.

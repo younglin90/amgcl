@@ -300,6 +300,51 @@ std::string error(const problem &p) {
 
 BOOST_AUTO_TEST_SUITE( test_ilu0_setup )
 
+BOOST_AUTO_TEST_CASE(spectral_damping)
+{
+    // SPD with positive pivots, but rho((LU)^-1 A) is about 10.49.
+    const problem p = {
+        {0,3,7,10,14,17},
+        {0,1,2, 0,1,3,4, 0,2,3, 1,2,3,4, 1,3,4},
+        {1,.7,.4, .7,1,-.2,-.3, .4,1,.8, -.2,.8,1,-.2, -.3,-.2,1}
+    };
+    auto A = p.matrix<double, ptrdiff_t, ptrdiff_t>();
+    for (bool serial : {true, false}) {
+        ilu0::params prm;
+        prm.solve.serial = serial;
+        ilu0 plain(*A, prm, Backend::params());
+        prm.damping_iters = 12;
+        ilu0 limited(*A, prm, Backend::params());
+        BOOST_CHECK_EQUAL(plain.prm.damping, 1.0);
+        BOOST_CHECK_CLOSE(limited.prm.damping, 1.5 / 10.49386779, 0.001);
+
+        // Start along the unstable mode and apply one homogeneous sweep.
+        std::vector<double> x{.056268,-.426467,.605647,-.620207,-.251981};
+        std::vector<double> y(x), rhs(5,0), tmp(5);
+        plain.apply_pre(*A,rhs,x,tmp);
+        limited.apply_pre(*A,rhs,y,tmp);
+        BOOST_CHECK_GT(amgcl::backend::inner_product(x,x), 80.0);
+        BOOST_CHECK_LT(amgcl::backend::inner_product(y,y), 0.3);
+
+        prm.damping = 0.1;
+        ilu0 capped(*A, prm, Backend::params());
+        BOOST_CHECK_EQUAL(capped.prm.damping, 0.1);
+    }
+
+    ilu0::params prm;
+    prm.damping_iters = -1;
+    BOOST_CHECK_THROW(ilu0(*A, prm, Backend::params()), std::runtime_error);
+    prm.damping_iters = 12;
+    prm.solve.iters = 2;
+    BOOST_CHECK_THROW(ilu0(*A, prm, Backend::params()), std::runtime_error);
+
+#ifndef AMGCL_NO_BOOST
+    boost::property_tree::ptree tree;
+    prm.get(tree, "");
+    BOOST_CHECK_EQUAL(ilu0::params(tree).damping_iters, 12);
+#endif
+}
+
 BOOST_AUTO_TEST_CASE(blocks_of_rows)  { check<double, ptrdiff_t, ptrdiff_t>(grid(40)); }
 BOOST_AUTO_TEST_CASE(scattered_rows)  { check<double, ptrdiff_t, ptrdiff_t>(shuffled(grid(24))); }
 BOOST_AUTO_TEST_CASE(dense_rows)      { check<double, ptrdiff_t, ptrdiff_t>(random_matrix(5000, 30)); }

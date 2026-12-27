@@ -31,7 +31,10 @@ THE SOFTWARE.
  * \brief  Incomplete LU with zero fill-in relaxation scheme.
  */
 
+#include <algorithm>
 #include <atomic>
+#include <cmath>
+#include <random>
 #include <exception>
 #include <memory>
 #include <tuple>
@@ -72,21 +75,26 @@ struct ilu0 {
         /// Damping factor.
         scalar_type damping;
 
+        /// Power iterations for limiting damping on real SPD systems (0 disables).
+        int damping_iters;
+
         /// Parameters for sparse triangular system solver
         typename ilu_solve::params solve;
 
-        params() : damping(1) {}
+        params() : damping(1), damping_iters(0) {}
 
 #ifndef AMGCL_NO_BOOST
         params(const boost::property_tree::ptree &p)
             : AMGCL_PARAMS_IMPORT_VALUE(p, damping)
+            , AMGCL_PARAMS_IMPORT_VALUE(p, damping_iters)
             , AMGCL_PARAMS_IMPORT_CHILD(p, solve)
         {
-            check_params(p, {"damping", "solve"}, {"k"});
+            check_params(p, {"damping", "damping_iters", "solve"}, {"k"});
         }
 
         void get(boost::property_tree::ptree &p, const std::string &path) const {
             AMGCL_PARAMS_EXPORT_VALUE(p, path, damping);
+            AMGCL_PARAMS_EXPORT_VALUE(p, path, damping_iters);
             AMGCL_PARAMS_EXPORT_CHILD(p, path, solve);
         }
 #endif
@@ -100,6 +108,7 @@ struct ilu0 {
         typedef typename backend::builtin<value_type, col_type, ptr_type>::matrix build_matrix;
         const ptrdiff_t n = backend::rows(A);
 
+        precondition(prm.damping_iters >= 0, "ILU0: negative damping_iters");
         auto L = std::make_shared<build_matrix>();
         auto U = std::make_shared<build_matrix>();
         auto D = std::make_shared<backend::numa_vector<value_type> >(n, false);
@@ -135,6 +144,13 @@ struct ilu0 {
         }
 
         ilu = std::make_shared<ilu_solve>(A, L, U, D, prm.solve, bprm);
+        if (prm.damping_iters) {
+            typedef std::integral_constant<bool,
+                std::is_floating_point<value_type>::value &&
+                std::is_same<Backend, backend::builtin<value_type, col_type, ptr_type> >::value
+                > supported;
+            limit_damping(A, *D, supported());
+        }
     }
 
     /// \copydoc amgcl::relaxation::damped_jacobi::apply_pre
@@ -180,6 +196,40 @@ struct ilu0 {
 
     private:
         std::shared_ptr<ilu_solve> ilu;
+
+        template <class Matrix>
+        void limit_damping(const Matrix&, const backend::numa_vector<value_type>&, std::false_type) {
+            precondition(false, "ILU0: damping_iters requires a real scalar builtin backend");
+        }
+
+        // Estimate the dominant eigenvalue of (LU)^-1 A, not D^-1 A.
+        // The safety margin below 2 is heuristic. Power iteration gives
+        // no certified upper bound, even for SPD inputs.
+        template <class Matrix>
+        void limit_damping(const Matrix &A, const backend::numa_vector<value_type> &D, std::true_type) {
+            precondition(prm.solve.iters == 0 && prm.damping > 0 && std::isfinite(prm.damping),
+                    "ILU0: damping_iters needs exact triangular solves and positive damping");
+            const ptrdiff_t n = backend::rows(A);
+            if (!n) return;
+            for(ptrdiff_t i = 0; i < n; ++i)
+                precondition(D[i] > 0 && std::isfinite(D[i]),
+                        "ILU0: damping_iters requires finite positive pivots");
+            std::vector<scalar_type> x(n), y(n);
+            std::mt19937 rng(42);
+            std::uniform_real_distribution<scalar_type> rnd(-1, 1);
+            for(auto &v : x) v = rnd(rng);
+
+            scalar_type norm = std::sqrt(backend::inner_product(x, x));
+            for(int k = 0; k < prm.damping_iters; ++k) {
+                precondition(norm > 0 && std::isfinite(norm), "ILU0: invalid power iterate");
+                backend::axpby(scalar_type(1) / norm, x, scalar_type(0), y);
+                backend::spmv(scalar_type(1), A, y, scalar_type(0), x);
+                ilu->solve(x);
+                norm = std::sqrt(backend::inner_product(x, x));
+            }
+            precondition(norm > 0 && std::isfinite(norm), "ILU0: invalid spectral estimate");
+            prm.damping = (std::min)(prm.damping, scalar_type(1.5) / norm);
+        }
 
         static int num_threads() {
 #ifdef _OPENMP
