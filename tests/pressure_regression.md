@@ -50,3 +50,14 @@ output, a nonzero exit, a timeout, or any true relative residual outside
   for a slowdown emits an inconclusive warning. This leaves convergence and
   RSS checks enabled. An inconclusive warning is not proof of unchanged
   speed. These thresholds are practical CI budgets, not confidence bounds.
+
+For manual OpenMP comparisons pass --threads N. The count is per process
+and defaults to one. The product of process and thread counts must fit
+the Linux affinity mask. The JSON records the requested thread count and
+allowed CPUs. For example, on a host with CPUs 0 through 3 available,
+
+    OMP_PROC_BIND=close OMP_PLACES='{0},{1},{2},{3}' taskset -c 0-3 python3 tests/pressure_regression.py build-pressure/base/cpu build-pressure/candidate/cpu build-pressure/cube.mtx build-pressure/threaded.json --threads 4 --blocks 4
+
+This command binds a single process. For multiple ranks the launcher
+uses --bind-to none. The affinity-size check alone cannot establish
+disjoint per-rank placement. Use mpi_bench_host.py for placement studies.

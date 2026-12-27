@@ -126,6 +126,8 @@ private:
         q.precond.coarsening.estimate_spectral_radius = true;
         q.precond.relax.adaptive_damping = p.serial_damping_iters == -1 &&
             (p.adaptive_damping || (!CG && shared_setup<V>(p)));
+        // A fixed power count still needs positive incomplete pivots.
+        q.precond.relax.retry_spd_shift = true;
         q.precond.relax.short_power = !CG && !p.mixed && p.adaptive_damping;
         q.precond.relax.damping_iters = !CG && shared_setup<V>(p) && p.serial_damping_iters > 0
             ? p.serial_damping_iters : 12;

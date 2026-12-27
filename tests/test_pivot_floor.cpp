@@ -20,6 +20,24 @@ bool check(T scale) {
     for(auto &v:a) v*=scale;
     typename B::matrix A(4,4,p,c,a);
     typename ILU::params prm;
+    // Fixed power counts reject indefinite factors unless retry is enabled.
+    prm.damping_iters=12;
+    try { ILU invalid(A,prm,{}); return false; } catch(const std::runtime_error&) {}
+    prm.retry_spd_shift=true;
+#ifndef AMGCL_NO_BOOST
+    boost::property_tree::ptree pt;
+    prm.get(pt,"ilu.");
+    typename ILU::params copy(pt.get_child("ilu"));
+    if (!copy.retry_spd_shift || copy.adaptive_damping || copy.damping_iters!=12) return false;
+#endif
+    ILU retry(A,prm,{}), shifted(A,prm,{},true);
+    std::vector<T> probe{0,0,0,1}, actual(4), reference(4);
+    retry.apply(A,probe,actual);
+    shifted.apply(A,probe,reference);
+    if (actual!=reference || !(actual[3]>0) || !std::isfinite(actual[3])) return false;
+    for(size_t k=0;k<a.size();++k) if(A.val[k]!=a[k]) return false;
+    prm.retry_spd_shift=false;
+    prm.damping_iters=0;
     prm.spd_pivot_floor=T(.1);
     ILU P(A,prm,{});
     std::vector<T> e{0,0,0,1},x(4),r(4),b{1,2,3,4};

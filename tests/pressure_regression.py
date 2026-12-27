@@ -95,14 +95,17 @@ def main():
     cli.add_argument("matrix", type=Path)
     cli.add_argument("report", type=Path)
     cli.add_argument("--ranks", type=int, default=0, help="0 for pressure_single")
+    cli.add_argument("--threads", type=int, default=1, help="OpenMP threads per process")
     cli.add_argument("--blocks", type=int, default=3, help="number of ABBA blocks")
     args = cli.parse_args()
     if args.ranks < 0 or args.blocks < 3 or not sys.platform.startswith("linux"):
         cli.error("requires Linux, nonnegative ranks and at least three blocks")
-    os.environ.update(OMP_NUM_THREADS="1", OMP_DYNAMIC="FALSE", OMP_WAIT_POLICY="PASSIVE",
+    if args.threads < 1 or args.threads * max(1, args.ranks) > len(os.sched_getaffinity(0)):
+        cli.error("require positive threads and one available CPU per worker")
+    os.environ.update(OMP_NUM_THREADS=str(args.threads), OMP_DYNAMIC="FALSE", OMP_WAIT_POLICY="PASSIVE",
                       OPENBLAS_NUM_THREADS="1", UCX_VFS_ENABLE="n")
     report = dict(matrix=str(args.matrix), ranks=args.ranks, host=platform.platform(),
-                  affinity=sorted(os.sched_getaffinity(0)), omp_threads=1,
+                  affinity=sorted(os.sched_getaffinity(0)), omp_threads=args.threads,
                   base=os.getenv("BASE_SHA"), candidate=os.getenv("GITHUB_SHA"),
                   warmup=[], pairs=[])
     try:

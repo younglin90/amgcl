@@ -79,6 +79,8 @@ struct ilu0 {
         int damping_iters;
         bool adaptive_damping = false;
         bool short_power = false;
+        /// Retry an indefinite SPD factorization even with a fixed power count.
+        bool retry_spd_shift = false;
 #ifdef AMGCL_ENABLE_SPD_PIVOT_FLOOR
         /// Optional minimum SPD pivot as a fraction of the original diagonal.
         scalar_type spd_pivot_floor = 0;
@@ -96,6 +98,7 @@ struct ilu0 {
             , AMGCL_PARAMS_IMPORT_VALUE(p, damping_iters)
             , AMGCL_PARAMS_IMPORT_VALUE(p, adaptive_damping)
             , AMGCL_PARAMS_IMPORT_VALUE(p, short_power)
+            , AMGCL_PARAMS_IMPORT_VALUE(p, retry_spd_shift)
 #ifdef AMGCL_ENABLE_SPD_PIVOT_FLOOR
             , AMGCL_PARAMS_IMPORT_VALUE(p, spd_pivot_floor)
 #endif
@@ -103,9 +106,9 @@ struct ilu0 {
             , AMGCL_PARAMS_IMPORT_CHILD(p, solve)
         {
 #ifdef AMGCL_ENABLE_SPD_PIVOT_FLOOR
-            check_params(p, {"damping", "damping_iters", "adaptive_damping", "short_power", "spd_pivot_floor", "balance_setup", "solve"}, {"k"});
+            check_params(p, {"damping", "damping_iters", "adaptive_damping", "short_power", "retry_spd_shift", "spd_pivot_floor", "balance_setup", "solve"}, {"k"});
 #else
-            check_params(p, {"damping", "damping_iters", "adaptive_damping", "short_power", "balance_setup", "solve"}, {"k"});
+            check_params(p, {"damping", "damping_iters", "adaptive_damping", "short_power", "retry_spd_shift", "balance_setup", "solve"}, {"k"});
 #endif
         }
 
@@ -114,6 +117,7 @@ struct ilu0 {
             AMGCL_PARAMS_EXPORT_VALUE(p, path, damping_iters);
             AMGCL_PARAMS_EXPORT_VALUE(p, path, adaptive_damping);
             AMGCL_PARAMS_EXPORT_VALUE(p, path, short_power);
+            AMGCL_PARAMS_EXPORT_VALUE(p, path, retry_spd_shift);
 #ifdef AMGCL_ENABLE_SPD_PIVOT_FLOOR
             AMGCL_PARAMS_EXPORT_VALUE(p, path, spd_pivot_floor);
 #endif
@@ -174,10 +178,15 @@ struct ilu0 {
 
             // An SPD operator may have indefinite incomplete factors. Retry
             // only the factorization, leaving A and coarse operators intact.
-            if (!shift_diagonal && prm.adaptive_damping && prm.damping_iters &&
-                    invalid_pivot(*D, std::is_floating_point<value_type>())) {
-                F.shift = true;
-                F.run(prm.balance_setup);
+            if (prm.damping_iters) {
+                const auto real = std::is_floating_point<value_type>();
+                bool invalid = invalid_pivot(*D, real);
+                if (invalid && !shift_diagonal && (prm.adaptive_damping || prm.retry_spd_shift)) {
+                    F.shift = true;
+                    F.run(prm.balance_setup);
+                    invalid = invalid_pivot(*D, real);
+                }
+                precondition(!invalid, "ILU0: damping_iters requires finite positive pivots");
             }
             L = F.compress(L, F.Lend);
             U = F.compress(U, F.Uend);
@@ -189,7 +198,7 @@ struct ilu0 {
                 std::is_floating_point<value_type>::value &&
                 std::is_same<Backend, backend::builtin<value_type, col_type, ptr_type> >::value
                 > supported;
-            limit_damping(A, *D, supported());
+            limit_damping(A, supported());
         }
     }
 
@@ -238,7 +247,7 @@ struct ilu0 {
         std::shared_ptr<ilu_solve> ilu;
 
         template <class Matrix>
-        void limit_damping(const Matrix&, const backend::numa_vector<value_type>&, std::false_type) {
+        void limit_damping(const Matrix&, std::false_type) {
             precondition(false, "ILU0: damping_iters requires a real scalar builtin backend");
         }
 
@@ -256,14 +265,11 @@ struct ilu0 {
         // The safety margin below 2 is heuristic. Power iteration gives
         // no certified upper bound, even for SPD inputs.
         template <class Matrix>
-        void limit_damping(const Matrix &A, const backend::numa_vector<value_type> &D, std::true_type) {
+        void limit_damping(const Matrix &A, std::true_type) {
             precondition(prm.solve.iters == 0 && prm.damping > 0 && std::isfinite(prm.damping),
                     "ILU0: damping_iters needs exact triangular solves and positive damping");
             const ptrdiff_t n = backend::rows(A);
             if (!n) return;
-            for(ptrdiff_t i = 0; i < n; ++i)
-                precondition(D[i] > 0 && std::isfinite(D[i]),
-                        "ILU0: damping_iters requires finite positive pivots");
             backend::numa_vector<scalar_type> x(n), y(n, false);
             std::mt19937 rng(42);
             std::uniform_real_distribution<scalar_type> rnd(-1, 1);

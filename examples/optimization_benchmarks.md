@@ -212,3 +212,94 @@ kernel against a separate row formula, scaling the error bound by the
 absolute RHS plus the absolute products. This gives no absolute slack for
 the zero load. All six block sizes passed with one and four threads and
 both contraction settings, retaining the solver tolerance of 1e-8.
+
+## CPU pressure pivot recovery
+
+The default fixed-count estimator used to reject nonpositive inverse ILU
+pivots on cfd2. Adaptive estimation already retried with diagonal scaling.
+The candidate enables the same single retry for fixed-count pressure
+solves. It multiplies the diagonal in the incomplete factorization by
+1.05 and rechecks positivity and finiteness. It leaves the matrix and
+the power count intact. Outside the pressure interface the new
+retry_spd_shift setting defaults to false. This does not catch a zero
+pivot that aborts elimination itself.
+
+A second check of all valid pivots inside limit_damping was redundant.
+The candidate performs that check before constructing the triangular
+solver and repeats it only on refactorization. The four-row reference
+case checks both failure without retry and agreement with an explicit
+shift at three scales in FP32 and FP64. Boost serialization and a build
+without Boost passed with one and four threads.
+
+Reference a501bef and candidate used the same tests/pressure_modes.cpp
+driver, GCC -O2 -DNDEBUG -fopenmp -std=c++17 -DAMGCL_REFERENCE_ILU.
+Here the macro keeps adaptive_damping at its API default for both
+builds. Inputs are in original order. One ABBA block per row, one
+solve per process. OMP_WAIT_POLICY=PASSIVE and CPUs 0 through threads
+minus one. Times are arithmetic means in seconds. Wall time includes
+setup, all corrections and internal residual checks. CPU time sums the
+threads. Mixed mode includes any FP64 correction. The true residual
+is recomputed on the original matrix. Failed launches have no timing.
+
+| Matrix | Threads | Mode | Old iterations | New iterations | Peak new residual | Old wall | New wall | Old CPU | New CPU |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|
+| cfd1 | 1 | FP64 BiCGStab | 49 | 49 | 2.38e-09 | 2.756 | 2.674 | 2.668 | 2.583 |
+| cfd1 | 1 | Mixed BiCGStab | 51 | 51 | 7.54e-09 | 2.959 | 3.007 | 2.802 | 2.925 |
+| cfd1 | 1 | FP64 CG | 81 | 81 | 7.95e-09 | 2.086 | 1.861 | 2.031 | 1.832 |
+| cfd2 | 1 | FP64 BiCGStab | 67 | 67 | 8.01e-09 | 5.165 | 4.959 | 4.997 | 4.884 |
+| cfd2 | 1 | Mixed BiCGStab | failed | 68 | 9.49e-09 | failed | 5.840 | failed | 5.730 |
+| cfd2 | 1 | FP64 CG | failed | 182 | 9.95e-09 | failed | 6.606 | failed | 6.437 |
+| parabolic_fem | 1 | FP64 BiCGStab | 8 | 8 | 7.41e-09 | 2.716 | 2.944 | 2.654 | 2.815 |
+| parabolic_fem | 1 | Mixed BiCGStab | 8 | 8 | 7.46e-09 | 2.323 | 2.240 | 2.304 | 2.152 |
+| parabolic_fem | 1 | FP64 CG | 13 | 13 | 8.28e-09 | 2.119 | 2.520 | 2.094 | 2.504 |
+| cfd1 | 4 | FP64 BiCGStab | 50 | 50 | 7.39e-09 | 2.665 | 4.363 | 3.539 | 5.719 |
+| cfd1 | 4 | Mixed BiCGStab | 50 | 50 | 6.38e-09 | 4.249 | 4.112 | 5.839 | 5.638 |
+| cfd1 | 4 | FP64 CG | 81 | 81 | 7.95e-09 | 3.844 | 3.078 | 5.571 | 4.234 |
+| cfd2 | 4 | FP64 BiCGStab | failed | 69 | 8.39e-09 | failed | 6.666 | failed | 9.977 |
+| cfd2 | 4 | Mixed BiCGStab | failed | 72 | 7.66e-09 | failed | 6.305 | failed | 10.651 |
+| cfd2 | 4 | FP64 CG | failed | 182 | 9.95e-09 | failed | 9.602 | failed | 14.937 |
+| parabolic_fem | 4 | FP64 BiCGStab | 8 | 8 | 7.41e-09 | 4.027 | 2.421 | 9.005 | 4.950 |
+| parabolic_fem | 4 | Mixed BiCGStab | 8 | 8 | 7.46e-09 | 2.503 | 2.118 | 5.429 | 4.641 |
+| parabolic_fem | 4 | FP64 CG | 13 | 13 | 8.28e-09 | 2.984 | 2.759 | 6.231 | 6.083 |
+
+Increases from the first comparison were retested with three ABBA
+blocks, six launches per revision. The middle two time columns below
+are medians. Ratios pair adjacent launches and use candidate / reference.
+Relative MAD is the median absolute deviation of the ratios divided by
+their median. All repeat solves matched the reference iteration count.
+
+| Matrix | Threads | Mode | Old wall s | New wall s | Median paired ratio | Relative MAD | Range |
+|---|---:|---|---:|---:|---:|---:|---:|
+| cfd1 | 4 | FP64 BiCGStab | 3.433 | 3.515 | 0.902 | 22.8% | 0.61–1.38 |
+| parabolic_fem | 1 | FP64 CG | 2.617 | 2.055 | 0.909 | 3.1% | 0.58–0.96 |
+| parabolic_fem | 1 | FP64 BiCGStab | 2.194 | 2.253 | 0.993 | 9.2% | 0.88–1.27 |
+| cfd1 | 1 | Mixed BiCGStab | 2.597 | 2.819 | 1.057 | 6.7% | 0.89–1.24 |
+
+Reversing order and using CPUs 4 through 7 for ten more pairs gave
+median ratios of 1.066 on four-thread cfd1 FP64 BiCGStab and 1.019 on
+one-thread cfd1 mixed BiCGStab. With each thread bound to one of CPUs
+0 to 3, 16 pairs of cfd1 FP64 BiCGStab had wall medians 3.544 and 3.482 s,
+a paired ratio of 1.004 and relative MAD 15.046%. A separate eight pairs,
+each using medians of three launches per build, gave 3.536 and 3.212 s,
+a paired ratio of 0.891 and relative MAD 25.0%. All 48 solves in that
+last comparison took 50 iterations. The wall times cross in both
+directions and the spread exceeds the 15% threshold for interpreting
+a timing. The cfd2 convergence fix does not establish a speedup.
+
+An independent variant skipped identity permutation construction and
+sorting of already ordered rows on the uncolored path. In one ABBA
+block four-thread FP64 BiCGStab on cfd1 slowed from 5.543 to 7.118 s
+and parabolic_fem mixed slowed from 2.811 to 3.739 s. This variant was
+excluded. See [cache experiments](pressure_cache.md) for the cost of
+changing the actual order.
+
+The pressure_regression.py driver now supports --threads. A separate
+four-thread cfd1 run compared e08db6d with the final pivot retry using
+pressure_single, binding threads to CPUs 0 to 3. Four ABBA blocks after
+warm-up, three solves per process, gave 50 iterations for both versions.
+Median wall times were 3.045 / 3.093 s. The median of the eight paired
+ratios was 1.028, relative MAD 8.39%, with zero pairs above 1.20.
+Median peak RSS was 175962 / 175914 KiB. This passed the pre-existing
+regression budget. It still showed a small measured slowdown. The
+reason for retaining the retry is recovery of the five failed cfd2
+cases, with unchanged counts for the other 13 cases.

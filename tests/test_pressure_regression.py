@@ -1,10 +1,36 @@
 import unittest
-from pressure_regression import compare, parse
+from pressure_regression import compare, parse, main
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import tempfile
+from unittest.mock import patch
 
 
 class RegressionTests(unittest.TestCase):
     rss = "AMGCL_RSS_KIB 100000\n"
     line = "/tmp/path with space.mtx 1 11 7e-9 0.3 0.1 0.02 200"
+
+    @patch.dict(os.environ)
+    @patch("pressure_regression.os.sched_getaffinity", return_value={0, 1, 2, 3})
+    def test_thread_count(self, _):
+        def sample(*args):
+            self.assertEqual(os.environ["OMP_NUM_THREADS"], "2")
+            return dict(seconds=1., iterations=2, rss_kib=100)
+        with tempfile.TemporaryDirectory() as directory:
+            report = Path(directory) / "run.json"
+            argv = ["regression", "old", "new", "grid", str(report), "--ranks", "2", "--threads"]
+            with patch("sys.argv", argv + ["2"]), patch("pressure_regression.run", sample):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(main(), 0)
+            self.assertEqual(json.loads(report.read_text())["omp_threads"], 2)
+            for count in ("0", "3"):
+                with patch("sys.argv", argv + [count]), contextlib.redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit) as error:
+                        main()
+                self.assertEqual(error.exception.code, 2)
 
     def test_mpi_max_rss(self):
         s = parse(self.line, self.rss + "AMGCL_RSS_KIB 234567", 2)

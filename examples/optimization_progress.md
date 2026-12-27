@@ -24,7 +24,7 @@ does not count as a pass.
 | 15 | Adaptive damping | In progress | No default switch after cfd1 comparison. Adaptive selection open. |
 | 16 | Overlapping Schwarz | In progress | Restricted and summed one-layer ILU corrections, Thomas reference tests passed. Full overlap held six iterations on 999,900 transport rows at 1/2/4/8 ranks. |
 | 17 | Selective overlap | In progress | Strong coupling selection and asymmetric overlap tested. Timings on 999,900 rows are mixed. See mpi_transport.md. |
-| 18 | Adaptive pivot repair | In progress | SPD pivot floor. FP32/64 at three scales passed. cfd1 counts unchanged for two positive settings. |
+| 18 | Adaptive pivot repair | In progress | Fixed-count retry restored five cfd2 conditions. The other 13 matched in iterations. Four-thread cfd1 passed the timing budget with a 1.028 paired ratio. |
 | 19 | Coarse correction | In progress | FP64 FGMRES pilot with V, limited W and K cycles. See pressure_tuner.md. |
 | 20 | Coarse solver selection | In progress | Direct vs smoother tested on 1024 rows. Larger direct thresholds tested with ILU. |
 | 21 | Operator complexity | In progress | Complexity cap rejects over-budget hierarchies. Small and large pilots measured. |
@@ -36,8 +36,8 @@ does not count as a pass.
 | 27 | Dynamic repartitioning | In progress | Movement penalty and bounded search tested. parabolic_fem 2/4/8, cfd1 and cfd2 4 ranks measured. See mpi_frontier.md. |
 | 28 | Communication volume objective | In progress | Eight ranks reduced halo from 190 to 14 on the interleaved path and 1816378 to 8471 on parabolic_fem. Eight-rank setup still dominates. |
 | 29 | NUMA placement | In progress | NUMA detection with affinity fallback tested. Hardware binding unverified. |
-| 30 | Cache-aware ordering | In progress | Optional cache-scored BFS / reverse ordering. Large performance pending. |
-| 31 | SpMV bandwidth | In progress | Batched eight-RHS SpMV smoke. See host_batch.md. |
+| 30 | Cache-aware ordering | In progress | Optional cache-scored BFS / reverse ordering. Reordering increased iterations on cfd1 and cfd2. See pressure_cache.md. |
+| 31 | SpMV bandwidth | In progress | Batched eight-RHS and single-vector SpMV. Three large inputs at 1/4 threads. See host_batch.md and pressure_cache.md. |
 | 32 | Local index compression | In progress | Checked local narrowing and storage donation tests passed. Slower 10M total, opt-in only. |
 | 33 | Vector fusion | In progress | Fused residual and norm checked on 500k rows at 1/4 threads. Timing variable. |
 | 34 | RAP workspace reuse | In progress | Cached AP/RAP compared with full product on six coefficient sets, 500k rows. |
@@ -46,7 +46,7 @@ does not count as a pass.
 | 37 | Triangular solve scheduling | In progress | Batched triangular solve with level schedule tested. Scaling pending. |
 | 38 | Small-level serial dispatch | In progress | Small batch serial dispatch. Hierarchy tuning pending. |
 | 39 | SIMD | In progress | Interleaved SIMD lanes, eight RHS. Single-vector optimization pending. |
-| 40 | Thread load balancing | In progress | Weighted thread partition tested including dynamic teams. Timing pending. |
+| 40 | Thread load balancing | In progress | Weighted partition tested including dynamic teams. Mixed timings on three large matrices. See pressure_cache.md. |
 | 41 | Shared memory halo | In progress | Opt-in shared windows, MPI fallback, 1/2/4/8 passed. Multi-node untested. |
 | 42 | CPU topology | In progress | Three layout unit checks and affinity fallback passed. No physical topology visible. |
 | 43 | GPU AMG setup | Local trial | Region-constrained device setup passed virtual H100. Physical testing pending. |
