@@ -202,7 +202,7 @@ struct lair {
     std::shared_ptr<Matrix>
     coarse_operator(const Matrix &A, const Matrix &P, const Matrix &R) const {
         auto Ac = detail::galerkin(A, P, R);
-        return prm.drop_a > 0 ? detail::lump_small(*Ac, prm.drop_a) : Ac;
+        return prm.drop_a > 0 ? detail::lump_coarse(*Ac, prm.drop_a) : Ac;
     }
 
     /// Same as above, but reuses the sparsity patterns saved in the workspace.
@@ -220,9 +220,7 @@ struct lair {
         auto Ac = detail::galerkin(A, P, R, w);
         if (!(prm.drop_a > 0)) return Ac;
 
-        if (!w.lumped_reusable() || !detail::lump_to_pattern(*Ac, 10 * prm.drop_a, *w.lumped))
-            w.lumped = detail::lump_small(*Ac, prm.drop_a);
-
+        w.lumped = detail::lump_coarse(*Ac, prm.drop_a, w.lumped, w.lumped_reusable());
         return w.lumped;
     }
 
