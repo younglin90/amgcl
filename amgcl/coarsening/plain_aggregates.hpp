@@ -98,7 +98,12 @@ struct plain_aggregates {
          * G. Sanders, Towards Adaptive Smoothed Aggregation (aSA) for
          * Nonsymmetric Problems, SIAM J. Sci. Comput. 32 (2010) 14-39). Only
          * the choice of the connections is affected: the system matrix does not
-         * change. The outcome is the same for symmetric matrices.
+         * change. When \f$a_{ji}\f$ is not stored in the matrix, \f$|a_{ij}|\f$
+         * is used as is.
+         *
+         * The option is enabled by default. The outcome is the same for
+         * symmetric matrices, but the setup takes slightly longer. Set to false
+         * in order to only use the values from the row of the variable.
          *
          * The rows of the matrix have to be sorted by column, which amgcl::amg
          * takes care of.
@@ -113,7 +118,7 @@ struct plain_aggregates {
          * from the classical AMG, assuming that the diagonal is positive.
          * eps_strong and symmetrize are not used in this case.
          *
-         * Compared to the default, the positive off-diagonal elements are never
+         * Compared to eps_strong, the positive off-diagonal elements are never
          * strong, and the values are compared to each other instead of the
          * diagonal. This works better for finite elements on stretched grids,
          * where 0.32 is a good value. The threshold is the same on all levels.
@@ -153,7 +158,7 @@ struct plain_aggregates {
          */
         bool mis2;
 
-        params() : eps_strong(0.08f), symmetrize(false), eps_signed(0), parallel(false), mis2(false) {}
+        params() : eps_strong(0.08f), symmetrize(true), eps_signed(0), parallel(false), mis2(false) {}
 
 #ifndef AMGCL_NO_BOOST
         params(const boost::property_tree::ptree &p)
@@ -231,11 +236,12 @@ struct plain_aggregates {
             for(ptrdiff_t j = beg; j < end && !signed_strength; ++j) {
                 ptrdiff_t c = A.col[j];
                 value_type v = A.val[j];
+                value_type s = v * v;
 
                 strong_connection[j] = (c != i) && (prm.symmetrize
-                    ? detail::symmetrized_strong<value_type>(eps_dia_i * (*dia)[c], v * v,
-                        [&]() { return detail::squared_magnitude(A, c, i); })
-                    : (eps_dia_i * (*dia)[c] < v * v));
+                    ? detail::symmetrized_strong<value_type>(eps_dia_i * (*dia)[c], s,
+                        [&]() { return detail::squared_magnitude(A, c, i, detail::magnitude(s)); })
+                    : (eps_dia_i * (*dia)[c] < s));
             }
 
             while(beg < end && !strong_connection[beg  ]) ++beg;

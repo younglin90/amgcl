@@ -294,9 +294,11 @@ static void same_as_serial(const amgcl::mpi::communicator &comm, const problem<V
 }
 
 // The strong connections should be the same as the ones for the complete matrix.
+// There is nothing to symmetrize in a one-sided matrix, where only one of a_ij
+// and a_ji is stored.
 template <class V>
 static void same_strength(const amgcl::mpi::communicator &comm, const problem<V> &p,
-        unsigned block_size, const std::string &name)
+        unsigned block_size, const std::string &name, bool one_sided = false)
 {
     typedef amgcl::backend::builtin<V> B;
     typedef amgcl::mpi::distributed_matrix<B> DM;
@@ -344,7 +346,10 @@ static void same_strength(const amgcl::mpi::communicator &comm, const problem<V>
 
         check(comm, wrong == 0, name + (type == 0 ? ", strength" :
                     type == 1 ? ", symmetrized strength" : ", signed strength"));
-        check(comm, plain != s.strong_connection, name + ": the option makes no difference");
+        if (type == 1 && one_sided)
+            check(comm, plain == s.strong_connection, name + ": there is nothing to symmetrize");
+        else
+            check(comm, plain != s.strong_connection, name + ": the option makes no difference");
         plain = s.strong_connection;
     }
 }
@@ -483,7 +488,7 @@ int main(int argc, char *argv[]) {
         const std::string name = "eps = " + std::to_string(eps);
 
         auto p = convection(24, eps);
-        same_strength(comm, p, 1, name);
+        same_strength(comm, p, 1, name, eps == 0);
 
         problem<Block2> b;
         b.n = p.n; b.ptr = p.ptr; b.col = p.col;
@@ -491,7 +496,7 @@ int main(int argc, char *argv[]) {
             b.val.push_back(v * amgcl::math::identity<Block2>());
             b.val.back()(0,1) = 0.1 * v;
         }
-        same_strength(comm, b, 1, name + ", block values");
+        same_strength(comm, b, 1, name + ", block values", eps == 0);
 
         problem<double> q;
         q.n = 2 * p.n; q.ptr.push_back(0);
@@ -504,7 +509,23 @@ int main(int argc, char *argv[]) {
                 q.ptr.push_back(q.col.size());
             }
         }
-        same_strength(comm, q, 2, name + ", pointwise");
+        same_strength(comm, q, 2, name + ", pointwise", eps == 0);
+    }
+
+    {
+        // Some of the elements are only stored in one of the rows.
+        auto p = convection(24, 1e-4);
+        problem<double> q;
+        q.n = p.n; q.ptr.push_back(0);
+        for(ptrdiff_t i = 0; i < p.n; ++i) {
+            for(ptrdiff_t j = p.ptr[i]; j < p.ptr[i+1]; ++j) {
+                if (p.col[j] > i && (i + p.col[j]) % 3 == 0) continue;
+                q.col.push_back(p.col[j]);
+                q.val.push_back(p.val[j]);
+            }
+            q.ptr.push_back(q.col.size());
+        }
+        same_strength(comm, q, 1, "missing elements");
     }
 
     {
@@ -525,12 +546,13 @@ int main(int argc, char *argv[]) {
             prm.put("precond.coarse_enough", 50);
             prm.put("precond.allow_rebuild", true);
             prm.put("precond.coarsening.type", "smoothed_aggregation");
-            if (type == 1) prm.put("precond.coarsening.aggr.symmetrize", true);
+            // The symmetrized strength is the default.
+            if (type == 0) prm.put("precond.coarsening.aggr.symmetrize", false);
             if (type >= 2) prm.put("precond.coarsening.aggr.eps_signed", 0.32);
             if (type == 3) prm.put("precond.coarsening.distributed_lumping", true);
             prm.put("precond.relax.type", "ilu0");
             prm.put("solver.type", "bicgstab");
-            const char *name[] = {"", ", symmetrized strength", ", signed strength", ", signed strength, distributed lumping"};
+            const char *name[] = {", not symmetrized", ", symmetrized strength", ", signed strength", ", signed strength, distributed lumping"};
             iters[type] = solve<Backend>(comm, A, scaled(A, 2), prm, "Pe = " + std::to_string(peclet) + name[type], 40);
         }
         check(comm, iters[1] < iters[0], "symmetrized strength should help");

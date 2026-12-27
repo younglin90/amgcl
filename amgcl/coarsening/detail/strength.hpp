@@ -84,14 +84,17 @@ ptrdiff_t find_element(const Matrix &A, ptrdiff_t row, ptrdiff_t col) {
     return -1;
 }
 
-// Squared magnitude of an element of the matrix.
+// Squared magnitude of an element of the matrix, or the given value when it is
+// not stored.
 template <class Matrix>
 typename math::scalar_of<typename backend::value_type<Matrix>::type>::type
-squared_magnitude(const Matrix &A, ptrdiff_t row, ptrdiff_t col) {
+squared_magnitude(const Matrix &A, ptrdiff_t row, ptrdiff_t col,
+        typename math::scalar_of<typename backend::value_type<Matrix>::type>::type missing)
+{
     typedef typename backend::value_type<Matrix>::type value_type;
 
     const ptrdiff_t j = find_element(A, row, col);
-    if (j < 0) return 0;
+    if (j < 0) return missing;
 
     return magnitude(static_cast<value_type>(A.val[j] * A.val[j]));
 }
@@ -107,6 +110,11 @@ squared_magnitude(const Matrix &A, ptrdiff_t row, ptrdiff_t col) {
  * aij       is a_ij^2,
  * get_aji() returns the squared magnitude of a_ji. It is only called when the
  *           value matters.
+ *
+ * When a_ji is not stored, get_aji() should return the squared magnitude of
+ * a_ij, so that the definition is the same as without the symmetrization. The
+ * variable j can not be connected to i in this case, and with a_ji = 0 the
+ * connection of i to j would only get weaker.
  *
  * This is exactly the same as eps_dia < aij when a_ij and a_ji have the same
  * magnitude.

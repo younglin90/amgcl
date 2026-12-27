@@ -623,7 +623,7 @@ struct strong_connection_kernel {
         if (T() < sij && 4 * eps < sij) return true;
 
         const P k = find_element(ptr, col, c, i);
-        const T sji = (k < ptr[c+1]) ? (val[k] * val[k]).trace() : T();
+        const T sji = (k < ptr[c+1]) ? (val[k] * val[k]).trace() : sij;
         if (sij == sji) return eps < sij;
 
         const T b = (sqrt(sij > T() ? sij : T()) + sqrt(sji > T() ? sji : T())) / 2;
@@ -1220,7 +1220,7 @@ struct device_aggregates {
 
     template <typename V, typename C, typename P>
     device_aggregates(const device_csr<V, C, P> &A, float eps_strong,
-            bool symmetrize = false, float eps_signed = 0)
+            bool symmetrize = true, float eps_signed = 0)
         : count(0), strong_connection(A.nnz), id(A.nrows)
     {
         typedef typename detail::csr_view<V, C, P>::value  value;

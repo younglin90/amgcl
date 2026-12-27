@@ -155,7 +155,7 @@ parameters:
          if :math:`\frac{a_{ij}^2}{a_{ii}a_{jj}} > \varepsilon_{strong}` with
          fixed :math:`0 < \varepsilon_{strong} < 1`.
 
-      .. cpp:member:: bool symmetrize = false
+      .. cpp:member:: bool symmetrize = true
 
          Replace :math:`|a_{ij}|` with :math:`(|a_{ij}| + |a_{ji}|) / 2` in the
          definition above [BMMR10]_. When the matrix is not symmetric, a
@@ -163,11 +163,17 @@ parameters:
          way around. This is always so for the upwind discretization of a
          convection-dominated problem. The aggregates are small in this case,
          the coarse matrices are expensive, and the solver takes many
-         iterations or does not converge. The option usually solves this, and is
-         recommended for any nonsymmetric problem. The outcome is the same for
-         symmetric matrices. Only the choice of the connections is affected: the
-         system matrix does not change. The parameter is also supported by the
+         iterations or does not converge. The option usually solves this. Only
+         the choice of the connections is affected: the system matrix does not
+         change. When :math:`a_{ji}` is not stored in the matrix,
+         :math:`|a_{ij}|` is used as is. The parameter is also supported by the
          distributed (MPI) coarsening, and during the setup on a GPU.
+
+         The option is enabled by default. The outcome is the same for symmetric
+         matrices, but the setup takes about 10% longer. Set the parameter to
+         ``false`` (``precond.coarsening.aggr.symmetrize=false`` at runtime) for
+         symmetric matrices when this matters, or in order to get the aggregates
+         that were used before the option was introduced.
 
       .. cpp:member:: float eps_signed = 0
 
