@@ -32,10 +32,9 @@ struct pressure {
         double tol = 1e-8;
         unsigned mixed_probe = 0; // cap initial FP32 trial if nonzero
         double mixed_progress = 0.25;
-        // Opt in only after checking the spectrum and convergence on the target system.
-        // Zero retains the original setup. Positive values share the compact CSR
-        // and set the ILU power iteration count for serial uncolored FP64 BiCGStab.
-        int serial_damping_iters = 0;
+        // Serial, uncolored FP64 BiCGStab only. -1 adapts per level,
+        // 0 preserves the legacy setup, positive values fix the power count.
+        int serial_damping_iters = -1;
     };
 
     struct result {
@@ -90,7 +89,7 @@ private:
             std::vector<double> &x, const params &p) {
         precondition(A.nrows == A.ncols && A.nrows == b.size() && !b.empty(),
                 "pressure: invalid dimensions");
-        precondition(p.serial_damping_iters >= 0, "pressure: negative serial damping iterations");
+        precondition(p.serial_damping_iters >= -1, "pressure: invalid serial damping iterations");
         precondition(p.tol > 0 && p.tol < 1 && p.maxiter > 0, "pressure: invalid tolerance or budget");
         const ptrdiff_t n = A.nrows;
         for(size_t j = 0; j < A.nnz; ++j)
@@ -106,7 +105,7 @@ private:
 #ifdef _OPENMP
         if (omp_get_max_threads()!=1) return false;
 #endif
-        return p.serial_damping_iters > 0 && std::is_same<V,double>::value && !p.mixed && !p.color_block;
+        return p.serial_damping_iters != 0 && std::is_same<V,double>::value && !p.mixed && !p.color_block;
     }
 
     template<bool CG,class V, class I>
@@ -123,7 +122,9 @@ private:
         q.precond.coarse_enough = 500;
         q.precond.rows_per_thread = p.rows_per_thread;
         q.precond.coarsening.estimate_spectral_radius = true;
-        q.precond.relax.damping_iters = !CG && shared_setup<V>(p) ? p.serial_damping_iters : 12;
+        q.precond.relax.adaptive_damping = !CG && shared_setup<V>(p) && p.serial_damping_iters == -1;
+        q.precond.relax.damping_iters = !CG && shared_setup<V>(p) && p.serial_damping_iters > 0
+            ? p.serial_damping_iters : 12;
         if (!CG && !shared_setup<V>(p)) {
             Solver S(*owner,q);
             backend::clear(dx);
@@ -210,8 +211,29 @@ private:
             }
             out.fallback = out.residual > p.tol;
         }
+        params final_params=p;
+        // Reserve half of a long solve for a full-estimate correction.
+        // Never accept a candidate on the recursive residual alone.
+        if (!CG && shared_setup<double>(p) && p.serial_damping_iters == -1 && p.maxiter >= 200) {
+            const unsigned trial=p.maxiter/2;
+            try {
+                out.iterations=correction<false,double>(owner,r,dx,p,trial,(std::min)(0.5,p.tol));
+                backend::copy(dx,y);
+                out.residual=check();
+            } catch (const std::runtime_error&) {
+                out.iterations=trial;
+                out.residual=1;
+            }
+            if (!(out.residual < 1)) {
+                backend::clear(y);
+                for (ptrdiff_t i=0;i<n;++i) r[i]=f[i]/scale;
+                out.residual=1;
+            }
+            out.fallback=out.residual>p.tol;
+            final_params.serial_damping_iters=12;
+        }
         if (out.residual > p.tol) {
-            out.iterations += correction<CG,double>(owner,r,dx,p,p.maxiter-out.iterations,
+            out.iterations += correction<CG,double>(owner,r,dx,final_params,p.maxiter-out.iterations,
                     (std::min)(0.5,p.tol/out.residual));
             backend::axpby(1.,dx,1.,y);
             out.residual = check();

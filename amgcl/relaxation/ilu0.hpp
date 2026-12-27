@@ -77,6 +77,7 @@ struct ilu0 {
 
         /// Power iterations for limiting damping on real SPD systems (0 disables).
         int damping_iters;
+        bool adaptive_damping = false;
         bool balance_setup; ///< Weight dependency blocks by elimination work.
 
         /// Parameters for sparse triangular system solver
@@ -88,15 +89,17 @@ struct ilu0 {
         params(const boost::property_tree::ptree &p)
             : AMGCL_PARAMS_IMPORT_VALUE(p, damping)
             , AMGCL_PARAMS_IMPORT_VALUE(p, damping_iters)
+            , AMGCL_PARAMS_IMPORT_VALUE(p, adaptive_damping)
             , AMGCL_PARAMS_IMPORT_VALUE(p, balance_setup)
             , AMGCL_PARAMS_IMPORT_CHILD(p, solve)
         {
-            check_params(p, {"damping", "damping_iters", "balance_setup", "solve"}, {"k"});
+            check_params(p, {"damping", "damping_iters", "adaptive_damping", "balance_setup", "solve"}, {"k"});
         }
 
         void get(boost::property_tree::ptree &p, const std::string &path) const {
             AMGCL_PARAMS_EXPORT_VALUE(p, path, damping);
             AMGCL_PARAMS_EXPORT_VALUE(p, path, damping_iters);
+            AMGCL_PARAMS_EXPORT_VALUE(p, path, adaptive_damping);
             AMGCL_PARAMS_EXPORT_VALUE(p, path, balance_setup);
             AMGCL_PARAMS_EXPORT_CHILD(p, path, solve);
         }
@@ -142,6 +145,13 @@ struct ilu0 {
             factorization<Matrix, build_matrix> F(A, *L, *U, *D);
             F.run(prm.balance_setup);
 
+            // An SPD operator may have indefinite incomplete factors. Retry
+            // only the factorization, leaving A and coarse operators intact.
+            if (prm.adaptive_damping && prm.damping_iters &&
+                    invalid_pivot(*D, std::is_floating_point<value_type>())) {
+                F.shift = true;
+                F.run(prm.balance_setup);
+            }
             L = F.compress(L, F.Lend);
             U = F.compress(U, F.Uend);
         }
@@ -205,6 +215,16 @@ struct ilu0 {
             precondition(false, "ILU0: damping_iters requires a real scalar builtin backend");
         }
 
+        static bool invalid_pivot(const backend::numa_vector<value_type> &d, std::true_type) {
+            for(size_t i=0; i<d.size(); ++i)
+                if (!(d[i]>0 && std::isfinite(d[i]))) return true;
+            return false;
+        }
+
+        static bool invalid_pivot(const backend::numa_vector<value_type>&, std::false_type) {
+            return false;
+        }
+
         // Estimate the dominant eigenvalue of (LU)^-1 A, not D^-1 A.
         // The safety margin below 2 is heuristic. Power iteration gives
         // no certified upper bound, even for SPD inputs.
@@ -228,7 +248,13 @@ struct ilu0 {
                 backend::axpby(scalar_type(1) / norm, x, scalar_type(0), y);
                 backend::spmv(scalar_type(1), A, y, scalar_type(0), x);
                 ilu->solve(x);
+                const scalar_type previous = norm;
                 norm = std::sqrt(backend::inner_product(x, x));
+                // After five samples stop on a stable low estimate or once
+                // damping is substantial. Resolve marginal cases up to the cap.
+                if (prm.adaptive_damping && k >= 4 &&
+                        ((norm < 1.4 && std::abs(norm-previous) <= 0.025 * norm)
+                         || norm >= 1.8)) break;
             }
             precondition(norm > 0 && std::isfinite(norm), "ILU0: invalid spectral estimate");
             prm.damping = (std::min)(prm.damping, scalar_type(1.5) / norm);
@@ -266,6 +292,7 @@ struct ilu0 {
         // depend on the number of threads.
         template <class Matrix, class build_matrix>
         struct factorization {
+            bool shift = false;
             const Matrix &A;
             build_matrix &L;
             build_matrix &U;
@@ -366,6 +393,7 @@ struct ilu0 {
                         ++Lhead;
                     } else if (c == i) {
                         D[i] = A.val[j];
+                        if (shift) D[i] = D[i] * scalar_type(1.05);
                     } else {
                         U.col[Uhead] = c;
                         U.val[Uhead] = A.val[j];

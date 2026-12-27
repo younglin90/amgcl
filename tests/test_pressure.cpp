@@ -58,11 +58,12 @@ int main(int argc,char **argv) {
     std::vector<double> b(n),x(n),r(n);
     for(ptrdiff_t i=0;i<n;++i) x[i]=1+std::sin(.013*i);
     amgcl::backend::spmv(1.,A,x,0.,b);
-    for(int mode : {-2,0,4,-1,-3,-4}) {
+    for(int mode : {-2,0,4,-1,-3,-4,-5}) {
         P::params p;
         p.color_block=(std::max)(0,mode);
         p.compact=mode!=-2;
         p.mixed=mode==-1;
+        if(mode==-5) p.serial_damping_iters=0;
         if(mode==-4) p.serial_damping_iters=5;
         p.rows_per_thread=mode==-2?0:4096;
         auto start=clock::now();
@@ -74,6 +75,16 @@ int main(int argc,char **argv) {
         if (!(rel<=p.tol && result.residual<=p.tol && result.iterations<=p.maxiter)) return 1;
     }
     P::params p;
+    if (p.serial_damping_iters!=-1) return 8;
+    p.serial_damping_iters=-2;
+    try {
+        P::solve(A,b,x,p);
+        return 9;
+    } catch(const std::runtime_error&) {}
+    p.serial_damping_iters=-1;
+    p.maxiter=2;
+    auto short_run=P::solve(A,b,x,p);
+    if(short_run.iterations>p.maxiter) return 10;
     p.mixed=true;
     p.maxiter=2;
     p.mixed_probe=1;
