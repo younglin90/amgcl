@@ -37,6 +37,7 @@ THE SOFTWARE.
 
 #include <amgcl/backend/builtin.hpp>
 #include <amgcl/backend/detail/thrust_ops.hpp>
+#include <amgcl/backend/detail/thrust_fused.hpp>
 #include <amgcl/solver/skyline_lu.hpp>
 #include <amgcl/util.hpp>
 
@@ -256,14 +257,24 @@ class cuda_matrix {
                 real beta,  thrust::device_vector<real>       &y
             ) const
         {
-            std::shared_ptr<std::remove_pointer<cusparseDnVecDescr_t>::type> xdesc(
-                    detail::cuda_vector_description(const_cast<thrust::device_vector<real>&>(x)),
-                    backend::detail::cuda_deleter()
-                    );
-            std::shared_ptr<std::remove_pointer<cusparseDnVecDescr_t>::type> ydesc(
-                    detail::cuda_vector_description(y),
-                    backend::detail::cuda_deleter()
-                    );
+            // This matrix already owns one mutable SpMV workspace. Reuse
+            // its vector descriptors as well, including for changing Krylov
+            // buffers. The matrix dimensions fix both descriptor sizes.
+            if (!xdesc) {
+                xdesc.reset(detail::cuda_vector_description(
+                            const_cast<thrust::device_vector<real>&>(x)),
+                        backend::detail::cuda_deleter());
+            } else {
+                AMGCL_CALL_CUDA(cusparseDnVecSetValues(xdesc.get(),
+                            const_cast<real*>(thrust::raw_pointer_cast(x.data()))));
+            }
+            if (!ydesc) {
+                ydesc.reset(detail::cuda_vector_description(y),
+                        backend::detail::cuda_deleter());
+            } else {
+                AMGCL_CALL_CUDA(cusparseDnVecSetValues(ydesc.get(),
+                            thrust::raw_pointer_cast(y.data())));
+            }
 
             if (!ready_for_spmv) {
                 size_t buf_size;
@@ -298,7 +309,7 @@ class cuda_matrix {
                             ydesc.get(),
                             detail::cuda_datatype<real>(),
                             CUSPARSE_SPMV_CSR_ALG1,
-                            thrust::raw_pointer_cast(&buf[0])
+                            thrust::raw_pointer_cast(buf.data())
                             )
                         );
 #endif
@@ -317,7 +328,7 @@ class cuda_matrix {
                         ydesc.get(),
                         detail::cuda_datatype<real>(),
                         CUSPARSE_SPMV_CSR_ALG1,
-                        thrust::raw_pointer_cast(&buf[0])
+                        thrust::raw_pointer_cast(buf.data())
                         )
                     );
         }
@@ -345,6 +356,7 @@ class cuda_matrix {
         std::shared_ptr<std::remove_pointer<cusparseSpMatDescr_t>::type> desc;
 
         mutable thrust::device_vector<char> buf;
+        mutable std::shared_ptr<std::remove_pointer<cusparseDnVecDescr_t>::type> xdesc, ydesc;
         mutable bool ready_for_spmv = false;
 
 };
@@ -631,9 +643,47 @@ struct cuda {
         thrust::device_vector<ptrdiff_t>  I;
         mutable thrust::device_vector<scalar_type> T;
 
-        gather(size_t /*src_size*/, const std::vector<ptrdiff_t> &I, const params&)
+#if defined(AMGCL_GPU_AWARE_MPI) && defined(AMGCL_CUDA_ASYNC_HALO)
+        struct pack_stream {
+            cudaStream_t stream = nullptr;
+            cudaEvent_t ready = nullptr;
+            pack_stream() {
+                precondition(cudaStreamCreateWithFlags(&stream,cudaStreamNonBlocking)==cudaSuccess,
+                        "CUDA halo stream creation failed");
+                if (cudaEventCreateWithFlags(&ready,cudaEventDisableTiming)!=cudaSuccess) {
+                    cudaStreamDestroy(stream);
+                    throw std::runtime_error("CUDA halo event creation failed");
+                }
+            }
+            ~pack_stream() { cudaEventDestroy(ready); cudaStreamDestroy(stream); }
+        };
+        std::shared_ptr<pack_stream> pack = std::make_shared<pack_stream>();
+
+        template<class V1, class V2>
+        void start_pack(const thrust::device_vector<V1> &src, thrust::device_vector<V2> &dst) const {
+            // Include earlier reads of the reusable receive buffer, even on
+            // receive-only ranks. Local SpMV may now run alongside packing.
+            precondition(cudaEventRecord(pack->ready,0)==cudaSuccess &&
+                    cudaStreamWaitEvent(pack->stream,pack->ready,0)==cudaSuccess,
+                    "CUDA halo dependency failed");
+            if (!I.empty())
+                thrust::gather(thrust::cuda::par_nosync.on(pack->stream),
+                        I.begin(),I.end(),src.begin(),dst.begin());
+        }
+        void finish_pack() const {
+            precondition(cudaStreamSynchronize(pack->stream)==cudaSuccess,"CUDA halo pack failed");
+        }
+#endif
+        gather(size_t /*src_size*/, const std::vector<ptrdiff_t> &I, const params& prm)
             : I(detail::expand_index(I, math::static_rows<real>::value)), T(this->I.size())
-        { }
+        {
+#if defined(AMGCL_GPU_AWARE_MPI) && defined(AMGCL_CUDA_ASYNC_HALO)
+            cudaStream_t stream = nullptr;
+            if (prm.cusparse_handle)
+                precondition(cusparseGetStream(prm.cusparse_handle,&stream)==CUSPARSE_STATUS_SUCCESS &&
+                        !stream, "Async halo requires default cuSPARSE stream");
+#endif
+        }
 
         template <class V1, class V2>
         void operator()(const thrust::device_vector<V1> &src, thrust::device_vector<V2> &dst) const {
