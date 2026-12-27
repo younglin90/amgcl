@@ -205,3 +205,49 @@ An additional 48 integrations covered one and four requested threads,
 Counts matched in each comparison. Residual, divergence and velocity
 checks passed. Single-thread timings varied even when both modes used
 identical team sizes. This shared VM cannot establish a universal crossover.
+
+## Periodic shear with a changing pressure matrix
+
+Build pressure_density and run it with the side length in cells,
+step count, lag threshold and history length. Two CTest cases exercise
+full refresh and history on a 64 by 64 grid. For the older API compile
+the driver with AMGCL_DENSITY_BASELINE and pass zero for both options.
+
+The imposed periodic shear velocity is (sin y, 0). The density
+1 + 0.45 sin(x - t sin y) cos y is passively transported by that field.
+The prescribed pressure sin(x - t) cos y + 0.2 cos(2y + t) produces
+a face acceleration with the inverse arithmetic mean of adjacent
+densities. The driver adds the discrete gradient forcing to the shear,
+assembles the updated pressure matrix and divergence RHS, solves with
+a constant nullspace and corrects the face velocities. The independent
+check uses corrected velocity divergence normalized by predictor
+divergence, plus absolute RMS errors in pressure and velocity. This
+manufactured projection test prescribes the state at each step. It does
+not test density transport discretization or a production trajectory.
+
+Each series runs 12 steps with dt = h / 4 on a square of side 2 pi.
+Compare four settings in this order and then in reverse. The first
+two are full refresh without history at 7c4255a and 8108a93. The last
+two are 8108a93 with a 0.02 lag threshold, first without history then
+with three pressure vectors reprojected on the current operator.
+Lagged counts are for the last setting out of 11 possible updates.
+Total times include assembly, setup, updates, solves and validation.
+GCC -O2 FP64 on a shared VM, passive OpenMP waiting, two samples per
+setting. Only the linear algebra uses OpenMP.
+
+| Threads | Side | Lagged | Iterations in the four settings | Mean total s in the four settings |
+|---|---:|---:|---:|---:|
+| 1 | 64 | 9 | 60 / 60 / 60 / 30 | 0.0445 / 0.0461 / 0.0325 / 0.0222 |
+| 1 | 128 | 10 | 64 / 64 / 69 / 11 | 0.3320 / 0.2517 / 0.1679 / 0.0622 |
+| 1 | 256 | 11 | 84 / 84 / 84 / 44 | 1.1279 / 1.0651 / 0.9147 / 0.5200 |
+| 4 | 64 | 9 | 60 / 60 / 60 / 30 | 0.1300 / 0.1386 / 0.0832 / 0.1099 |
+| 4 | 128 | 10 | 64 / 64 / 69 / 11 | 0.3582 / 0.3514 / 0.2064 / 0.0926 |
+| 4 | 256 | 11 | 84 / 84 / 84 / 44 | 1.2709 / 1.4329 / 0.8741 / 0.6038 |
+
+All 576 solves passed. The largest normalized divergence was below
+9.95e-9. Maximum RMS velocity and pressure errors were below 3.62e-11
+and 1.68e-9 respectively. On 128 by 128, lag alone increased the number
+of iterations from 64 to 69. The pressure family spans at most three
+spatial vectors, which strongly favors history projection. On 64 by 64
+with four threads, projection reduced iterations but took longer than
+lag alone. The measured timings do not establish a general speedup.

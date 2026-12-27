@@ -94,6 +94,13 @@ add_executable(test_local_index test_local_index.cpp)
 target_link_libraries(test_local_index amgcl)
 add_test(NAME test_local_index COMMAND test_local_index)
 set_tests_properties(test_local_index PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2")
+add_executable(pressure_density pressure_density.cpp)
+target_link_libraries(pressure_density amgcl)
+add_test(NAME test_pressure_density_refresh COMMAND pressure_density 64 12 0 0)
+add_test(NAME test_pressure_density_history COMMAND pressure_density 64 12 0.02 3)
+set_tests_properties(test_pressure_density_refresh test_pressure_density_history
+    PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1")
+
 add_executable(pressure_vortex pressure_vortex.cpp)
 target_link_libraries(pressure_vortex amgcl)
 add_test(NAME test_pressure_vortex_cold COMMAND pressure_vortex 64 8 0)

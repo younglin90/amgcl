@@ -511,3 +511,52 @@ Run tests/pressure_regression.py with --max-steal 0.05 and
 returned nonzero for inconclusive timing. No iteration or RSS gate
 failed. The large difference on duct-mpi cannot be attributed to the
 solver with these measurements.
+
+## Recovered host comparison against 7c4255a
+
+Rebuilt 8108a93 and the original baseline with the same driver, GCC -O2,
+AMGCL_NO_BOOST and Open MPI 5.0.7. One thread per pinned rank. Setup
+includes partitioning. Total includes setup and solve. Times below
+are means of two observations per build in ABBA order. A launch counts as noisy
+when the peak guest steal across assigned CPUs exceeds 5%.
+
+| Matrix | MPI | Iterations old / new | Max residual | Setup s old / new | Total s old / new | Noisy out of 4 |
+|---|---:|---:|---:|---:|---:|---:|
+| cfd1 | 1 | 76 / 76 | 7.86e-09 | 0.317 / 0.324 | 1.161 / 1.240 | 4 |
+| cfd1 | 2 | 83 / 83 | 9.46e-09 | 0.170 / 0.214 | 0.618 / 0.669 | 0 |
+| cfd1 | 4 | 92 / 92 | 9.83e-09 | 0.187 / 0.183 | 0.746 / 0.725 | 3 |
+| cfd1 | 8 | 94 / 94 | 9.31e-09 | 0.128 / 0.166 | 0.474 / 0.556 | 2 |
+| cfd2 | 1 | 182 / 182 | 9.95e-09 | 0.571 / 0.636 | 3.989 / 4.108 | 4 |
+| cfd2 | 2 | 141 / 141 | 9.88e-09 | 0.324 / 0.359 | 2.077 / 1.924 | 3 |
+| cfd2 | 4 | 221 / 221 | 9.8e-09 | 0.234 / 0.227 | 2.291 / 2.288 | 2 |
+| cfd2 | 8 | 198 / 198 | 9.88e-09 | 0.172 / 0.168 | 1.964 / 1.770 | 1 |
+| parabolic_fem | 1 | 14 / 14 | 3.04e-09 | 1.062 / 0.847 | 1.529 / 1.340 | 4 |
+| parabolic_fem | 2 | 10 / 10 | 5.18e-09 | 0.521 / 0.453 | 0.755 / 0.740 | 3 |
+| parabolic_fem | 4 | 11 / 11 | 5.42e-09 | 0.317 / 0.312 | 0.503 / 0.515 | 2 |
+| parabolic_fem | 8 | 11 / 11 | 7.46e-09 | 0.180 / 0.187 | 0.347 / 0.345 | 0 |
+
+### Repeated comparisons with one warmup per build and six measured pairs
+
+| Matrix and rank | Iterations | Max residual | Median total s reference / candidate | Median paired ratio | Noisy out of 12 | Timing |
+|---|---:|---:|---:|---:|---:|---|
+| cfd1-4 | 92 | 9.83e-09 | 0.7287 / 0.6563 | 0.874 | 6 | inconclusive |
+| cfd1-8 | 94 | 9.31e-09 | 0.4928 / 0.5392 | 1.136 | 5 | inconclusive |
+| cfd2-4 | 221 | 9.8e-09 | 2.1903 / 2.3298 | 1.028 | 2 | inconclusive |
+| cfd2-8 | 198 | 9.88e-09 | 1.5974 / 1.6111 | 1.013 | 4 | inconclusive |
+| parabolic_fem-4 | 11 | 5.42e-09 | 0.5015 / 0.4849 | 0.987 | 6 | inconclusive |
+| parabolic_fem-8 | 11 | 7.46e-09 | 0.3223 / 0.3054 | 1.005 | 5 | inconclusive |
+
+### Unmerged adaptive halo trial against 8108a93, eight ranks
+
+| Matrix and rank | Iterations | Max residual | Median total s reference / candidate | Median paired ratio | Noisy out of 12 | Timing |
+|---|---:|---:|---:|---:|---:|---|
+| cfd1 | 94 | 9.31e-09 | 0.4408 / 0.5020 | 1.073 | 8 | inconclusive |
+| cfd2 | 198 | 9.88e-09 | 1.6881 / 1.6355 | 0.956 | 2 | inconclusive |
+
+All 272 solves passed independent residual checks, including 112 cube and duct solves outside these tables. The measured 8-rank
+totals were lower than 4-rank totals on this host, including both
+reference and current in the six-pair run. This reversal from the earlier
+high-interference VM happened on unchanged code. The adaptive waiting
+trial increased the median paired time ratio on cfd1 and decreased it
+on cfd2. No change to the default or publication of the trial is justified.
+Both experimental patches remain outside master.
