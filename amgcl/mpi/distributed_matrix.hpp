@@ -152,7 +152,7 @@ struct remote_product {
  */
 template <class Matrix>
 struct remote_product<Matrix,
-    typename std::enable_if<backend::detail::use_builtin_matrix_ops<Matrix>::value>::type
+    typename std::enable_if<backend::detail::provides_rows<Matrix>::value>::type
     >
 {
     typedef typename backend::value_type<Matrix>::type value_type;

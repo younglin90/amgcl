@@ -10,6 +10,7 @@
 
 #include <amgcl/backend/builtin.hpp>
 #include <amgcl/backend/builtin_hybrid.hpp>
+#include <amgcl/backend/builtin_sell.hpp>
 #include <amgcl/value_type/complex.hpp>
 #include <amgcl/value_type/static_matrix.hpp>
 #include <amgcl/adapter/crs_tuple.hpp>
@@ -228,6 +229,8 @@ int main(int argc, char *argv[]) {
             test<std::complex<double>, std::complex<double> >(world, "complex" + s, n, step);
             test<block, block_rhs>(world, "blocks" + s, n, step);
             test<block, double, amgcl::backend::builtin_hybrid<block> >(world, "hybrid" + s, n, step);
+            test<double, double, amgcl::backend::builtin_sell<double> >(world, "sell" + s, n, step);
+            test<block, block_rhs, amgcl::backend::builtin_sell<block> >(world, "sell blocks" + s, n, step);
             test_patterns(world, "patterns" + s, n, step);
         }
     }
