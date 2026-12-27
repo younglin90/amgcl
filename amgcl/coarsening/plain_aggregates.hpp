@@ -43,6 +43,7 @@ THE SOFTWARE.
 
 #include <amgcl/util.hpp>
 #include <amgcl/backend/builtin.hpp>
+#include <amgcl/coarsening/detail/strength.hpp>
 
 namespace amgcl {
 namespace coarsening {
@@ -58,7 +59,8 @@ namespace coarsening {
  * Modification of a greedy aggregation scheme from \cite Vanek1996.
  * Connectivity is defined in a symmetric way, that is, two variables \f$i\f$
  * and \f$j\f$ are considered to be connected to each other if
- * \f$a_{ij}^2/a_{ii}a_{jj} > \varepsilon_{strong}\f$. Variables without
+ * \f$a_{ij}^2/a_{ii}a_{jj} > \varepsilon_{strong}\f$ (see params::symmetrize
+ * for nonsymmetric matrices). Variables without
  * neighbours (resulting, e.g., from Dirichlet conditions) are excluded from
  * aggregation process. The aggregation is completed in a single pass over
  * variables: variables adjacent to a new aggregate are temporarily marked as
@@ -81,6 +83,27 @@ struct plain_aggregates {
          * \varepsilon_{strong} < 1.\f$
          */
         float eps_strong;
+
+        /// Symmetrize the matrix before looking for the strong connections.
+        /**
+         * The definition above only uses the value \f$a_{ij}\f$ from the row
+         * of the variable. When the matrix is not symmetric, it may happen that
+         * \f$i\f$ is strongly connected to \f$j\f$, but not the other way
+         * around. This is always so for the upwind discretization of a
+         * convection-dominated problem. The aggregates are small in this case,
+         * and the coarse matrices are expensive.
+         *
+         * With this option \f$|a_{ij}|\f$ is replaced with \f$(|a_{ij}| +
+         * |a_{ji}|) / 2\f$ (M. Brezina, T. Manteuffel, S. McCormick, J. Ruge,
+         * G. Sanders, Towards Adaptive Smoothed Aggregation (aSA) for
+         * Nonsymmetric Problems, SIAM J. Sci. Comput. 32 (2010) 14-39). Only
+         * the choice of the connections is affected: the system matrix does not
+         * change. The outcome is the same for symmetric matrices.
+         *
+         * The rows of the matrix have to be sorted by column, which amgcl::amg
+         * takes care of.
+         */
+        bool symmetrize;
 
         /// Find the aggregates in parallel.
         /**
@@ -115,19 +138,21 @@ struct plain_aggregates {
          */
         bool mis2;
 
-        params() : eps_strong(0.08f), parallel(false), mis2(false) {}
+        params() : eps_strong(0.08f), symmetrize(false), parallel(false), mis2(false) {}
 
 #ifndef AMGCL_NO_BOOST
         params(const boost::property_tree::ptree &p)
             : AMGCL_PARAMS_IMPORT_VALUE(p, eps_strong),
+              AMGCL_PARAMS_IMPORT_VALUE(p, symmetrize),
               AMGCL_PARAMS_IMPORT_VALUE(p, parallel),
               AMGCL_PARAMS_IMPORT_VALUE(p, mis2)
         {
-            check_params(p, {"eps_strong", "parallel", "mis2", "block_size"});
+            check_params(p, {"eps_strong", "symmetrize", "parallel", "mis2", "block_size"});
         }
 
         void get(boost::property_tree::ptree &p, const std::string &path) const {
             AMGCL_PARAMS_EXPORT_VALUE(p, path, eps_strong);
+            AMGCL_PARAMS_EXPORT_VALUE(p, path, symmetrize);
             AMGCL_PARAMS_EXPORT_VALUE(p, path, parallel);
             AMGCL_PARAMS_EXPORT_VALUE(p, path, mis2);
         }
@@ -187,7 +212,10 @@ struct plain_aggregates {
                 ptrdiff_t c = A.col[j];
                 value_type v = A.val[j];
 
-                strong_connection[j] = (c != i) && (eps_dia_i * (*dia)[c] < v * v);
+                strong_connection[j] = (c != i) && (prm.symmetrize
+                    ? detail::symmetrized_strong<value_type>(eps_dia_i * (*dia)[c], v * v,
+                        [&]() { return detail::squared_magnitude(A, c, i); })
+                    : (eps_dia_i * (*dia)[c] < v * v));
             }
 
             while(beg < end && !strong_connection[beg  ]) ++beg;
