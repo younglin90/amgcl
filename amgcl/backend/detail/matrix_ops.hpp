@@ -42,6 +42,10 @@ namespace detail {
 template <class Matrix, class Enable = void>
 struct use_builtin_matrix_ops : std::false_type {};
 
+// Whether the rows of the matrix are accessible one by one in the host memory.
+template <class Matrix, class Enable = void>
+struct provides_rows : use_builtin_matrix_ops<Matrix> {};
+
 } // namespace detail
 
 template <class Alpha, class Matrix, class Vector1, class Beta, class Vector2>
