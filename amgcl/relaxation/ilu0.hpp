@@ -416,7 +416,7 @@ struct ilu0 {
                         ++Lhead;
                     } else if (c == i) {
                         D[i] = A.val[j];
-                        if (shift) D[i] = D[i] * shift_factor;
+                        if (shift) D[i] = shift_factor * D[i];
                     } else {
                         U.col[Uhead] = c;
                         U.val[Uhead] = A.val[j];

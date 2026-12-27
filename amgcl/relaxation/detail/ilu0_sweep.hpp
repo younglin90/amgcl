@@ -256,7 +256,11 @@ class ilu0_sweep {
 
                     if (relax) {
                         AMGCL_SIMD_LOOP
-                        for(int i = 0; i < lanes; ++i) res[i] = damped ? x[row[i]] + damping*res[i] : x[row[i]] - sum[i];
+                        for(int i = 0; i < lanes; ++i) {
+                            // Eigen sum and difference expressions have distinct types.
+                            if (damped) res[i] = x[row[i]] + damping*res[i];
+                            else res[i] = x[row[i]] - sum[i];
+                        }
 
                         for(int i = 0; i < lanes; ++i) x[row[i]] = res[i];
                     }
