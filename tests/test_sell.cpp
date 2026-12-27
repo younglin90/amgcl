@@ -101,8 +101,19 @@ void check_close(const Vec &a, const Vec &b, double eps) {
     BOOST_CHECK_EQUAL(different, 0u);
 }
 
+// Rounds the elements to those representable by the type used to store them.
+template <class S, class T>
+typename std::enable_if<std::is_arithmetic<T>::value>::type
+round_to(T &v) { v = static_cast<T>(static_cast<S>(v)); }
+
+template <class S, class T, int N>
+void round_to(amgcl::static_matrix<T, N, N> &v) { for(int i = 0; i < N * N; ++i) round_to<S>(v(i)); }
+
+template <class S, class T>
+void round_to(std::complex<T>&) {}
+
 // V: matrix values, X and Y: elements of the vectors.
-template <class V, class X, class Y>
+template <class V, class X, class Y, class Storage>
 void test_products(size_t n, size_t m, pattern p) {
     typedef typename amgcl::math::scalar_of<Y>::type S;
     const S one = 1, zero = 0;
@@ -112,8 +123,10 @@ void test_products(size_t n, size_t m, pattern p) {
             std::numeric_limits<typename amgcl::math::scalar_of<V>::type>::epsilon(),
             std::numeric_limits<S>::epsilon());
 
-    const backend::crs<V>  A = random_matrix<V>(n, m, p);
-    const backend::sell<V> B(A);
+    backend::crs<V> A = random_matrix<V>(n, m, p);
+    for(size_t j = 0; j < A.nnz; ++j) round_to<Storage>(A.val[j]);
+
+    const backend::sell<V, Storage> B(A);
 
     BOOST_CHECK_EQUAL(backend::rows(B), n);
     BOOST_CHECK_EQUAL(backend::cols(B), m);
@@ -174,19 +187,19 @@ void for_each_isa(F f) {
     isa = best;
 }
 
-template <class V, class X, class Y>
+template <class V, class X, class Y, class Storage = typename backend::sell<V>::storage_type>
 void test_sizes() {
     for(pattern p : {regular, uneven, dense_row, sparse_rows, empty})
         for(size_t n : {1, 3, 16, 17, 1000})
             for(size_t m : {1, 40, 500})
                 BOOST_TEST_CONTEXT("Pattern " << p << ", " << n << " x " << m)
-                    test_products<V, X, Y>(n, m, p);
+                    test_products<V, X, Y, Storage>(n, m, p);
 }
 
-template <class T, class U, int N>
+template <class T, class U, int N, class Storage = T>
 void test_blocks() {
     test_sizes<
-        amgcl::static_matrix<T, N, N>, amgcl::static_matrix<U, N, 1>, amgcl::static_matrix<U, N, 1>
+        amgcl::static_matrix<T, N, N>, amgcl::static_matrix<U, N, 1>, amgcl::static_matrix<U, N, 1>, Storage
         >();
 }
 
@@ -224,6 +237,10 @@ BOOST_AUTO_TEST_CASE(scalar_products)
         test_sizes<float,  float,  double>();
         test_sizes<double, float,  float >();
         test_sizes<std::complex<double>, std::complex<double>, std::complex<double> >();
+
+        test_sizes<float,  float,  float,  backend::bfloat16>();
+        test_sizes<float,  double, float,  backend::bfloat16>();
+        test_sizes<double, double, double, backend::bfloat16>();
     });
 }
 
@@ -234,6 +251,7 @@ BOOST_AUTO_TEST_CASE(block_products)
         test_blocks<float,  float,  3>();
         test_blocks<float,  double, 4>();
         test_blocks<double, double, 5>();
+        test_blocks<float,  float,  3, backend::bfloat16>();
     });
 }
 
@@ -259,15 +277,104 @@ BOOST_AUTO_TEST_CASE(block_matrix_with_scalar_vectors)
     });
 }
 
-// The padding should not read outside of the vector.
-BOOST_AUTO_TEST_CASE(padding_refers_to_existing_columns)
+// Number of chunks with the given layout.
+template <class Matrix>
+size_t count(const Matrix &A, backend::detail::sell_layout l) {
+    return std::count_if(A.chunks.data(), A.chunks.data() + A.nchunks,
+            [l](const backend::detail::sell_chunk &c) { return c.layout == l; });
+}
+
+BOOST_AUTO_TEST_CASE(storage)
 {
-    for(pattern p : {uneven, dense_row, sparse_rows, empty}) {
+    for(pattern p : {regular, uneven, dense_row, sparse_rows, empty}) {
         const backend::sell<double> A(random_matrix<double>(1001, 77, p));
-        const ptrdiff_t n = A.ptr.data()[A.nchunks];
-        BOOST_CHECK(std::all_of(A.col.data(), A.col.data() + n,
-                    [](int32_t c) { return 0 <= c && c < 77; }));
-        BOOST_CHECK(100 * n <= A.fill_limit * static_cast<ptrdiff_t>(A.nnz));
+        const auto &end = A.chunks.data()[A.nchunks];
+
+        BOOST_CHECK(100 * end.val <= A.fill_limit * static_cast<ptrdiff_t>(A.nnz));
+        BOOST_CHECK_EQUAL(count(A, backend::detail::sell_long), 0u);
+
+        // The last chunk is not complete, and is better stored by rows.
+        if (p == empty)
+            BOOST_CHECK_EQUAL(count(A, backend::detail::sell_short), A.nchunks);
+        else if (p == regular)
+            BOOST_CHECK_EQUAL(count(A, backend::detail::sell_short), A.nchunks - 1);
+        else if (p == sparse_rows)
+            BOOST_CHECK(count(A, backend::detail::sell_by_rows) > 0);
+
+        // The padding should not read outside of the vector.
+        for(size_t c = 0; c < A.nchunks; ++c) {
+            const auto &h = A.chunks.data()[c];
+            if (h.layout != backend::detail::sell_short) continue;
+
+            const uint16_t *col = A.col.data() + h.col;
+            for(int32_t j = 0; j < h.width; ++j) {
+                for(int32_t r = 0; r < A.chunk; ++r) {
+                    const int32_t k = backend::detail::sell_int32(col + 2 * j) + col[2 * h.width + j * A.chunk + r];
+                    BOOST_REQUIRE(0 <= k && k < 77);
+                }
+            }
+        }
+    }
+}
+
+// The distance between the columns may need more than 16 bits.
+BOOST_AUTO_TEST_CASE(wide_matrix)
+{
+    const ptrdiff_t n = 640, m = 1000000;
+
+    for(ptrdiff_t limit : {65535, 65536}) {
+        std::vector<ptrdiff_t> ptr(1, 0), col;
+        std::vector<double> val;
+        for(ptrdiff_t i = 0; i < n; ++i) {
+            // Two groups of columns, there is only one in some of the rows.
+            const ptrdiff_t c[] = {
+                i / 64 * 1000 + (i % 7 == 3 ? limit : i % 5), 900000 + i
+            };
+            for(int k = 0; k < (i % 11 ? 2 : 1); ++k) {
+                col.push_back(c[k]);
+                val.push_back(rnd());
+            }
+            ptr.push_back(col.size());
+        }
+
+        const backend::crs<double>  A(n, m, ptr, col, val);
+        const backend::sell<double> B(A);
+        BOOST_CHECK_EQUAL(count(B, backend::detail::sell_long) > 0, limit > 65535);
+
+        const auto x = random_vector<double>(m);
+        backend::numa_vector<double> y1(n), y2(n);
+
+        for_each_isa([&]{
+            backend::spmv(1, A, x, 0, y1);
+            backend::spmv(1, B, x, 0, y2);
+            check_close(y1, y2, 1e-14);
+        });
+    }
+}
+
+BOOST_AUTO_TEST_CASE(bfloat16_rounding)
+{
+    using backend::bfloat16;
+
+    auto round = [](double v) { return static_cast<double>(static_cast<float>(bfloat16(v))); };
+
+    for(double v : {0.0, 1.0, -1.0, 0.5, 1.0078125, 1e38, -3.0})
+        BOOST_CHECK_SMALL(round(v) / (v ? v : 1) - (v != 0), 1.0 / 256);
+
+    // Exact numbers, ties go to the even ones.
+    BOOST_CHECK_EQUAL(round(1.0078125), 1.0078125);
+    BOOST_CHECK_EQUAL(round(1.00390625), 1.0);
+    BOOST_CHECK_EQUAL(round(1.01171875), 1.015625);
+    BOOST_CHECK_EQUAL(round(1.004), 1.0078125);
+    BOOST_CHECK_EQUAL(round(-1.004), -1.0078125);
+
+    const double inf = std::numeric_limits<double>::infinity();
+    BOOST_CHECK_EQUAL(round(inf), inf);
+    BOOST_CHECK(std::isnan(round(std::numeric_limits<double>::quiet_NaN())));
+
+    for(int i = 0; i < 1000; ++i) {
+        const double v = std::ldexp(rnd(), static_cast<int>(rng() % 200) - 100);
+        BOOST_CHECK(std::abs(round(v) - v) <= std::abs(v) / 256);
     }
 }
 
@@ -303,6 +410,46 @@ BOOST_AUTO_TEST_CASE(same_iterations_as_builtin)
             }
         }
     }
+}
+
+// The solver uses the exact matrix, so the solution has the full precision.
+BOOST_AUTO_TEST_CASE(bfloat16_preconditioner)
+{
+    typedef amgcl::make_solver<
+        amgcl::amg<
+            backend::builtin_sell_bf16<float>,
+            amgcl::runtime::coarsening::wrapper,
+            amgcl::runtime::relaxation::wrapper
+            >,
+        amgcl::runtime::solver::wrapper< backend::builtin_sell<double> >
+        > Solver;
+
+    problem p;
+    auto A = std::tie(p.n, p.ptr, p.col, p.val);
+
+    for(std::string relax : {"spai0", "ilu0", "chebyshev", "gauss_seidel", "spai1"}) {
+        BOOST_TEST_CONTEXT(relax) {
+            boost::property_tree::ptree prm;
+            prm.put("solver.type", "bicgstab");
+            prm.put("solver.tol", 1e-10);
+            prm.put("precond.relax.type", relax);
+            prm.put("precond.coarse_enough", 100);
+
+            std::vector<double> x, y(p.n, 0.0), r(p.n);
+            const auto a = solve< backend::builtin<double>, backend::builtin<double> >(p, prm, x);
+
+            Solver S(A, prm);
+            const auto b = S(backend::sell<double>(A), p.rhs, y);
+            BOOST_CHECK(std::get<0>(b) <= std::get<0>(a) + 2);
+
+            backend::residual(p.rhs, backend::crs<double>(A), y, r);
+            BOOST_CHECK_SMALL(
+                    std::sqrt(backend::inner_product(r, r) / backend::inner_product(p.rhs, p.rhs)), 1e-9);
+        }
+    }
+
+    BOOST_CHECK((backend::approximate_matrix< backend::builtin_sell_bf16<float> >::value));
+    BOOST_CHECK((!backend::approximate_matrix< backend::builtin_sell<float> >::value));
 }
 
 BOOST_AUTO_TEST_CASE(rebuild)

@@ -419,6 +419,14 @@ reinterpret_as_rhs(Vector &&x) {
         >::get(std::forward<Vector>(x));
 }
 
+/// Are the matrices rounded when those are copied to the backend?
+/**
+ * The matrix stored by a preconditioner is then not suitable for the iterative
+ * solver.
+ */
+template <class Backend, class Enable = void>
+struct approximate_matrix : std::false_type {};
+
 /// Is the relaxation supported by the backend?
 template <class Backend, template <class> class Relaxation, class Enable = void>
 struct relaxation_is_supported : std::true_type {};

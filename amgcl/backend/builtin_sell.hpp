@@ -68,8 +68,11 @@ struct sell_value {
 
     typedef V element;
 
-    static V    load(const V *p, ptrdiff_t)         { return *p; }
-    static void store(const V &v, V *p, ptrdiff_t)  { *p = v; }
+    template <class S>
+    static V load(const S *p, ptrdiff_t) { return static_cast<V>(*p); }
+
+    template <class S>
+    static void store(const V &v, S *p, ptrdiff_t) { *p = static_cast<S>(v); }
 };
 
 template <class T, int N>
@@ -78,14 +81,16 @@ struct sell_value< static_matrix<T, N, N> > {
 
     typedef T element;
 
-    static static_matrix<T, N, N> load(const T *p, ptrdiff_t stride) {
+    template <class S>
+    static static_matrix<T, N, N> load(const S *p, ptrdiff_t stride) {
         static_matrix<T, N, N> v;
-        for(int i = 0; i < N * N; ++i) v(i) = p[i * stride];
+        for(int i = 0; i < N * N; ++i) v(i) = static_cast<T>(p[i * stride]);
         return v;
     }
 
-    static void store(const static_matrix<T, N, N> &v, T *p, ptrdiff_t stride) {
-        for(int i = 0; i < N * N; ++i) p[i * stride] = v(i);
+    template <class S>
+    static void store(const static_matrix<T, N, N> &v, S *p, ptrdiff_t stride) {
+        for(int i = 0; i < N * N; ++i) p[i * stride] = static_cast<S>(v(i));
     }
 };
 
@@ -141,16 +146,22 @@ class sell_array {
  * chunk needs no horizontal operations. The nonzeros of a row are added in the
  * same order as with the CRS format.
  *
- * Chunks where the padding would take too much are stored by rows.
+ * The columns next to each other in a chunk are usually close, so only the
+ * first (smallest) one is stored for each group of C, together with the 16-bit
+ * distances to it. Chunks where those do not fit into 16 bits use 32-bit column
+ * numbers. Chunks where the padding would take too much are stored by rows.
  *
  * \param V Value type. Products with scalars and static matrices are vectorized.
+ * \param S Type used to store the values, or the elements of the block values.
+ *          May be set to amgcl::backend::bfloat16 when V has the elements of
+ *          type float or double.
  */
-template <typename V>
+template <typename V, typename S = typename detail::sell_value<V>::element>
 struct sell {
-    typedef V         value_type;
-    typedef V         val_type;
-    typedef int32_t   col_type;
-    typedef ptrdiff_t ptr_type;
+    typedef V       value_type;
+    typedef V       val_type;
+    typedef int32_t col_type;
+    typedef S       storage_type;
 
     typedef detail::sell_value<V>          storage;
     typedef typename storage::element      element_type;
@@ -158,7 +169,7 @@ struct sell {
     /// Block size of the value type.
     static const int dim = storage::dim;
 
-    /// Rows in a chunk: these fill a cache line with elements.
+    /// Rows in a chunk: the same number of the vector elements fills a cache line.
     static const int chunk = sizeof(element_type) > 16 ? 4 : 64 / sizeof(element_type);
 
     /// A chunk is stored by rows when it would take more than fill_limit slots per 100 nonzeros.
@@ -166,11 +177,10 @@ struct sell {
 
     size_t nrows, ncols, nnz, nchunks;
 
-    detail::sell_array<ptr_type>     ptr;   ///< Start of each chunk.
-    detail::sell_array<int32_t>      width; ///< Width of each chunk, -1 if it is stored by rows.
-    detail::sell_array<int32_t>      len;   ///< Number of nonzeros in each row.
-    detail::sell_array<col_type>     col;
-    detail::sell_array<element_type> val;
+    detail::sell_array<detail::sell_chunk> chunks;
+    detail::sell_array<int32_t>            len; ///< Number of nonzeros in each row.
+    detail::sell_array<uint16_t>           col; ///< Column numbers, see detail::sell_layout.
+    detail::sell_array<storage_type>       val;
 
     /// Copies any matrix that supports iteration over the rows.
     template <class Matrix>
@@ -183,82 +193,37 @@ struct sell {
 
         const ptrdiff_t n = static_cast<ptrdiff_t>(nchunks);
 
-        ptr.allocate(nchunks + 1);
-        width.allocate(nchunks);
+        chunks.allocate(nchunks + 1);
         len.allocate(nrows);
 
-        ptr_type *p = ptr.data();
-        p[0] = 0;
-
         ptrdiff_t total = 0;
-#pragma omp parallel for schedule(static) reduction(+:total)
-        for(ptrdiff_t c = 0; c < n; ++c) {
-            ptrdiff_t sum = 0;
-            int32_t   max = 0;
-            for(ptrdiff_t i = c * chunk, e = row_end(c); i < e; ++i) {
-                int32_t w = 0;
-                for(auto a = backend::row_begin(A, i); a; ++a) ++w;
-                len.data()[i] = w;
-                max  = std::max(max, w);
-                sum += w;
-            }
+#pragma omp parallel reduction(+:total)
+        {
+            std::vector<col_type> cmin, cmax;
 
-            const ptrdiff_t slots = static_cast<ptrdiff_t>(max) * chunk;
-            const bool by_rows = slots * 100 > sum * fill_limit;
-
-            width.data()[c] = by_rows ? -1 : max;
-            p[c + 1] = static_cast<ptr_type>(by_rows ? sum : slots);
-            total += sum;
+#pragma omp for schedule(static)
+            for(ptrdiff_t c = 0; c < n; ++c)
+                total += init_chunk(A, c, cmin, cmax);
         }
         nnz = total;
 
-        for(size_t c = 0; c < nchunks; ++c) p[c + 1] += p[c];
+        ptrdiff_t val_size = 0, col_size = 0;
+        for(size_t c = 0; c < nchunks; ++c) {
+            detail::sell_chunk &h = chunks.data()[c];
+            const ptrdiff_t v = h.val, k = h.col;
+            h.val = val_size; val_size += v;
+            h.col = col_size; col_size += k;
+        }
+        const detail::sell_chunk end = {val_size, col_size, 0, detail::sell_short};
+        chunks.data()[nchunks] = end;
 
-        col.allocate(p[nchunks]);
-        val.allocate(static_cast<size_t>(p[nchunks]) * dim * dim);
+        col.allocate(col_size);
+        val.allocate(val_size);
 
         // The memory is touched here for the first time by the same threads
         // that use it in the matrix-vector products.
 #pragma omp parallel for schedule(static)
-        for(ptrdiff_t c = 0; c < n; ++c) {
-            col_type      last = 0; // Padding should refer to an existing column.
-            const int32_t w    = width.data()[c];
-            const ptrdiff_t beg = c * chunk, end = row_end(c);
-
-            for(ptrdiff_t i = beg; i < end; ++i) {
-                col_type     *pc = col.data() + p[c];
-                element_type *pv = val.data() + p[c] * dim * dim;
-
-                if (w < 0) {
-                    for(ptrdiff_t k = beg; k < i; ++k) {
-                        pc += len.data()[k];
-                        pv += static_cast<ptrdiff_t>(len.data()[k]) * dim * dim;
-                    }
-                    for(auto a = backend::row_begin(A, i); a; ++a, ++pc, pv += dim * dim) {
-                        *pc = static_cast<col_type>(a.col());
-                        storage::store(a.value(), pv, 1);
-                    }
-                } else {
-                    pc += i - beg;
-                    pv += i - beg;
-                    for(auto a = backend::row_begin(A, i); a; ++a, pc += chunk, pv += chunk * dim * dim) {
-                        *pc = last = static_cast<col_type>(a.col());
-                        storage::store(a.value(), pv, chunk);
-                    }
-                }
-            }
-
-            for(ptrdiff_t i = beg; i < beg + chunk && w > 0; ++i) {
-                ptrdiff_t j = i < end ? len.data()[i] : 0;
-                if (j) last = col.data()[p[c] + (j - 1) * chunk + i - beg];
-                for(; j < w; ++j) {
-                    const ptrdiff_t k = p[c] + j * chunk;
-                    col.data()[k + i - beg] = last;
-                    storage::store(math::zero<V>(),
-                            val.data() + k * dim * dim + i - beg, chunk);
-                }
-            }
-        }
+        for(ptrdiff_t c = 0; c < n; ++c) fill_chunk(A, c);
     }
 
     /// The end of the range of rows in the given chunk.
@@ -268,45 +233,62 @@ struct sell {
 
     class row_iterator {
         public:
-            row_iterator(const col_type *col, const element_type *val, int32_t n, ptrdiff_t stride)
-                : m_col(col), m_val(val), m_left(n), m_stride(stride) {}
+            // When base is set, it points to the first column of each group,
+            // and col points to the 16-bit distances. Otherwise col points to
+            // the 32-bit columns.
+            row_iterator(const uint16_t *col, const uint16_t *base, const storage_type *val,
+                    int32_t n, bool by_rows)
+                : m_col(col), m_base(base), m_val(val), m_left(n), m_stride(by_rows ? 1 : chunk) {}
 
             operator bool() const { return m_left > 0; }
 
             row_iterator& operator++() {
-                m_col += m_stride;
+                if (m_base) {
+                    m_col  += m_stride;
+                    m_base += 2;
+                } else {
+                    m_col  += 2 * m_stride;
+                }
                 m_val += m_stride * dim * dim;
                 --m_left;
                 return *this;
             }
 
-            col_type col()   const { return *m_col; }
+            col_type col() const {
+                return m_base ? detail::sell_int32(m_base) + *m_col : detail::sell_int32(m_col);
+            }
+
             val_type value() const { return storage::load(m_val, m_stride); }
 
         private:
-            const col_type     *m_col;
-            const element_type *m_val;
+            const uint16_t     *m_col;
+            const uint16_t     *m_base;
+            const storage_type *m_val;
             int32_t             m_left;
             ptrdiff_t           m_stride;
     };
 
     row_iterator row_begin(size_t row) const {
         const size_t c = row / chunk;
-        size_t start = ptr.data()[c], shift, stride;
+        const detail::sell_chunk &h = chunks.data()[c];
 
-        if (width.data()[c] < 0) {
-            for(size_t k = c * chunk; k < row; ++k) start += len.data()[k];
-            shift  = 0;
-            stride = 1;
-        } else {
-            shift  = row - c * chunk;
-            stride = chunk;
+        const uint16_t     *pc = col.data() + h.col;
+        const storage_type *pv = val.data() + h.val;
+
+        const int32_t w = len.data()[row];
+
+        if (h.layout == detail::sell_by_rows) {
+            size_t skip = 0;
+            for(size_t k = c * chunk; k < row; ++k) skip += len.data()[k];
+            return row_iterator(pc + 2 * skip, 0, pv + skip * dim * dim, w, true);
         }
 
-        return row_iterator(
-                col.data() + start + shift,
-                val.data() + start * dim * dim + shift,
-                len.data()[row], stride);
+        const size_t shift = row - c * chunk;
+
+        if (h.layout == detail::sell_long)
+            return row_iterator(pc + 2 * shift, 0, pv + shift, w, false);
+
+        return row_iterator(pc + 2 * static_cast<ptrdiff_t>(h.width) + shift, pc, pv + shift, w, false);
     }
 
     size_t rows()     const { return nrows; }
@@ -316,13 +298,140 @@ struct sell {
     size_t row_nonzeros(size_t row) const { return len.data()[row]; }
 
     size_t bytes() const {
-        return ptr.bytes() + width.bytes() + len.bytes() + col.bytes() + val.bytes();
+        return chunks.bytes() + len.bytes() + col.bytes() + val.bytes();
     }
+
+    private:
+        // The smallest column in the group of nonzeros with the number j.
+        static int32_t first(const uint16_t *pc, ptrdiff_t j, bool is_long) {
+            return detail::sell_int32(pc + 2 * j * (is_long ? chunk : 1));
+        }
+
+        static void set_first(uint16_t *pc, ptrdiff_t j, bool is_long, int32_t k) {
+            detail::sell_int32(pc + 2 * j * (is_long ? chunk : 1), k);
+        }
+
+        // The column of the nonzero number j in the row number r.
+        static void set_column(uint16_t *pc, ptrdiff_t width, ptrdiff_t j, ptrdiff_t r, bool is_long, int32_t k) {
+            if (is_long)
+                detail::sell_int32(pc + 2 * (j * chunk + r), k);
+            else
+                pc[2 * width + j * chunk + r] = static_cast<uint16_t>(k - first(pc, j, false));
+        }
+
+        // Chooses the layout, and saves the size of the chunk instead of its
+        // position. Returns the number of nonzeros.
+        template <class Matrix>
+        ptrdiff_t init_chunk(const Matrix &A, ptrdiff_t c,
+                std::vector<col_type> &cmin, std::vector<col_type> &cmax)
+        {
+            ptrdiff_t sum = 0;
+            int32_t   max = 0;
+
+            for(ptrdiff_t i = c * chunk, e = row_end(c); i < e; ++i) {
+                int32_t w = 0;
+                for(auto a = backend::row_begin(A, i); a; ++a, ++w) {
+                    const col_type k = static_cast<col_type>(a.col());
+
+                    if (w == max) {
+                        if (static_cast<size_t>(w) == cmin.size()) {
+                            cmin.push_back(k);
+                            cmax.push_back(k);
+                        }
+                        cmin[w] = cmax[w] = k;
+                        ++max;
+                    } else {
+                        cmin[w] = std::min(cmin[w], k);
+                        cmax[w] = std::max(cmax[w], k);
+                    }
+                }
+                len.data()[i] = w;
+                sum += w;
+            }
+
+            const ptrdiff_t slots = static_cast<ptrdiff_t>(max) * chunk;
+
+            detail::sell_chunk &h = chunks.data()[c];
+            h.width = max;
+
+            if (slots * 100 > sum * fill_limit) {
+                h.layout = detail::sell_by_rows;
+                h.val    = sum * dim * dim;
+                h.col    = 2 * sum;
+                return sum;
+            }
+
+            h.layout = detail::sell_short;
+            for(int32_t j = 0; j < max; ++j) {
+                if (cmax[j] - cmin[j] > std::numeric_limits<uint16_t>::max()) {
+                    h.layout = detail::sell_long;
+                    break;
+                }
+            }
+
+            h.val = slots * dim * dim;
+            h.col = h.layout == detail::sell_long ? 2 * slots : 2 * max + slots;
+
+            return sum;
+        }
+
+        template <class Matrix>
+        void fill_chunk(const Matrix &A, ptrdiff_t c) {
+            const detail::sell_chunk &h = chunks.data()[c];
+
+            uint16_t     *pc = col.data() + h.col;
+            storage_type *pv = val.data() + h.val;
+
+            const ptrdiff_t beg = c * chunk, end = row_end(c);
+
+            if (h.layout == detail::sell_by_rows) {
+                for(ptrdiff_t i = beg; i < end; ++i) {
+                    for(auto a = backend::row_begin(A, i); a; ++a, pc += 2, pv += dim * dim) {
+                        detail::sell_int32(pc, static_cast<int32_t>(a.col()));
+                        storage::store(a.value(), pv, 1);
+                    }
+                }
+                return;
+            }
+
+            // Find the smallest column in each group, the padding refers to it.
+            // In the long layout it is kept in place of the column from the
+            // first row, which is why that row goes last below.
+            const bool is_long = h.layout == detail::sell_long;
+
+            for(int32_t j = 0; j < h.width; ++j)
+                set_first(pc, j, is_long, std::numeric_limits<col_type>::max());
+
+            for(ptrdiff_t i = beg; i < end; ++i) {
+                int32_t j = 0;
+                for(auto a = backend::row_begin(A, i); a; ++a, ++j) {
+                    const col_type k = static_cast<col_type>(a.col());
+                    if (k < first(pc, j, is_long)) set_first(pc, j, is_long, k);
+                }
+            }
+
+            for(ptrdiff_t r = chunk - 1; r >= 0; --r) {
+                int32_t j = 0;
+
+                if (beg + r < end) {
+                    for(auto a = backend::row_begin(A, beg + r); a; ++a, ++j) {
+                        set_column(pc, h.width, j, r, is_long, static_cast<col_type>(a.col()));
+                        storage::store(a.value(), pv + static_cast<ptrdiff_t>(j) * chunk * dim * dim + r, chunk);
+                    }
+                }
+
+                for(; j < h.width; ++j) {
+                    set_column(pc, h.width, j, r, is_long, first(pc, j, is_long));
+                    storage::store(math::zero<V>(),
+                            pv + static_cast<ptrdiff_t>(j) * chunk * dim * dim + r, chunk);
+                }
+            }
+        }
 };
 
-template <typename V>
-struct row_nonzeros_impl< sell<V> > {
-    static size_t get(const sell<V> &A, size_t row) {
+template <typename V, typename S>
+struct row_nonzeros_impl< sell<V, S> > {
+    static size_t get(const sell<V, S> &A, size_t row) {
         return A.row_nonzeros(row);
     }
 };
@@ -332,11 +441,18 @@ struct row_nonzeros_impl< sell<V> > {
  * The hierarchy is constructed with the matrices in the CRS format, which are
  * then copied. The vectors are the same as in the builtin backend, and may be
  * mixed with those.
+ *
+ * \param StorageType Type used to store the elements of the matrices, see sell.
  */
-template <typename ValueType, typename ColumnType = ptrdiff_t, typename PointerType = ColumnType>
+template <
+    typename ValueType,
+    typename ColumnType = ptrdiff_t,
+    typename PointerType = ColumnType,
+    typename StorageType = typename detail::sell_value<ValueType>::element
+    >
 struct builtin_sell : public builtin<ValueType, ColumnType, PointerType> {
     typedef builtin<ValueType, ColumnType, PointerType> Base;
-    typedef sell<ValueType>                             matrix;
+    typedef sell<ValueType, StorageType>                matrix;
     typedef typename Base::params                       params;
 
     struct provides_row_iterator : std::true_type {};
@@ -349,29 +465,42 @@ struct builtin_sell : public builtin<ValueType, ColumnType, PointerType> {
     }
 };
 
-template <typename V1, typename V2, typename C, typename P>
-struct backends_compatible< builtin_sell<V1, C, P>, builtin_sell<V2, C, P> > : std::true_type {};
+/// Backend with the elements of the matrices stored as bfloat16 numbers.
+/**
+ * Only makes sense for a preconditioner. The matrix of the preconditioner is
+ * rounded to 8 significant bits, so the iterative solver needs its own copy.
+ */
+template <typename ValueType, typename ColumnType = ptrdiff_t, typename PointerType = ColumnType>
+using builtin_sell_bf16 = builtin_sell<ValueType, ColumnType, PointerType, bfloat16>;
 
-template <typename V1, typename V2, typename C, typename P>
-struct backends_compatible< builtin<V1, C, P>, builtin_sell<V2, C, P> > : std::true_type {};
+template <typename V, typename C, typename P>
+struct approximate_matrix< builtin_sell<V, C, P, bfloat16> > : std::true_type {};
 
-template <typename V1, typename V2, typename C, typename P>
-struct backends_compatible< builtin_sell<V1, C, P>, builtin<V2, C, P> > : std::true_type {};
+template <typename V1, typename S1, typename V2, typename S2, typename C, typename P>
+struct backends_compatible< builtin_sell<V1, C, P, S1>, builtin_sell<V2, C, P, S2> > : std::true_type {};
+
+template <typename V1, typename V2, typename S2, typename C, typename P>
+struct backends_compatible< builtin<V1, C, P>, builtin_sell<V2, C, P, S2> > : std::true_type {};
+
+template <typename V1, typename S1, typename V2, typename C, typename P>
+struct backends_compatible< builtin_sell<V1, C, P, S1>, builtin<V2, C, P> > : std::true_type {};
 
 namespace detail {
 
-template <class V1, class V2>
-struct common_scalar_backend< builtin_sell<V1>, builtin_sell<V2>,
+template <class V1, class S1, class V2, class S2>
+struct common_scalar_backend<
+    builtin_sell<V1, ptrdiff_t, ptrdiff_t, S1>,
+    builtin_sell<V2, ptrdiff_t, ptrdiff_t, S2>,
     typename std::enable_if<
         math::static_rows<V1>::value != 1 ||
         math::static_rows<V2>::value != 1
         >::type>
 {
-    typedef typename math::scalar_of<V1>::type S1;
-    typedef typename math::scalar_of<V2>::type S2;
+    typedef typename math::scalar_of<V1>::type T1;
+    typedef typename math::scalar_of<V2>::type T2;
 
     typedef builtin_sell<
-        typename std::conditional<(sizeof(S1) > sizeof(S2)), S1, S2>::type
+        typename std::conditional<(sizeof(T1) > sizeof(T2)), T1, T2>::type
         > type;
 };
 
@@ -383,10 +512,11 @@ struct common_scalar_backend< builtin_sell<V1>, builtin_sell<V2>,
 namespace detail {
 
 /// Matrix-vector product with a range of rows.
-template <class V, class Vector>
+template <class Matrix, class Vector>
 struct sell_product {
-    typedef sell<V> matrix;
-    typedef typename matrix::element_type T;
+    typedef Matrix matrix;
+    typedef typename matrix::element_type E;
+    typedef typename matrix::storage_type T;
 
     static const int C = matrix::chunk;
     static const int N = matrix::dim;
@@ -396,8 +526,8 @@ struct sell_product {
 
     // The sums are accumulated with the precision of the vector.
     typedef sell_simd<T, X,
-            (std::is_same<T, float>::value || std::is_same<T, double>::value) &&
-            (std::is_same<X, T>::value     || std::is_same<X, double>::value)
+            (std::is_same<E, float>::value || std::is_same<E, double>::value) &&
+            (std::is_same<X, E>::value     || std::is_same<X, double>::value)
         > simd;
 
     /// Number of chunks to process at once.
@@ -416,9 +546,7 @@ struct sell_product {
     static void vectorized(
             const matrix &A, const Vector &x, ptrdiff_t beg, ptrdiff_t end, F f, std::true_type)
     {
-        const sell_view<T> view = {
-            A.ptr.data(), A.width.data(), A.len.data(), A.col.data(), A.val.data()
-        };
+        const sell_view<T> view = {A.chunks.data(), A.len.data(), A.col.data(), A.val.data()};
         static_assert(sizeof(x_type) == N * sizeof(X), "Unsupported vector type");
         const X *px = reinterpret_cast<const X*>(&x[0]);
 
@@ -500,48 +628,48 @@ struct sell_subtract {
 };
 
 // The remote part of a distributed matrix may skip the empty rows.
-template <class V>
-struct provides_rows< sell<V> > : std::true_type {};
+template <class V, class S>
+struct provides_rows< sell<V, S> > : std::true_type {};
 
 } // namespace detail
 
-template <class Alpha, class V, class Vector1, class Beta, class Vector2>
-struct spmv_impl< Alpha, sell<V>, Vector1, Beta, Vector2 > {
-    static void apply(Alpha alpha, const sell<V> &A, const Vector1 &x, Beta beta, Vector2 &y) {
-        apply(alpha, A, x, beta, y, fused::same_rows<sell<V>, Vector1, Vector2>());
+template <class Alpha, class V, class S, class Vector1, class Beta, class Vector2>
+struct spmv_impl< Alpha, sell<V, S>, Vector1, Beta, Vector2 > {
+    static void apply(Alpha alpha, const sell<V, S> &A, const Vector1 &x, Beta beta, Vector2 &y) {
+        apply(alpha, A, x, beta, y, fused::same_rows<sell<V, S>, Vector1, Vector2>());
     }
 
-    static void apply(Alpha alpha, const sell<V> &A, const Vector1 &x, Beta beta, Vector2 &y, std::true_type) {
-        typedef detail::sell_product<V, Vector1> product;
-        typedef typename value_type<Vector2>::type S;
+    static void apply(Alpha alpha, const sell<V, S> &A, const Vector1 &x, Beta beta, Vector2 &y, std::true_type) {
+        typedef detail::sell_product<sell<V, S>, Vector1> product;
+        typedef typename value_type<Vector2>::type Y;
 
         if (math::is_zero(beta))
-            product::template apply<S>(A, x, detail::sell_assign<Alpha, Vector2>{alpha, y});
+            product::template apply<Y>(A, x, detail::sell_assign<Alpha, Vector2>{alpha, y});
         else
-            product::template apply<S>(A, x, detail::sell_update<Alpha, Beta, Vector2>{alpha, beta, y});
+            product::template apply<Y>(A, x, detail::sell_update<Alpha, Beta, Vector2>{alpha, beta, y});
     }
 
     // Mixed scalar and block types.
-    static void apply(Alpha alpha, const sell<V> &A, const Vector1 &x, Beta beta, Vector2 &y, std::false_type) {
+    static void apply(Alpha alpha, const sell<V, S> &A, const Vector1 &x, Beta beta, Vector2 &y, std::false_type) {
         auto X = backend::reinterpret_as_rhs<V>(x);
         auto Y = backend::reinterpret_as_rhs<V>(y);
         backend::spmv(alpha, A, X, beta, Y);
     }
 };
 
-template <class V, class Vector1, class Vector2, class Vector3>
-struct residual_impl< sell<V>, Vector1, Vector2, Vector3 > {
-    static void apply(const Vector1 &f, const sell<V> &A, const Vector2 &x, Vector3 &r) {
-        apply(f, A, x, r, fused::same_rows<sell<V>, Vector1, Vector2, Vector3>());
+template <class V, class S, class Vector1, class Vector2, class Vector3>
+struct residual_impl< sell<V, S>, Vector1, Vector2, Vector3 > {
+    static void apply(const Vector1 &f, const sell<V, S> &A, const Vector2 &x, Vector3 &r) {
+        apply(f, A, x, r, fused::same_rows<sell<V, S>, Vector1, Vector2, Vector3>());
     }
 
-    static void apply(const Vector1 &f, const sell<V> &A, const Vector2 &x, Vector3 &r, std::true_type) {
-        detail::sell_product<V, Vector2>::template apply<typename value_type<Vector3>::type>(
+    static void apply(const Vector1 &f, const sell<V, S> &A, const Vector2 &x, Vector3 &r, std::true_type) {
+        detail::sell_product<sell<V, S>, Vector2>::template apply<typename value_type<Vector3>::type>(
                 A, x, detail::sell_subtract<Vector1, Vector3>{f, r});
     }
 
     // Mixed scalar and block types.
-    static void apply(const Vector1 &f, const sell<V> &A, const Vector2 &x, Vector3 &r, std::false_type) {
+    static void apply(const Vector1 &f, const sell<V, S> &A, const Vector2 &x, Vector3 &r, std::false_type) {
         auto F = backend::reinterpret_as_rhs<V>(f);
         auto X = backend::reinterpret_as_rhs<V>(x);
         auto R = backend::reinterpret_as_rhs<V>(r);
@@ -551,9 +679,9 @@ struct residual_impl< sell<V>, Vector1, Vector2, Vector3 > {
 
 namespace fused {
 
-template <class Alpha, class V, class Vec1, class Beta, class Vec2>
-struct spmv_op< Alpha, sell<V>, Vec1, Beta, Vec2 > : stateless_op {
-    typedef sell<V> Matrix;
+template <class Alpha, class V, class S, class Vec1, class Beta, class Vec2>
+struct spmv_op< Alpha, sell<V, S>, Vec1, Beta, Vec2 > : stateless_op {
+    typedef sell<V, S> Matrix;
 
     static const bool fusable =
         host_vectors<Vec1, Vec2>::value && same_rows<Matrix, Vec1, Vec2>::value;
@@ -568,21 +696,21 @@ struct spmv_op< Alpha, sell<V>, Vec1, Beta, Vec2 > : stateless_op {
     void apply() { backend::spmv(alpha, A, x, beta, y); }
 
     void run(local&, ptrdiff_t beg, ptrdiff_t end) {
-        typedef backend::detail::sell_product<V, Vec1> product;
-        typedef typename value_type<Vec2>::type S;
+        typedef backend::detail::sell_product<Matrix, Vec1> product;
+        typedef typename value_type<Vec2>::type Y;
 
         if (math::is_zero(beta))
-            product::template apply<S>(A, x, beg, end,
+            product::template apply<Y>(A, x, beg, end,
                     backend::detail::sell_assign<Alpha, Vec2>{alpha, y});
         else
-            product::template apply<S>(A, x, beg, end,
+            product::template apply<Y>(A, x, beg, end,
                     backend::detail::sell_update<Alpha, Beta, Vec2>{alpha, beta, y});
     }
 };
 
-template <class Vec1, class V, class Vec2, class Vec3>
-struct residual_op< Vec1, sell<V>, Vec2, Vec3 > : stateless_op {
-    typedef sell<V> Matrix;
+template <class Vec1, class V, class S, class Vec2, class Vec3>
+struct residual_op< Vec1, sell<V, S>, Vec2, Vec3 > : stateless_op {
+    typedef sell<V, S> Matrix;
 
     static const bool fusable =
         host_vectors<Vec1, Vec2, Vec3>::value && same_rows<Matrix, Vec1, Vec2, Vec3>::value;
@@ -597,7 +725,7 @@ struct residual_op< Vec1, sell<V>, Vec2, Vec3 > : stateless_op {
     void apply() { backend::residual(rhs, A, x, r); }
 
     void run(local&, ptrdiff_t beg, ptrdiff_t end) {
-        backend::detail::sell_product<V, Vec2>::template apply<typename value_type<Vec3>::type>(
+        backend::detail::sell_product<Matrix, Vec2>::template apply<typename value_type<Vec3>::type>(
                 A, x, beg, end, backend::detail::sell_subtract<Vec1, Vec3>{rhs, r});
     }
 };
@@ -611,8 +739,8 @@ namespace detail {
 template <class Backend> class ilu_solve;
 
 // The triangular solves do not use the backend matrix.
-template <class V, class C, class P>
-class ilu_solve< backend::builtin_sell<V, C, P> >
+template <class V, class C, class P, class S>
+class ilu_solve< backend::builtin_sell<V, C, P, S> >
     : public ilu_solve< backend::builtin<V, C, P> >
 {
     typedef ilu_solve< backend::builtin<V, C, P> > Base;
