@@ -291,7 +291,7 @@ Aggregation with quality control
    K-cycle** (``precond.cycle.type=krylov``) and a suitable solver, see
    :ref:`amg-cycles`. The number of iterations then depends weakly on the size of
    the problem and on the Peclet number. An iteration is more expensive than the
-   one with the smoothed aggregation, so this pays off for large
+   one with the smoothed aggregation, so this may only pay off for strongly
    convection-dominated problems.
 
    The aggregates do not depend on the number of OpenMP threads. The near
