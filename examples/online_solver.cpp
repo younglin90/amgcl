@@ -69,12 +69,11 @@ int main(int argc, char *argv[]) {
     // The first configuration should be the most reliable one.
     std::vector<Solver::params> configs = {
         config({"precond.class=amg", "precond.coarsening.type=smoothed_aggregation",
-                "precond.coarsening.aggr.symmetrize=true", "precond.relax.type=ilu0"}, tol),
-        config({"precond.class=amg", "precond.coarsening.type=smoothed_aggregation",
-                "precond.coarsening.aggr.symmetrize=true", "precond.coarsening.aggr.mis2=true",
                 "precond.relax.type=ilu0"}, tol),
         config({"precond.class=amg", "precond.coarsening.type=smoothed_aggregation",
-                "precond.coarsening.aggr.symmetrize=true", "precond.relax.type=spai0"}, tol),
+                "precond.coarsening.aggr.mis2=true", "precond.relax.type=ilu0"}, tol),
+        config({"precond.class=amg", "precond.coarsening.type=smoothed_aggregation",
+                "precond.relax.type=spai0"}, tol),
         config({"precond.class=relaxation", "precond.type=ilu0"}, tol)
     };
 

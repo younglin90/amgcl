@@ -65,8 +65,8 @@ struct pmis {
         // Strong connectivity threshold
         scalar_type eps_strong;
 
-        // Symmetrize the matrix before looking for the strong connections, see
-        // amgcl::coarsening::plain_aggregates::params.
+        // Symmetrize the matrix before looking for the strong connections
+        // (enabled by default), see amgcl::coarsening::plain_aggregates::params.
         bool        symmetrize;
 
         // Threshold for the signed definition of the strong connections, see
@@ -76,7 +76,7 @@ struct pmis {
         // Block size for non-scalar problems.
         unsigned    block_size;
 
-        params() : eps_strong(0.08), symmetrize(false), eps_signed(0), block_size(1) { }
+        params() : eps_strong(0.08), symmetrize(true), eps_signed(0), block_size(1) { }
 
 #ifndef AMGCL_NO_BOOST
         params(const boost::property_tree::ptree &p)
@@ -409,9 +409,14 @@ struct pmis {
             a_trn = transposed_remote(A, val);
         }
 
-        auto transposed = [&a_trn](ptrdiff_t i, ptrdiff_t c) -> scalar_type {
+        // a_ij is used instead of a_ji when the latter is not stored.
+        auto squared = [](const val_type &v) -> scalar_type {
+            return strength::magnitude(static_cast<val_type>(v * v));
+        };
+
+        auto transposed = [&](ptrdiff_t i, ptrdiff_t c, const val_type &v) -> scalar_type {
             const ptrdiff_t k = strength::find_element(*a_trn, i, c);
-            return k < 0 ? scalar_type(0) : a_trn->val[k];
+            return k < 0 ? squared(v) : a_trn->val[k];
         };
 
         auto d = backend::diagonal(A_loc);
@@ -435,7 +440,7 @@ struct pmis {
 
                 s_loc[j] = (c == i) || (symmetrize
                     ? strength::symmetrized_strong<val_type>(eps_dia_i * D[c], v * v,
-                        [&]() { return strength::squared_magnitude(A_loc, c, i); })
+                        [&]() { return strength::squared_magnitude(A_loc, c, i, squared(v)); })
                     : (eps_dia_i * D[c] < v * v));
             }
 
@@ -445,7 +450,7 @@ struct pmis {
 
                 s_rem[j] = symmetrize
                     ? strength::symmetrized_strong<val_type>(eps_dia_i * D_rem[c], v * v,
-                        [&]() { return transposed(i, A_rem.col[j]); })
+                        [&]() { return transposed(i, A_rem.col[j], v); })
                     : (eps_dia_i * D_rem[c] < v * v);
             }
         }

@@ -234,13 +234,11 @@ online_solver
    Preconditioner              Parameters
    ==========================  =========================================================
    Smoothed aggregation with   ``precond.coarsening.type=smoothed_aggregation``,
-   ILU(0)                      ``precond.coarsening.aggr.symmetrize=true``,
-                               ``precond.relax.type=ilu0``
+   ILU(0)                      ``precond.relax.type=ilu0``
    The same with larger        as above and ``precond.coarsening.aggr.mis2=true``
    aggregates (not with MPI)
    Smoothed aggregation with   ``precond.coarsening.type=smoothed_aggregation``,
-   SPAI(0)                     ``precond.coarsening.aggr.symmetrize=true``,
-                               ``precond.relax.type=spai0``
+   SPAI(0)                     ``precond.relax.type=spai0``
    ILU(0) alone, may win when  ``precond.class=relaxation``, ``precond.type=ilu0``
    the time step is small
    ==========================  =========================================================

@@ -1,6 +1,7 @@
 #define BOOST_TEST_MODULE TestSymmetrizedStrength
 #include <boost/test/unit_test.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <complex>
 #include <random>
@@ -123,6 +124,32 @@ void check_same(const crs<V> &A) {
     }
 }
 
+typedef amgcl::backend::builtin<double> Backend;
+
+template <template <class> class Coarsening, template <class> class Relaxation>
+size_t iterations(const problem &p, bool symmetrize, bool mis2 = false, float eps_signed = 0) {
+    typedef amgcl::make_solver<
+        amgcl::amg<Backend, Coarsening, Relaxation>,
+        amgcl::solver::bicgstab<Backend>
+        > Solver;
+
+    typename Solver::params prm;
+    prm.solver.maxiter = 200;
+    prm.precond.coarse_enough = 500;
+    prm.precond.coarsening.aggr.symmetrize = symmetrize;
+    prm.precond.coarsening.aggr.mis2       = mis2;
+    prm.precond.coarsening.aggr.eps_signed = eps_signed;
+
+    Solver solve(std::tie(p.n, p.ptr, p.col, p.val), prm);
+
+    std::vector<double> f(p.n, 1.0), x(p.n, 0.0);
+    size_t iters;
+    double error;
+    std::tie(iters, error) = solve(f, x);
+    BOOST_CHECK_SMALL(error, 1e-8);
+    return iters;
+}
+
 BOOST_AUTO_TEST_SUITE( test_symmetrized_strength )
 
 BOOST_AUTO_TEST_CASE(test_symmetric)
@@ -192,7 +219,9 @@ BOOST_AUTO_TEST_CASE(test_definition)
         for(ptrdiff_t i = 0; i < p.n; ++i) {
             for(ptrdiff_t j = p.ptr[i]; j < p.ptr[i+1]; ++j) {
                 const ptrdiff_t c = p.col[j];
-                const double s = (std::abs(D[i][c]) + std::abs(D[c][i])) / 2;
+                // The value from the row is used when a_ji is not stored.
+                const double s = D[c][i] != 0
+                    ? (std::abs(D[i][c]) + std::abs(D[c][i])) / 2 : std::abs(D[i][c]);
                 const bool strong = c != i && s > eps * std::sqrt(D[i][i] * D[c][c]);
                 if (strong != static_cast<bool>(a.strong_connection[j])) ++wrong;
                 if (a.strong_connection[j] && !b.strong_connection[j]) ++extra;
@@ -206,6 +235,26 @@ BOOST_AUTO_TEST_CASE(test_definition)
 
         BOOST_CHECK_EQUAL(wrong, 0);
         if (full && &p != &problems.front()) BOOST_CHECK_GT(extra, 0);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(test_missing_elements)
+{
+    // The connections of the finest level are only stored in one direction.
+    // There is nothing to symmetrize, and nothing should get weaker.
+    for(double peclet : {100.0, 1e4}) {
+        problem p(16, peclet, false);
+        const double dia = *std::max_element(p.val.begin(), p.val.end());
+        p.drop(0.05 * dia);
+        check_same(p.get());
+    }
+
+    // These converge without the symmetrization.
+    {
+        const problem p = problem(32, 1e4, false).drop(1e-2);
+        const size_t n = iterations<amgcl::coarsening::smoothed_aggregation, amgcl::relaxation::spai0>(p, false);
+        const size_t s = iterations<amgcl::coarsening::smoothed_aggregation, amgcl::relaxation::spai0>(p, true);
+        BOOST_CHECK_LE(s, n + 3);
     }
 }
 
@@ -277,8 +326,6 @@ BOOST_AUTO_TEST_CASE(test_blocks)
     BOOST_CHECK(c.id == s.id);
     BOOST_CHECK(c.strong_connection == s.strong_connection);
 }
-
-typedef amgcl::backend::builtin<double> Backend;
 
 // Trilinear elements for the Laplace operator on a grid that is s times finer in
 // the direction of the last axis. Some of the off-diagonal elements are positive.
@@ -484,30 +531,6 @@ BOOST_AUTO_TEST_CASE(test_distributed_lumping)
     BOOST_CHECK_GT(changed, 100);
 }
 
-template <template <class> class Coarsening, template <class> class Relaxation>
-size_t iterations(const problem &p, bool symmetrize, bool mis2 = false, float eps_signed = 0) {
-    typedef amgcl::make_solver<
-        amgcl::amg<Backend, Coarsening, Relaxation>,
-        amgcl::solver::bicgstab<Backend>
-        > Solver;
-
-    typename Solver::params prm;
-    prm.solver.maxiter = 200;
-    prm.precond.coarse_enough = 500;
-    prm.precond.coarsening.aggr.symmetrize = symmetrize;
-    prm.precond.coarsening.aggr.mis2       = mis2;
-    prm.precond.coarsening.aggr.eps_signed = eps_signed;
-
-    Solver solve(std::tie(p.n, p.ptr, p.col, p.val), prm);
-
-    std::vector<double> f(p.n, 1.0), x(p.n, 0.0);
-    size_t iters;
-    double error;
-    std::tie(iters, error) = solve(f, x);
-    BOOST_CHECK_SMALL(error, 1e-8);
-    return iters;
-}
-
 BOOST_AUTO_TEST_CASE(test_convergence)
 {
     using namespace amgcl::coarsening;
@@ -572,11 +595,11 @@ BOOST_AUTO_TEST_CASE(test_convergence)
 BOOST_AUTO_TEST_CASE(test_parameters)
 {
     boost::property_tree::ptree p;
-    BOOST_CHECK(!plain_aggregates::params().symmetrize);
-    BOOST_CHECK(!pointwise_aggregates::params(p).symmetrize);
+    BOOST_CHECK(plain_aggregates::params().symmetrize);
+    BOOST_CHECK(pointwise_aggregates::params(p).symmetrize);
 
-    p.put("symmetrize", true);
-    BOOST_CHECK(plain_aggregates::params(p).symmetrize);
+    p.put("symmetrize", false);
+    BOOST_CHECK(!plain_aggregates::params(p).symmetrize);
     BOOST_CHECK_EQUAL(plain_aggregates::params(p).eps_signed, 0.0f);
 
     p.put("eps_signed", 0.5);
@@ -592,7 +615,7 @@ BOOST_AUTO_TEST_CASE(test_parameters)
 
     boost::property_tree::ptree q;
     pointwise_aggregates::params(p).get(q, "");
-    BOOST_CHECK(q.get<bool>("symmetrize"));
+    BOOST_CHECK(!q.get<bool>("symmetrize"));
     BOOST_CHECK_EQUAL(q.get<float>("eps_signed"), 0.5f);
 }
 #endif

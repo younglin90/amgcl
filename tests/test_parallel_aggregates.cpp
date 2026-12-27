@@ -105,17 +105,19 @@ struct problem {
     }
 };
 
-aggregates get_aggregates(const matrix &A, int nt, bool parallel, unsigned block_size = 1) {
+aggregates get_aggregates(const matrix &A, int nt, bool parallel, unsigned block_size = 1, bool symmetrize = true) {
     threads scope(nt);
     aggregates::params prm;
+    prm.symmetrize = symmetrize;
     prm.parallel   = parallel;
     prm.block_size = block_size;
     return aggregates(A, prm, 1);
 }
 
-aggregates get_mis2(const matrix &A, int nt, bool parallel = false, unsigned block_size = 1) {
+aggregates get_mis2(const matrix &A, int nt, bool parallel = false, unsigned block_size = 1, bool symmetrize = true) {
     threads scope(nt);
     aggregates::params prm;
+    prm.symmetrize = symmetrize;
     prm.mis2       = true;
     prm.parallel   = parallel;
     prm.block_size = block_size;
@@ -183,7 +185,7 @@ void check_cores(const matrix &A, const aggregates &a) {
 }
 
 template <template <class> class Coarsening>
-size_t iterations(const problem &p, int nt, bool parallel, bool mis2 = false) {
+size_t iterations(const problem &p, int nt, bool parallel, bool mis2 = false, bool symmetrize = true) {
     threads scope(nt);
 
     typedef amgcl::make_solver<
@@ -192,8 +194,9 @@ size_t iterations(const problem &p, int nt, bool parallel, bool mis2 = false) {
         > Solver;
 
     typename Solver::params prm;
-    prm.precond.coarsening.aggr.parallel = parallel;
-    prm.precond.coarsening.aggr.mis2     = mis2;
+    prm.precond.coarsening.aggr.parallel   = parallel;
+    prm.precond.coarsening.aggr.mis2       = mis2;
+    prm.precond.coarsening.aggr.symmetrize = symmetrize;
 
     Solver solve(std::tie(p.n, p.ptr, p.col, p.val), prm);
 
@@ -215,8 +218,13 @@ BOOST_AUTO_TEST_CASE(test_number_of_threads)
     problems.push_back(problem(40, 10));
     problems.push_back(problem(40, 1e4, false));
 
-    for(const problem &p : problems) {
+    for(const problem &p : problems)
+    for(bool symmetrize : {true, false}) {
         const matrix A = p.get();
+
+        auto get_aggregates = [symmetrize](const matrix &A, int nt, bool parallel) {
+            return ::get_aggregates(A, nt, parallel, 1, symmetrize);
+        };
 
         const aggregates serial = get_aggregates(A, 1, false);
         check_aggregates(A, serial);
@@ -281,8 +289,6 @@ BOOST_AUTO_TEST_CASE(test_convergence)
                 iterations<amgcl::coarsening::aggregation>(p, 4, true),
                 iterations<amgcl::coarsening::aggregation>(p, 4, false) + 5);
 
-        // This one does not converge at high Peclet numbers in either case.
-        if (peclet > 1) continue;
         BOOST_CHECK_LE(
                 iterations<amgcl::coarsening::smoothed_aggr_emin>(p, 4, true),
                 iterations<amgcl::coarsening::smoothed_aggr_emin>(p, 4, false) + 3);
@@ -303,10 +309,15 @@ BOOST_AUTO_TEST_CASE(test_mis2)
             problems.push_back(problem(24, 1e4).decouple(7).shuffle());
         }
 
-        for(const problem &p : problems) {
+        for(const problem &p : problems)
+        for(bool symmetrize : {true, false}) {
             const matrix A = p.get();
 
-            const aggregates greedy = get_aggregates(A, 1, false);
+            auto get_mis2 = [symmetrize](const matrix &A, int nt, bool parallel = false) {
+                return ::get_mis2(A, nt, parallel, 1, symmetrize);
+            };
+
+            const aggregates greedy = get_aggregates(A, 1, false, 1, symmetrize);
             const aggregates a = get_mis2(A, 1);
 
             check_aggregates(A, a);
@@ -397,15 +408,15 @@ BOOST_AUTO_TEST_CASE(test_mis2_small)
         }
 
         // One-sided connections. The first or the last variable has none, and
-        // is not aggregated.
+        // is not aggregated. The strength of connection is not symmetrized here.
         for(ptrdiff_t n : {2, 3, 50}) {
             const matrix L = chain(n, -1, 0);
-            const aggregates l = get_mis2(L, nt);
+            const aggregates l = get_mis2(L, nt, false, 1, false);
             check_aggregates(L, l);
             BOOST_CHECK_LT(l.id.front(), 0);
 
             const matrix U = chain(n, 0, -1);
-            const aggregates u = get_mis2(U, nt);
+            const aggregates u = get_mis2(U, nt, false, 1, false);
             check_aggregates(U, u);
             BOOST_CHECK_LT(u.id.back(), 0);
         }
@@ -416,12 +427,16 @@ BOOST_AUTO_TEST_CASE(test_mis2_convergence)
 {
     using namespace amgcl::coarsening;
 
-    // Better for convection, slightly worse for diffusion.
+    // Better for convection when the strength of connection is not symmetrized,
+    // slightly worse otherwise.
     for(double peclet : {10.0, 1e4}) {
         const problem p(40, peclet);
         BOOST_CHECK_LT(
+                iterations<smoothed_aggregation>(p, 4, false, true,  false),
+                iterations<smoothed_aggregation>(p, 4, false, false, false));
+        BOOST_CHECK_LE(
                 iterations<smoothed_aggregation>(p, 4, false, true),
-                iterations<smoothed_aggregation>(p, 4, false));
+                iterations<smoothed_aggregation>(p, 4, false) + 3);
     }
 
     const problem p(40, 0);
