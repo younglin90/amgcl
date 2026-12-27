@@ -270,6 +270,63 @@ Aggregation
          
             I_h^HA_hI_H^h \to \frac{1}{\alpha}I_h^HA_hI_H^h.
 
+Aggregation with quality control
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+.. cpp:class:: template <class Backend> \
+               amgcl::coarsening::quality_aggregation
+
+   .. rubric:: Include ``<amgcl/coarsening/quality_aggregation.hpp>``
+
+   The non-smoothed aggregation where the variables are joined into pairs, and the
+   pairs are joined into quadruples, as long as the quality of the aggregates is
+   good enough [NaNo12]_, [Nota12]_. The quality bounds the convergence rate of
+   the two-grid method, provided that the symmetric part :math:`(A + A^T) / 2` of
+   the matrix is diagonally dominant. This is the case for the first order upwind
+   schemes on uniform grids, for example. The coarsening still works for other
+   matrices, but there is no guarantee.
+
+   The coarse matrices are as sparse as the system matrix, but there are more
+   levels than with the smoothed aggregation. **Use this coarsening with the
+   K-cycle** (``precond.cycle.type=krylov``) and a suitable solver, see
+   :ref:`amg-cycles`. The number of iterations then depends weakly on the size of
+   the problem and on the Peclet number. An iteration is more expensive than the
+   one with the smoothed aggregation, so this pays off for large
+   convection-dominated problems.
+
+   The aggregates do not depend on the number of OpenMP threads. The near
+   nullspace vectors are not supported. The aggregates are always found on the
+   host. The distributed version
+   (``<amgcl/mpi/coarsening/quality_aggregation.hpp>``) does not let the
+   aggregates cross the boundaries between the processes.
+
+   .. cpp:class:: params
+
+      .. cpp:member:: amgcl::coarsening::quality_aggregates::params aggr
+
+         The aggregation parameters
+
+         ``quality`` (10)
+            The highest acceptable value of the aggregate quality, should be
+            greater than 2. Smaller values make the aggregates better, but
+            smaller. The value is doubled (up to four times) on the levels where
+            less than a quarter of the variables could be eliminated.
+         ``npass`` (2)
+            Number of the pairwise aggregation passes. An aggregate has at most
+            :math:`2^{npass}` variables.
+         ``ratio`` (4)
+            Stop the passes when the number of nonzeros in the matrix is reduced
+            by this factor.
+         ``block_size`` (1)
+            The block size in case the system matrix has a block structure. Each
+            of the blocks is replaced by its trace, which is a heuristic.
+
+      .. cpp:member:: float over_interp = 1.0
+
+         Over-interpolation factor, see :cpp:class:`amgcl::coarsening::aggregation`.
+         It does not matter with the K-cycle. Values of 1.5 to 2 may help with the
+         V-cycle.
+
 Smoothed Aggregation
 ^^^^^^^^^^^^^^^^^^^^
 .. cpp:class:: template <class Backend> \

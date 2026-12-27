@@ -48,6 +48,7 @@ THE SOFTWARE.
 #include <amgcl/mpi/util.hpp>
 #include <amgcl/mpi/distributed_matrix.hpp>
 #include <amgcl/mpi/coarsening/aggregation.hpp>
+#include <amgcl/mpi/coarsening/quality_aggregation.hpp>
 #include <amgcl/mpi/coarsening/smoothed_aggregation.hpp>
 #include <amgcl/mpi/coarsening/smoothed_aggr_emin.hpp>
 #include <amgcl/mpi/coarsening/ruge_stuben.hpp>
@@ -66,7 +67,8 @@ enum type {
     aggregation,            ///< Aggregation
     smoothed_aggregation,   ///< Smoothed aggregation
     smoothed_aggr_emin,     ///< Smoothed aggregation with energy minimization
-    lair                    ///< Local approximate ideal restriction
+    lair,                   ///< Local approximate ideal restriction
+    quality_aggregation     ///< Aggregation with quality control
 };
 
 inline std::ostream& operator<<(std::ostream &os, type s)
@@ -82,6 +84,8 @@ inline std::ostream& operator<<(std::ostream &os, type s)
             return os << "smoothed_aggr_emin";
         case lair:
             return os << "lair";
+        case quality_aggregation:
+            return os << "quality_aggregation";
         default:
             return os << "???";
     }
@@ -102,9 +106,11 @@ inline std::istream& operator>>(std::istream &in, type &s)
         s = smoothed_aggr_emin;
     else if (val == "lair")
         s = lair;
+    else if (val == "quality_aggregation")
+        s = quality_aggregation;
     else
         throw std::invalid_argument("Invalid coarsening value. Valid choices are: "
-                "ruge_stuben, aggregation, smoothed_aggregation, smoothed_aggr_emin, lair.");
+                "ruge_stuben, aggregation, smoothed_aggregation, smoothed_aggr_emin, lair, quality_aggregation.");
 
     return in;
 }
@@ -226,6 +232,9 @@ struct wrapper {
                 break;
             case lair:
                 create< amgcl::mpi::coarsening::lair<Backend> >(prm);
+                break;
+            case quality_aggregation:
+                create< amgcl::mpi::coarsening::quality_aggregation<Backend> >(prm);
                 break;
             default:
                 throw std::invalid_argument("Unsupported coarsening type");

@@ -48,6 +48,7 @@ THE SOFTWARE.
 #include <amgcl/coarsening/ruge_stuben.hpp>
 #include <amgcl/coarsening/lair.hpp>
 #include <amgcl/coarsening/aggregation.hpp>
+#include <amgcl/coarsening/quality_aggregation.hpp>
 #include <amgcl/coarsening/smoothed_aggregation.hpp>
 #include <amgcl/coarsening/smoothed_aggr_emin.hpp>
 #include <amgcl/coarsening/as_scalar.hpp>
@@ -63,7 +64,8 @@ enum type {
     aggregation,            ///< Aggregation
     smoothed_aggregation,   ///< Smoothed aggregation
     smoothed_aggr_emin,     ///< Smoothed aggregation with energy minimization
-    lair                    ///< Local approximate ideal restriction
+    lair,                   ///< Local approximate ideal restriction
+    quality_aggregation     ///< Aggregation with quality control
 };
 
 inline std::ostream& operator<<(std::ostream &os, type c) {
@@ -76,6 +78,8 @@ inline std::ostream& operator<<(std::ostream &os, type c) {
             return os << "smoothed_aggregation";
         case smoothed_aggr_emin:
             return os << "smoothed_aggr_emin";
+        case quality_aggregation:
+            return os << "quality_aggregation";
         case lair:
             return os << "lair";
         default:
@@ -96,11 +100,13 @@ inline std::istream& operator>>(std::istream &in, type &c)
         c = smoothed_aggregation;
     else if (val == "smoothed_aggr_emin")
         c = smoothed_aggr_emin;
+    else if (val == "quality_aggregation")
+        c = quality_aggregation;
     else if (val == "lair")
         c = lair;
     else
         throw std::invalid_argument("Invalid coarsening value. Valid choices are: "
-                "ruge_stuben, aggregation, smoothed_aggregation, smoothed_aggr_emin, lair.");
+                "ruge_stuben, aggregation, smoothed_aggregation, smoothed_aggr_emin, lair, quality_aggregation.");
 
     return in;
 }
@@ -125,6 +131,7 @@ struct wrapper {
                 block_value_type &&
                 c != ruge_stuben &&
                 c != lair &&
+                c != quality_aggregation &&
                 prm.get("nullspace.cols", 0) > 0
                 );
 
@@ -143,6 +150,7 @@ struct wrapper {
             AMGCL_RUNTIME_COARSENING(aggregation);
             AMGCL_RUNTIME_COARSENING(smoothed_aggregation);
             AMGCL_RUNTIME_COARSENING(smoothed_aggr_emin);
+            AMGCL_RUNTIME_COARSENING(quality_aggregation);
             AMGCL_RUNTIME_COARSENING(lair);
 
 #undef AMGCL_RUNTIME_COARSENING
@@ -168,6 +176,7 @@ struct wrapper {
             AMGCL_RUNTIME_COARSENING(aggregation);
             AMGCL_RUNTIME_COARSENING(smoothed_aggregation);
             AMGCL_RUNTIME_COARSENING(smoothed_aggr_emin);
+            AMGCL_RUNTIME_COARSENING(quality_aggregation);
             AMGCL_RUNTIME_COARSENING(lair);
 
 #undef AMGCL_RUNTIME_COARSENING
@@ -193,6 +202,7 @@ struct wrapper {
             AMGCL_RUNTIME_COARSENING(aggregation);
             AMGCL_RUNTIME_COARSENING(smoothed_aggregation);
             AMGCL_RUNTIME_COARSENING(smoothed_aggr_emin);
+            AMGCL_RUNTIME_COARSENING(quality_aggregation);
             AMGCL_RUNTIME_COARSENING(lair);
 
 #undef AMGCL_RUNTIME_COARSENING
@@ -218,6 +228,7 @@ struct wrapper {
             AMGCL_RUNTIME_COARSENING(aggregation);
             AMGCL_RUNTIME_COARSENING(smoothed_aggregation);
             AMGCL_RUNTIME_COARSENING(smoothed_aggr_emin);
+            AMGCL_RUNTIME_COARSENING(quality_aggregation);
             AMGCL_RUNTIME_COARSENING(lair);
 
 #undef AMGCL_RUNTIME_COARSENING
@@ -245,6 +256,7 @@ struct wrapper {
             AMGCL_RUNTIME_COARSENING(aggregation);
             AMGCL_RUNTIME_COARSENING(smoothed_aggregation);
             AMGCL_RUNTIME_COARSENING(smoothed_aggr_emin);
+            AMGCL_RUNTIME_COARSENING(quality_aggregation);
             AMGCL_RUNTIME_COARSENING(lair);
 
 #undef AMGCL_RUNTIME_COARSENING
