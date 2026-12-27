@@ -251,3 +251,45 @@ of iterations from 64 to 69. The pressure family spans at most three
 spatial vectors, which strongly favors history projection. On 64 by 64
 with four threads, projection reduced iterations but took longer than
 lag alone. The measured timings do not establish a general speedup.
+
+## Repeated operator updates and history storage
+
+The repeated_refresh regression builds a three-vector solution space,
+changes the first diagonal 60 times without an intervening solve and
+then forms a load from a linear combination of all three computed
+solutions using the final operator. It requires zero Krylov iterations
+and a separately computed relative residual at most 1e-8. The check
+runs with and without equilibration.
+
+A local trial against e6f9738 reused the two buffers of each retained
+pair, combined the two vector updates in one OpenMP loop and skipped
+the scaling array when equilibration was disabled. The trial removed
+72 allocations totaling 36 MiB of cumulative allocation traffic in the
+256 by 256 density case (12 steps, lag 0.02, history 3). This measures
+scalar operator new requests, not peak resident memory.
+
+The following table compares FP64 timings in seconds. Update time
+is the mean of two samples of 60 lagged updates after three independent
+loads, changing the first diagonal by 0.01 to 0.05 percent from its
+initial value. Total time is a separate five-solve cfd_matrix_sequence
+test with retention enabled, including setup and external residuals.
+Each executable ran twice in ABBA order, giving four retained sequences
+per version. Values are medians for the full sequences. GCC -O2,
+passive OpenMP, pinned to the first one or four virtual CPUs.
+
+| Threads | Matrix | 60 updates before / trial | Five solves before / trial | Iterations both |
+|---:|---|---:|---:|---:|
+| 1 | cfd1 | 0.7692 / 0.7425 | 3.2768 / 3.3496 | 143 |
+| 1 | cfd2 | 1.4048 / 1.3112 | 9.5522 / 10.1154 | 253 |
+| 1 | parabolic_fem | 2.8897 / 2.2915 | 2.3179 / 2.1715 | 14 |
+| 4 | cfd1 | 0.6565 / 0.5902 | 2.5974 / 2.6039 | 143 |
+| 4 | cfd2 | 1.3527 / 1.0086 | 7.2330 / 7.2058 | 255 |
+| 4 | parabolic_fem | 2.1267 / 1.6775 | 1.3207 / 1.2722 | 14 |
+
+All 480 solves including controls passed the external residual check.
+The maximum relative residual was below 9.91e-9. The cfd2 single-thread
+total increased by 5.9% with retention and 6.7% in the full-rebuild
+control. A second run on another CPU in reverse order also showed
+higher cfd2 totals. Guest steal exceeded 5% in each repeat on that CPU.
+These data cannot isolate the source of the slowdown. The solver
+changes were withheld.

@@ -36,6 +36,30 @@ static unsigned solve(Session &s, const Matrix &a, const Vector &expected, Vecto
     return answer.iterations;
 }
 
+// Keep all three directions across operator updates without intervening solves.
+static void repeated_refresh(bool scale) {
+    auto a = make_matrix(1024);
+    Session::params p;
+    p.history = 3;
+    p.retain_history = true;
+    p.reuse_threshold = .005;
+    p.equilibrate = scale;
+    Session s(a,p);
+    Vector expected(a.nrows), combination(a.nrows,0), x;
+    for (int k=1; k<=3; ++k) {
+        for (size_t i=0; i<expected.size(); ++i)
+            expected[i] = 1 + std::sin(.013*k*i);
+        check(solve(s,a,expected,x) > 0);
+        for (size_t i=0; i<x.size(); ++i) combination[i] += k*x[i];
+    }
+    const double diag = a.val[0];
+    for (int k=0; k<60; ++k) {
+        a.val[0] = diag*(1 + .0001*(k%5+1));
+        check(s.set_matrix(a) == Session::lagged);
+    }
+    check(solve(s,a,combination,x) == 0);
+}
+
 static void sequence(bool scale) {
     auto a = make_matrix(1024);
     Session::params p;
@@ -111,6 +135,8 @@ int main(int argc, char **argv) {
         for (bool policy : {false,true,true,false}) compare(policy);
         return 0;
     }
+    repeated_refresh(false);
+    repeated_refresh(true);
     sequence(false);
     sequence(true);
     auto small = make_matrix(32);
