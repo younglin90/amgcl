@@ -154,12 +154,15 @@ class amg {
             /// Keep matrices in internal format to allow for quick rebuild of the hierarchy
             bool allow_rebuild;
 
+            /// Cap OpenMP teams on small levels. Zero preserves the current team.
+            unsigned rows_per_thread;
+
             params() :
                 coarse_enough( Backend::direct_solver::coarse_enough() ),
                 direct_coarse(true),
                 max_levels( std::numeric_limits<unsigned>::max() ),
                 npre(1), npost(1), ncycle(1), pre_cycles(1),
-                allow_rebuild(setup_traits::shares_matrices)
+                allow_rebuild(setup_traits::shares_matrices), rows_per_thread(0)
             {}
 
 #ifndef AMGCL_NO_BOOST
@@ -174,11 +177,12 @@ class amg {
                   AMGCL_PARAMS_IMPORT_VALUE(p, ncycle),
                   AMGCL_PARAMS_IMPORT_CHILD(p, cycle),
                   AMGCL_PARAMS_IMPORT_VALUE(p, pre_cycles),
-                  AMGCL_PARAMS_IMPORT_VALUE(p, allow_rebuild)
+                  AMGCL_PARAMS_IMPORT_VALUE(p, allow_rebuild),
+                  AMGCL_PARAMS_IMPORT_VALUE(p, rows_per_thread)
             {
                 check_params(p, {"coarsening", "relax", "coarse_enough",
                         "direct_coarse", "max_levels", "npre", "npost",
-                        "ncycle", "cycle", "pre_cycles", "allow_rebuild"});
+                        "ncycle", "cycle", "pre_cycles", "allow_rebuild", "rows_per_thread"});
 
                 precondition(max_levels > 0, "max_levels should be positive");
             }
@@ -199,6 +203,7 @@ class amg {
                 AMGCL_PARAMS_EXPORT_CHILD(p, path, cycle);
                 AMGCL_PARAMS_EXPORT_VALUE(p, path, pre_cycles);
                 AMGCL_PARAMS_EXPORT_VALUE(p, path, allow_rebuild);
+                AMGCL_PARAMS_EXPORT_VALUE(p, path, rows_per_thread);
             }
 #endif
         } prm;
@@ -652,9 +657,30 @@ class amg {
             }
         }
 
+#ifdef _OPENMP
+        // omp_set_num_threads changes the calling task's ICV. Restore it
+        // on every return, including exceptions and recursive cycles.
+        struct level_team {
+            int previous;
+            level_team(size_t rows, unsigned grain) : previous(0) {
+                if (!grain) return;
+                const int nt = omp_get_max_threads();
+                const size_t wanted = (std::max)(size_t(1), rows / grain);
+                if (wanted < static_cast<size_t>(nt)) {
+                    previous = nt;
+                    omp_set_num_threads(static_cast<int>(wanted));
+                }
+            }
+            ~level_team() { if (previous) omp_set_num_threads(previous); }
+        };
+#endif
+
         template <class Vec1, class Vec2>
         void cycle(level_iterator lvl, const Vec1 &rhs, Vec2 &x, bool zero_guess, unsigned kappa) const
         {
+#ifdef _OPENMP
+            level_team team(lvl->m_rows, prm.rows_per_thread);
+#endif
             level_iterator nxt = lvl, end = levels.end();
             ++nxt;
 
