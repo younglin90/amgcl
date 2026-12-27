@@ -155,6 +155,20 @@ parameters:
          if :math:`\frac{a_{ij}^2}{a_{ii}a_{jj}} > \varepsilon_{strong}` with
          fixed :math:`0 < \varepsilon_{strong} < 1`.
 
+      .. cpp:member:: bool symmetrize = false
+
+         Replace :math:`|a_{ij}|` with :math:`(|a_{ij}| + |a_{ji}|) / 2` in the
+         definition above [BMMR10]_. When the matrix is not symmetric, a
+         variable may be strongly connected to another one, but not the other
+         way around. This is always so for the upwind discretization of a
+         convection-dominated problem. The aggregates are small in this case,
+         the coarse matrices are expensive, and the solver takes many
+         iterations or does not converge. The option usually solves this, and is
+         recommended for any nonsymmetric problem. The outcome is the same for
+         symmetric matrices. Only the choice of the connections is affected: the
+         system matrix does not change. The parameter is also supported by the
+         distributed (MPI) coarsening, and during the setup on a GPU.
+
       .. cpp:member:: bool parallel = false
 
          Find the aggregates in parallel. The variables are split into wide

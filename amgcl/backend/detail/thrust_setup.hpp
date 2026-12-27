@@ -444,16 +444,22 @@ struct numeric_product_kernel {
 // Diagonals and spectral radius
 //---------------------------------------------------------------------------
 
-// Position of the diagonal element, or end of the row if there is none.
+// Position of the element in the row i, column c, or end of the row if there is none.
 template <typename C, typename P>
-__host__ __device__ P find_diagonal(const P *ptr, const C *col, ptrdiff_t i) {
+__host__ __device__ P find_element(const P *ptr, const C *col, ptrdiff_t i, ptrdiff_t c) {
     P lo = ptr[i], hi = ptr[i+1];
     const P end = hi;
     while(lo < hi) {
         const P m = lo + (hi - lo) / 2;
-        if (col[m] < i) lo = m + 1; else hi = m;
+        if (col[m] < c) lo = m + 1; else hi = m;
     }
-    return (lo < end && col[lo] == i) ? lo : end;
+    return (lo < end && col[lo] == c) ? lo : end;
+}
+
+// Position of the diagonal element, or end of the row if there is none.
+template <typename C, typename P>
+__host__ __device__ P find_diagonal(const P *ptr, const C *col, ptrdiff_t i) {
+    return find_element(ptr, col, i, i);
 }
 
 template <typename C, typename P, typename V>
@@ -589,6 +595,7 @@ struct strong_connection_kernel {
     const V *val;
     const V *dia;
     T       eps_squared;
+    bool    symmetrize;
     char    *strong;
     ptrdiff_t *id;
 
@@ -597,11 +604,30 @@ struct strong_connection_kernel {
         ptrdiff_t state = -2;
         for(P j = ptr[i]; j < ptr[i+1]; ++j) {
             const C c = col[j];
-            const bool s = c != i && (eps_dia * dia[c]).trace() < (val[j] * val[j]).trace();
+            bool s = false;
+            if (c != i) {
+                const T eps = (eps_dia * dia[c]).trace();
+                const T sij = (val[j] * val[j]).trace();
+                s = symmetrize ? symmetrized(eps, sij, i, c) : eps < sij;
+            }
             strong[j] = s;
             if (s) state = -1;
         }
         id[i] = state;
+    }
+
+    // Same as coarsening::detail::symmetrized_strong.
+    __host__ __device__ bool symmetrized(T eps, T sij, ptrdiff_t i, C c) const {
+        using std::sqrt;
+
+        if (T() < sij && 4 * eps < sij) return true;
+
+        const P k = find_element(ptr, col, c, i);
+        const T sji = (k < ptr[c+1]) ? (val[k] * val[k]).trace() : T();
+        if (sij == sji) return eps < sij;
+
+        const T b = (sqrt(sij > T() ? sij : T()) + sqrt(sji > T() ? sji : T())) / 2;
+        return eps < b * b;
     }
 };
 
@@ -1118,7 +1144,7 @@ struct device_aggregates {
     device_aggregates() : count(0) {}
 
     template <typename V, typename C, typename P>
-    device_aggregates(const device_csr<V, C, P> &A, float eps_strong)
+    device_aggregates(const device_csr<V, C, P> &A, float eps_strong, bool symmetrize = false)
         : count(0), strong_connection(A.nnz), id(A.nrows)
     {
         typedef typename detail::csr_view<V, C, P>::value  value;
@@ -1135,7 +1161,7 @@ struct device_aggregates {
             detail::strong_connection_kernel<C, P, value, scalar> k = {
                 a.ptr, a.col, a.val,
                 reinterpret_cast<const value*>(detail::device_diagonal<V>::data(*dia)),
-                eps_strong * eps_strong,
+                eps_strong * eps_strong, symmetrize,
                 detail::raw_data(strong_connection), detail::raw_data(id)
             };
             detail::for_each_index(n, k);
