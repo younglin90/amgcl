@@ -36,10 +36,16 @@
 #  ifndef SOLVER_BACKEND_BUILTIN
 #    define SOLVER_BACKEND_BUILTIN
 #  endif
-#  include <amgcl/backend/builtin.hpp>
 #  include <amgcl/value_type/static_matrix.hpp>
 #  include <amgcl/adapter/block_matrix.hpp>
-   typedef amgcl::backend::builtin<double> Backend;
+#  if defined(SOLVER_BACKEND_SELL)
+#    include <amgcl/backend/builtin_sell.hpp>
+     template <class T> using HostBackend = amgcl::backend::builtin_sell<T>;
+#  else
+#    include <amgcl/backend/builtin.hpp>
+     template <class T> using HostBackend = amgcl::backend::builtin<T>;
+#  endif
+   typedef HostBackend<double> Backend;
 #endif
 
 // Build the AMG hierarchy on the GPU:
@@ -90,7 +96,7 @@ std::tuple<size_t, double> block_solve(
 {
     typedef amgcl::static_matrix<double, B, B> value_type;
     typedef amgcl::static_matrix<double, B, 1> rhs_type;
-    typedef amgcl::backend::builtin<value_type> BBackend;
+    typedef HostBackend<value_type> BBackend;
 
     typedef amgcl::make_solver<
         amgcl::runtime::preconditioner<BBackend>,

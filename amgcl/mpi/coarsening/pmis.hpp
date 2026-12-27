@@ -41,6 +41,7 @@ THE SOFTWARE.
 #include <amgcl/mpi/util.hpp>
 #include <amgcl/mpi/distributed_matrix.hpp>
 #include <amgcl/coarsening/tentative_prolongation.hpp>
+#include <amgcl/coarsening/detail/strength.hpp>
 
 namespace amgcl {
 namespace mpi {
@@ -64,23 +65,29 @@ struct pmis {
         // Strong connectivity threshold
         scalar_type eps_strong;
 
+        // Symmetrize the matrix before looking for the strong connections, see
+        // amgcl::coarsening::plain_aggregates::params.
+        bool        symmetrize;
+
         // Block size for non-scalar problems.
         unsigned    block_size;
 
-        params() : eps_strong(0.08), block_size(1) { }
+        params() : eps_strong(0.08), symmetrize(false), block_size(1) { }
 
 #ifndef AMGCL_NO_BOOST
         params(const boost::property_tree::ptree &p)
             : AMGCL_PARAMS_IMPORT_CHILD(p, nullspace),
               AMGCL_PARAMS_IMPORT_VALUE(p, eps_strong),
+              AMGCL_PARAMS_IMPORT_VALUE(p, symmetrize),
               AMGCL_PARAMS_IMPORT_VALUE(p, block_size)
         {
-            check_params(p, {"nullspace", "eps_strong", "block_size"});
+            check_params(p, {"nullspace", "eps_strong", "symmetrize", "block_size"});
         }
 
         void get(boost::property_tree::ptree &p, const std::string &path) const {
             AMGCL_PARAMS_EXPORT_CHILD(p, path, nullspace);
             AMGCL_PARAMS_EXPORT_VALUE(p, path, eps_strong);
+            AMGCL_PARAMS_EXPORT_VALUE(p, path, symmetrize);
             AMGCL_PARAMS_EXPORT_VALUE(p, path, block_size);
         }
 #endif
@@ -95,7 +102,7 @@ struct pmis {
         std::vector<int>       owner(n);
 
         if (prm.block_size == 1) {
-            conn = conn_strength(A, prm.eps_strong);
+            conn = conn_strength(A, prm.eps_strong, prm.symmetrize);
 
             ptrdiff_t naggr = aggregates(*conn, state, owner);
             p_tent = tentative_prolongation(A, naggr, state, owner);
@@ -112,7 +119,7 @@ struct pmis {
                 pointwise_matrix(*A.remote(), prm.block_size)
                 );
 
-            auto conn_pw = conn_strength(A_pw, prm.eps_strong);
+            auto conn_pw = conn_strength(A_pw, prm.eps_strong, prm.symmetrize);
 
             std::vector<ptrdiff_t> state_pw(np);
             std::vector<int>       owner_pw(np);
@@ -325,9 +332,58 @@ struct pmis {
                 A.comm(), A.row_partition(), A.col_partition(), s_loc, s_rem);
     }
 
+    // Squared magnitudes of the elements of the remote part, transposed.
+    /*
+     * The elements a_ji for the local i and the remote j are stored by the
+     * owners of the rows j.
+     */
+    template <class B>
+    static std::shared_ptr< backend::crs<scalar_type> >
+    transposed_strength(const distributed_matrix<B> &A) {
+        namespace strength = amgcl::coarsening::detail;
+
+        typedef typename B::value_type val_type;
+        typedef backend::builtin<scalar_type> sbackend;
+        typedef backend::crs<scalar_type> smatrix;
+
+        const backend::crs<val_type> &A_rem = *A.remote();
+        const ptrdiff_t n = A.loc_rows();
+
+        auto s_loc = std::make_shared<smatrix>();
+        auto s_rem = std::make_shared<smatrix>();
+
+        // The local part is not needed here.
+        s_loc->set_size(n, n, true);
+        s_loc->set_nonzeros(0);
+
+        backend::numa_vector<scalar_type> val(A_rem.nnz, false);
+
+#pragma omp parallel for
+        for(ptrdiff_t j = 0; j < static_cast<ptrdiff_t>(A_rem.nnz); ++j)
+            val[j] = strength::magnitude(static_cast<val_type>(A_rem.val[j] * A_rem.val[j]));
+
+        s_rem->own_data = false;
+        s_rem->nrows = A_rem.nrows;
+        s_rem->ncols = A_rem.ncols;
+        s_rem->nnz   = A_rem.nnz;
+        s_rem->ptr   = A_rem.ptr;
+        s_rem->col   = A_rem.col;
+        s_rem->val   = val.data();
+
+        distributed_matrix<sbackend> S(A.row_partition(),
+                std::make_shared< comm_pattern<sbackend> >(A.cpat()),
+                A.glob_nonzeros(), s_loc, s_rem);
+
+        auto T = transpose(S)->remote();
+        backend::sort_rows(*T);
+        return T;
+    }
+
     template <class B>
     std::shared_ptr< distributed_matrix<bool_backend> >
-    conn_strength(const distributed_matrix<B> &A, scalar_type eps_strong) {
+    conn_strength(const distributed_matrix<B> &A, scalar_type eps_strong, bool symmetrize = false) {
+        namespace strength = amgcl::coarsening::detail;
+
         typedef typename B::value_type val_type;
         typedef backend::crs<val_type> B_matrix;
 
@@ -339,6 +395,15 @@ struct pmis {
         const comm_pattern<B> &C = A.cpat();
 
         scalar_type eps_squared = eps_strong * eps_strong;
+
+        // Squared magnitudes of the elements a_ji for the remote j.
+        std::shared_ptr< backend::crs<scalar_type> > a_trn;
+        if (symmetrize) a_trn = transposed_strength(A);
+
+        auto transposed = [&a_trn](ptrdiff_t i, ptrdiff_t c) -> scalar_type {
+            const ptrdiff_t k = strength::find_element(*a_trn, i, c);
+            return k < 0 ? scalar_type(0) : a_trn->val[k];
+        };
 
         auto d = backend::diagonal(A_loc);
         backend::numa_vector<val_type> &D = *d;
@@ -371,7 +436,10 @@ struct pmis {
                 ptrdiff_t c = A_loc.col[j];
                 val_type  v = A_loc.val[j];
 
-                if ((S_loc.val[j] = (c == i || (eps_dia_i * D[c] < v * v))))
+                if ((S_loc.val[j] = (c == i || (symmetrize
+                                ? strength::symmetrized_strong<val_type>(eps_dia_i * D[c], v * v,
+                                    [&]() { return strength::squared_magnitude(A_loc, c, i); })
+                                : (eps_dia_i * D[c] < v * v)))))
                     ++S_loc.ptr[i + 1];
             }
 
@@ -379,7 +447,10 @@ struct pmis {
                 ptrdiff_t c = C.local_index(A_rem.col[j]);
                 val_type  v = A_rem.val[j];
 
-                if ((S_rem.val[j] = (eps_dia_i * D_rem[c] < v * v)))
+                if ((S_rem.val[j] = (symmetrize
+                                ? strength::symmetrized_strong<val_type>(eps_dia_i * D_rem[c], v * v,
+                                    [&]() { return transposed(i, A_rem.col[j]); })
+                                : (eps_dia_i * D_rem[c] < v * v))))
                     ++S_rem.ptr[i + 1];
             }
         }

@@ -38,6 +38,7 @@ THE SOFTWARE.
 #include <vector>
 
 #include <amgcl/backend/builtin.hpp>
+#include <amgcl/coarsening/detail/drop.hpp>
 #include <amgcl/coarsening/detail/galerkin.hpp>
 #include <amgcl/util.hpp>
 
@@ -90,16 +91,39 @@ struct lair {
          */
         bool one_point;
 
-        params() : eps_strong(0.25f), eps_restrict(0.05f), degree(1), one_point(false) {}
+        /// Drop tolerance for the restriction.
+        /**
+         * The entry r_ij is removed when
+         * \f$|r_{ij}| < \varepsilon_R \max_k |r_{ik}|\f$. Nothing is removed
+         * when the tolerance is zero.
+         */
+        float drop_r;
+
+        /// Drop tolerance for the coarse matrices.
+        /**
+         * The off-diagonal entry a_ij of a coarse matrix is removed and added
+         * to the diagonal, which preserves the row sums, when
+         * \f$|a_{ij}| < \varepsilon_A \max_k |a_{ik}|\f$. Nothing is removed
+         * when the tolerance is zero.
+         */
+        float drop_a;
+
+        params() :
+            eps_strong(0.25f), eps_restrict(0.05f), degree(1), one_point(false),
+            drop_r(0), drop_a(0)
+        {}
 
 #ifndef AMGCL_NO_BOOST
         params(const boost::property_tree::ptree &p)
             : AMGCL_PARAMS_IMPORT_VALUE(p, eps_strong),
               AMGCL_PARAMS_IMPORT_VALUE(p, eps_restrict),
               AMGCL_PARAMS_IMPORT_VALUE(p, degree),
-              AMGCL_PARAMS_IMPORT_VALUE(p, one_point)
+              AMGCL_PARAMS_IMPORT_VALUE(p, one_point),
+              AMGCL_PARAMS_IMPORT_VALUE(p, drop_r),
+              AMGCL_PARAMS_IMPORT_VALUE(p, drop_a)
         {
-            check_params(p, {"eps_strong", "eps_restrict", "degree", "one_point"});
+            check_params(p, {"eps_strong", "eps_restrict", "degree",
+                    "one_point", "drop_r", "drop_a"});
         }
 
         void get(boost::property_tree::ptree &p, const std::string &path) const {
@@ -107,6 +131,8 @@ struct lair {
             AMGCL_PARAMS_EXPORT_VALUE(p, path, eps_restrict);
             AMGCL_PARAMS_EXPORT_VALUE(p, path, degree);
             AMGCL_PARAMS_EXPORT_VALUE(p, path, one_point);
+            AMGCL_PARAMS_EXPORT_VALUE(p, path, drop_r);
+            AMGCL_PARAMS_EXPORT_VALUE(p, path, drop_a);
         }
 #endif
     } prm;
@@ -114,12 +140,14 @@ struct lair {
     lair(const params &prm = params()) : prm(prm) {
         precondition(prm.degree == 1 || prm.degree == 2,
                 "lAIR: degree should be either 1 or 2");
+        precondition(prm.drop_r >= 0 && prm.drop_r < 1 && prm.drop_a >= 0 && prm.drop_a < 1,
+                "lAIR: drop tolerances should be in the range [0, 1)");
     }
 
     /// \copydoc amgcl::coarsening::aggregation::transfer_operators
     template <class Matrix>
     std::tuple< std::shared_ptr<Matrix>, std::shared_ptr<Matrix> >
-    transfer_operators(const Matrix &A) const {
+    transfer_operators(const Matrix &A) {
         typedef typename backend::value_type<Matrix>::type Val;
         typedef typename math::scalar_of<Val>::type        Scalar;
 
@@ -139,7 +167,7 @@ struct lair {
             amax[i] = m;
         }
 
-        std::vector<char> cf = split(A, nrm, amax);
+        cf = split(A, nrm, amax);
         AMGCL_TOC("C/F split");
 
         std::vector<ptrdiff_t> cidx(n, -1), cpt;
@@ -163,23 +191,42 @@ struct lair {
         return std::make_tuple(P, R);
     }
 
+    /// C/F splitting found by the last call to transfer_operators().
+    /** The points are marked with either 'C' or 'F'. */
+    const std::vector<char>* splitting() const {
+        return &cf;
+    }
+
     /// \copydoc amgcl::coarsening::aggregation::coarse_operator
     template <class Matrix>
     std::shared_ptr<Matrix>
     coarse_operator(const Matrix &A, const Matrix &P, const Matrix &R) const {
-        return detail::galerkin(A, P, R);
+        auto Ac = detail::galerkin(A, P, R);
+        return prm.drop_a > 0 ? detail::lump_coarse(*Ac, prm.drop_a) : Ac;
     }
 
     /// Same as above, but reuses the sparsity patterns saved in the workspace.
+    /**
+     * When drop_a is set, the set of the removed entries is selected by the
+     * first call. The following calls keep it, so that the patterns on the
+     * coarser levels do not change either, unless any of the removed entries
+     * exceeds ten times the tolerance.
+     */
     template <class Matrix>
     std::shared_ptr<Matrix>
     coarse_operator(const Matrix &A, const Matrix &P, const Matrix &R,
             detail::galerkin_workspace<Matrix> &w) const
     {
-        return detail::galerkin(A, P, R, w);
+        auto Ac = detail::galerkin(A, P, R, w);
+        if (!(prm.drop_a > 0)) return Ac;
+
+        w.lumped = detail::lump_coarse(*Ac, prm.drop_a, w.lumped, w.lumped_reusable());
+        return w.lumped;
     }
 
     private:
+        std::vector<char> cf;
+
         // The distributed version reuses the interpolation and the restriction.
         template <class B>
         friend struct amgcl::mpi::coarsening::lair;
@@ -453,6 +500,11 @@ struct lair {
             }
 
             backend::sort_rows(*R);
+
+            if (prm.drop_r > 0)
+                R = detail::drop_small(*R, prm.drop_r,
+                        [&](ptrdiff_t, ptrdiff_t c) { return cf[c] == 'C'; }, /*lump*/false);
+
             return R;
         }
 

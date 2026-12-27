@@ -98,6 +98,63 @@ OpenMP (builtin) hybrid backend
 
     .. cpp:class:: params
 
+OpenMP (builtin) backend with SELL matrices
+-------------------------------------------
+
+.. cpp:class:: template <class ValueType> \
+                amgcl::backend::builtin_sell
+
+    Include ``<amgcl/backend/builtin_sell.hpp>``.
+
+    The hierarchy is built in the same way as with the builtin backend, but the
+    matrices are then copied to the sliced ELLPACK (SELL) format. Each group of
+    16 (single precision) or 8 (double precision) consecutive rows is stored
+    column-wise, so that several rows are multiplied at once with the vector
+    instructions, and the column numbers take 32 bits. The results are the same
+    as with the builtin backend, up to rounding. This only affects the solution
+    phase, and is most useful with the relaxations based on the matrix-vector
+    product, such as SPAI-0, damped Jacobi, or Chebyshev. The triangular solves
+    of the incomplete LU smoothers are not changed.
+
+    The backend uses AVX-512 or AVX2 when those are supported by the processor.
+    With GCC and Clang this is found at run time, and no special compiler
+    options are required. With MSVC the instruction set is chosen with the
+    ``/arch`` option. A portable version, which has about the same speed as the
+    builtin backend, is used in all other cases. Scalar matrices and those with
+    values of the ``amgcl::static_matrix`` type are vectorized.
+
+    The vectors are shared with the builtin backend, and the two backends may
+    be combined. For example, with a single precision preconditioner:
+
+    .. code-block:: cpp
+
+        typedef amgcl::backend::builtin_sell<double> SBackend;
+        typedef amgcl::backend::builtin_sell<float>  PBackend;
+
+        typedef amgcl::make_solver<
+            amgcl::amg<
+                PBackend,
+                amgcl::coarsening::smoothed_aggregation,
+                amgcl::relaxation::spai0
+                >,
+            amgcl::solver::cg<SBackend>
+            > Solver;
+
+        Solver solve(A, prm);
+
+        // Double precision matrix for the iterative solver:
+        amgcl::backend::sell<double> A_d(A);
+        solve(A_d, f, x);
+
+    As opposed to the builtin backend, the matrices are copied, so
+    ``precond.allow_rebuild`` has to be set in order to use ``rebuild()``. The
+    number of columns (times the block size) of the local matrix should be less
+    than :math:`2^{31}`.
+
+    The backend has no parameters.
+
+    .. cpp:class:: params
+
 NVIDIA CUDA backend
 -------------------
 

@@ -41,6 +41,7 @@ THE SOFTWARE.
 #include <amgcl/solver/detail/default_inner_product.hpp>
 #include <amgcl/coarsening/detail/galerkin.hpp>
 #include <amgcl/util.hpp>
+#include <amgcl/relaxation/detail/splitting.hpp>
 #include <amgcl/relaxation/detail/zero_guess.hpp>
 
 /// Primary namespace.
@@ -432,6 +433,10 @@ class amg {
                 }
                 AMGCL_TOC("transfer operators");
 
+                AMGCL_TIC("relaxation");
+                amgcl::relaxation::detail::set_splitting(*relax, C, bprm);
+                AMGCL_TOC("relaxation");
+
                 AMGCL_TIC("move to backend");
                 this->P = Backend::copy_matrix(P, bprm);
                 this->R = Backend::copy_matrix(R, bprm);
@@ -475,7 +480,9 @@ class amg {
 
                 if(relax) {
                     AMGCL_TIC("relaxation");
+                    std::shared_ptr<relax_type> old = relax;
                     relax = setup_ops::template create_relaxation<relax_type>(*A, prm.relax, bprm);
+                    amgcl::relaxation::detail::copy_splitting(*relax, *old, bprm);
                     AMGCL_TOC("relaxation");
                 }
 
@@ -592,6 +599,17 @@ class amg {
             for(; i < prm.npre; ++i) lvl.relax->apply_pre(*lvl.A, rhs, x, *lvl.t);
         }
 
+        // f = R rhs. The vectors of the coarser levels have the same type.
+        static void restrict_rhs(const level &lvl, const vector &rhs, vector &f) {
+            backend::spmv(math::identity<scalar_type>(), *lvl.R, rhs, math::zero<scalar_type>(), f);
+        }
+
+        template <class Vec>
+        static void restrict_rhs(const level &lvl, const Vec &rhs, vector &f) {
+            backend::copy(rhs, *lvl.t);
+            restrict_rhs(lvl, static_cast<const vector&>(*lvl.t), f);
+        }
+
         template <class Vec1, class Vec2>
         void cycle(level_iterator lvl, const Vec1 &rhs, Vec2 &x, bool zero_guess) const
         {
@@ -613,17 +631,25 @@ class amg {
                 }
             } else {
                 for (size_t j = 0; j < prm.ncycle; ++j) {
-                    AMGCL_TIC("relax");
-                    pre_relax(*lvl, rhs, x, zero_guess && j == 0);
-                    AMGCL_TOC("relax");
+                    // x is still zero, so the residual is equal to rhs.
+                    const bool x_is_zero = zero_guess && j == 0 && prm.npre == 0;
 
-                    backend::residual(rhs, *lvl->A, x, *lvl->t);
+                    if (x_is_zero) {
+                        restrict_rhs(*lvl, rhs, *nxt->f);
+                    } else {
+                        AMGCL_TIC("relax");
+                        pre_relax(*lvl, rhs, x, zero_guess && j == 0);
+                        AMGCL_TOC("relax");
 
-                    backend::spmv(math::identity<scalar_type>(), *lvl->R, *lvl->t, math::zero<scalar_type>(), *nxt->f);
+                        backend::residual(rhs, *lvl->A, x, *lvl->t);
+
+                        backend::spmv(math::identity<scalar_type>(), *lvl->R, *lvl->t, math::zero<scalar_type>(), *nxt->f);
+                    }
 
                     cycle(nxt, *nxt->f, *nxt->u, /*zero_guess*/true);
 
-                    backend::spmv(math::identity<scalar_type>(), *lvl->P, *nxt->u, math::identity<scalar_type>(), x);
+                    backend::spmv(math::identity<scalar_type>(), *lvl->P, *nxt->u,
+                            x_is_zero ? math::zero<scalar_type>() : math::identity<scalar_type>(), x);
 
                     AMGCL_TIC("relax");
                     for(size_t i = 0; i < prm.npost; ++i)
