@@ -9,7 +9,7 @@ does not count as a pass.
 |---:|---|---|---|
 | 1 | MPI phase profiling | In progress | Matched default and distributed cfd1 profiles. See optimization_benchmarks.md for wait attribution. |
 | 2 | Benchmark controls and host interference | In progress | mpi_bench_host.py records pinning and guest steal. Three unit tests and noncontiguous affinity check passed. Each Open MPI launch now has a private runtime directory. NUMA unavailable. |
-| 3 | Halo and interior SpMV overlap | In progress | Existing local SpMV overlaps exchange. Direct receive path tested on 1/2/4/8. Progress experiments pending. |
+| 3 | Halo and interior SpMV overlap | In progress | Existing local SpMV overlaps exchange. Direct receive path tested on 1/2/4/8. Polling tested on 1M transport and three pressure cases. Eight-rank pressure regressed. Experimental patch withheld. |
 | 4 | Halo packing and message aggregation | In progress | Optional direct builtin receive. Point-to-point and neighbor tests passed. Mixed timings, default unchanged. |
 | 5 | Wait and synchronization reduction | In progress | PMPI profiles show heavy wait at 4/8 ranks. MPI yield experiment inconclusive. |
 | 6 | Global reduction fusion | In progress | Pipelined CG fuses startup norms. 256x256 grid passed on 1/2/4/8. Timings variable. |
@@ -42,9 +42,9 @@ does not count as a pass.
 | 33 | Vector fusion | In progress | Fused residual and norm checked on 500k rows at 1/4 threads. Timing variable. |
 | 34 | RAP workspace reuse | In progress | Cached AP/RAP compared with full product on six coefficient sets, 500k rows. |
 | 35 | MPI and OpenMP tuning | In progress | cfd1, four workers, forward/reverse 1x4, 2x2 and 4x1. See mpi_transport.md. |
-| 36 | OpenMP team reuse | In progress | Team reuse in batched Jacobi. Single-RHS measurements pending. |
-| 37 | Triangular solve scheduling | In progress | Batched triangular solve with level schedule tested. Scaling pending. |
-| 38 | Small-level serial dispatch | In progress | Small batch serial dispatch. Hierarchy tuning pending. |
+| 36 | OpenMP team reuse | In progress | Single and eight RHS measured at 1/2/3/4/8 threads, all converged in 40 sweeps. See host_batch.md. |
+| 37 | Triangular solve scheduling | In progress | Independent residue classes reduced barrier cost on structured factors. Validated against serial substitution. Serial sometimes faster. |
+| 38 | Small-level serial dispatch | In progress | 2048-row scalar schedule used one worker for 1/2/3/4/8 requested. Hierarchy tuning pending. |
 | 39 | SIMD | In progress | Interleaved SIMD lanes, eight RHS. Single-vector optimization pending. |
 | 40 | Thread load balancing | In progress | Weighted partition tested including dynamic teams. Mixed timings on three large matrices. See pressure_cache.md. |
 | 41 | Shared memory halo | In progress | Opt-in shared windows, MPI fallback, 1/2/4/8 passed. Multi-node untested. |
@@ -66,7 +66,7 @@ does not count as a pass.
 | 57 | Coupled flow systems | In progress | Manufactured three-variable flow, 6912 DOF, four preconditioners passed. See coupled_flow.md. |
 | 58 | Million to ten-million row systems | In progress | 1M and 10M numerical tests passed. See mpi_transport.md for timing limits. |
 | 59 | Multi-node 16/32/64 ranks | In progress | Placement validation and 2-rank smoke passed. Single-host rejected in full mode. 16/32/64 ranks on distinct hosts pending. |
-| 60 | CI regression checks | In progress | All five cross-platform jobs passed on a501bef including Ubuntu 26.04 GCC. Hosted pressure check passed on 3a05d99. Later commits require separate runs. |
+| 60 | CI regression checks | In progress | All five cross-platform jobs passed on 3a05d99. Hosted pressure check passed on dda591e. Later commits require separate runs. |
 
 ## Reproduction and outstanding checks
 

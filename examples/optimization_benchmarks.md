@@ -303,3 +303,60 @@ Median peak RSS was 175962 / 175914 KiB. This passed the pre-existing
 regression budget. It still showed a small measured slowdown. The
 reason for retaining the retry is recovery of the five failed cfd2
 cases, with unchanged counts for the other 13 cases.
+
+## MPI comparison after the pressure retry
+
+Rebuilt dda591e from its Git tree. Same baseline 7c4255a, flags, input
+and ABBA method as for 0ff0e02 above. Independent of the optional polling
+and distributed BFS experiments. No default reordering policy was changed.
+All 48 solves converged. The two builds took the same iterations at each
+rank count. Large increases remain in several cases, especially cfd2 at
+eight ranks. High scheduling interference and two samples per build
+prevent a regression-free conclusion.
+
+| Matrix | Ranks | Iterations old / new | Peak true residual | Setup s old / new | Total s old / new | Total change | Steal % old / new |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| cfd1 | 1 | 76 / 76 | 7.86e-09 | 0.829 / 0.781 | 2.951 / 3.093 | +4.8% | 38.0 / 37.3 |
+| cfd1 | 2 | 83 / 83 | 9.46e-09 | 0.552 / 0.298 | 2.550 / 1.810 | -29.0% | 31.1 / 26.2 |
+| cfd1 | 4 | 92 / 92 | 9.83e-09 | 0.353 / 0.656 | 2.173 / 2.895 | +33.2% | 26.6 / 46.6 |
+| cfd1 | 8 | 94 / 94 | 9.31e-09 | 0.586 / 0.473 | 4.105 / 3.424 | -16.6% | 49.9 / 41.7 |
+| cfd2 | 1 | 182 / 182 | 9.95e-09 | 1.221 / 0.977 | 7.579 / 8.161 | +7.7% | 32.6 / 36.1 |
+| cfd2 | 2 | 141 / 141 | 9.88e-09 | 1.471 / 1.233 | 6.510 / 7.072 | +8.6% | 45.3 / 40.7 |
+| cfd2 | 4 | 221 / 221 | 9.8e-09 | 1.906 / 0.913 | 13.756 / 14.444 | +5.0% | 49.8 / 58.7 |
+| cfd2 | 8 | 198 / 198 | 9.88e-09 | 1.348 / 1.341 | 14.251 / 26.233 | +84.1% | 55.2 / 64.6 |
+| parabolic_fem | 1 | 14 / 14 | 3.04e-09 | 2.124 / 1.787 | 3.265 / 2.693 | -17.5% | 34.1 / 33.3 |
+| parabolic_fem | 2 | 10 / 10 | 5.18e-09 | 1.200 / 0.773 | 1.923 / 1.546 | -19.6% | 34.2 / 29.4 |
+| parabolic_fem | 4 | 11 / 11 | 5.42e-09 | 0.790 / 0.766 | 1.263 / 1.431 | +13.3% | 48.6 / 33.4 |
+| parabolic_fem | 8 | 11 / 11 | 7.46e-09 | 1.318 / 1.994 | 2.263 / 3.541 | +56.5% | 58.1 / 59.4 |
+
+### Rejected cooperative progress trial
+
+The experimental single-thread host kernel called MPI_Testall every
+1024 rows until the persistent halo completed. A neighbor variant used
+MPI_Test with MPI_Ineighbor_alltoallv. Both still called finish_exchange.
+One million upwind rows, 64-bit local columns, GCC -O2 and Open MPI,
+forward then reverse order. All 24 solves took 24 iterations with true
+relative residual below 8.81e-10. Mean total seconds for the standard
+kernel, polling and neighbor polling respectively were 2.049 / 1.926 /
+1.821 at one rank, 1.291 / 1.260 / 1.658 at two, 2.573 / 2.004 / 1.831
+at four and 3.234 / 2.628 / 1.742 at eight. There is no halo at one
+rank. Directed communication, nonzero beta, zero beta with a NaN output,
+residuals, FP32 and FP64 passed 15 additional launches including direct
+receives, 1/2/4/8 ranks and two ranks with two threads.
+
+Pressure matrices in the same method order, one thread per rank and
+two launches per method. All three iteration counts agreed per row.
+
+| Matrix | Ranks | Iterations | Peak true residual | Mean total seconds | Guest steal % |
+|---|---:|---:|---:|---:|---:|
+| cfd1 | 4 | 92 | 9.83e-09 | 6.810 / 3.973 / 2.898 | 58.5 / 44.7 / 46.4 |
+| parabolic_fem | 4 | 11 | 5.42e-09 | 3.215 / 2.595 / 2.816 | 60.1 / 46.1 / 57.8 |
+| cfd2 | 4 | 221 | 9.8e-09 | 6.035 / 3.866 / 10.292 | 40.1 / 27.0 / 42.0 |
+| cfd1 | 8 | 94 | 9.31e-09 | 4.915 / 8.321 / 11.541 | 46.7 / 62.3 / 70.1 |
+| parabolic_fem | 8 | 11 | 7.46e-09 | 4.968 / 6.932 / 4.862 | 56.2 / 61.0 / 58.0 |
+| cfd2 | 8 | 198 | 9.88e-09 | 29.182 / 35.651 / 15.547 | 65.9 / 69.3 / 55.9 |
+
+At eight ranks polling increased time on all three pressure matrices.
+The neighbor variant helped cfd2 but more than doubled time on cfd1.
+Polling remains an unpublished experiment. These measurements cannot
+isolate progress overhead from wait time induced by host scheduling.

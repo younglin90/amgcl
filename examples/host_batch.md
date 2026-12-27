@@ -71,3 +71,55 @@ sweeps from zero, checking every eight sweeps against 1e-8. Timings
 exclude setup, allocation and layout conversion. No multicore scaling,
 production CFD solve, reordering speedup or end-to-end AMG speedup was
 measured in this experiment.
+
+## Independent triangular dependencies
+
+The optional fifth constructor argument to host_batch<K>::triangular
+enables inspection of both strict factors. With at least two workers the
+inspector finds the greatest common divisor of every dependency distance
+in both factors. When the divisor is at least the team size, rows of
+different residues cannot depend on each other. Each worker owns a range
+of residues for both sweeps. It can begin its own backward sweep without
+waiting for unrelated rows. For diagonal factors every row is independent.
+For an insufficient divisor the existing schedule and its serial fallback
+still apply. Inspection is disabled by default.
+
+    using Batch = amgcl::backend::host_batch<8>;
+    Batch::triangular solve(L, U, inverse_diagonal, 32768, true);
+    solve.solve(interleaved_rhs);
+
+Build tests/host_sweep.cpp with GCC -O3 -march=native -fopenmp -std=c++17.
+The manufactured factors connect rows separated by one eighth of the
+row count for the large tests. Their dependencies favor independent
+sweeps. The triangular timer includes validation, schedule construction
+and sixteen solves, each with a fresh copy of the same input. The Jacobi
+timer includes true residual checks every eight sweeps. The repeated
+variant invokes one sweep per call. The persistent variant requests
+eight. All runs reached a relative residual below 6.5e-10 in 40 sweeps.
+The triangular tests compared all components to independent forward and
+backward substitutions with tolerance 1e-13.
+
+Medians in milliseconds on a shared VM, six samples per method with
+forward and reverse order. One thread was used for the 2048-row
+single-RHS triangular test at every requested team size.
+
+| Rows | RHS | Threads | Jacobi repeated / persistent | Triangular serial / level / independent |
+|---|---:|---:|---:|---:|
+| 262144 | 1 | 1 | 97.04 / 106.23 | 25.57 / 28.73 / 28.72 |
+| 65536 | 8 | 1 | 71.78 / 78.27 | 26.91 / 24.04 / 22.16 |
+| 262144 | 1 | 2 | 106.85 / 56.09 | 29.63 / 61.77 / 21.45 |
+| 65536 | 8 | 2 | 43.03 / 58.52 | 25.32 / 33.12 / 17.7 |
+| 262144 | 1 | 3 | 127.48 / 101.84 | 40.17 / 85.44 / 36.96 |
+| 65536 | 8 | 3 | 84.07 / 92.85 | 13.11 / 53.67 / 21.15 |
+| 262144 | 1 | 4 | 131.94 / 76.87 | 38.48 / 115.03 / 51.86 |
+| 65536 | 8 | 4 | 87.68 / 113.96 | 21.11 / 86.92 / 27.34 |
+| 262144 | 1 | 8 | 259.95 / 194.13 | 34.2 / 239.13 / 52.29 |
+| 65536 | 8 | 8 | 114.76 / 100.15 | 14.01 / 121.5 / 36.84 |
+
+The independent option beat level scheduling on all measured parallel
+teams for these factors. Serial still won several comparisons including
+both eight-thread cases. At one thread the triangular implementations
+use the same serial loop. These measurements do not justify a default
+policy change. Additional tests covered different lower and upper
+distances, coprime distances, diagonal factors, an incomplete final
+strip, dynamic teams and compilation without OpenMP.

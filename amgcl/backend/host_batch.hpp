@@ -91,6 +91,38 @@ struct host_batch {
         std::unique_ptr<levels> forward, backward;
         int threads;
 
+        size_t stride=0;
+
+        // The common divisor of all dependency distances partitions both
+        // factors into independent residue classes, including partial strips.
+        void inspect(const matrix &A) {
+            for (size_t i=0;i<A.nrows && stride!=1;++i)
+                for (auto j=A.ptr[i]; j<A.ptr[i+1] && stride!=1; ++j) {
+                    const size_t c=A.col[j];
+                    size_t distance=c>i ? c-i : i-c;
+                    while(distance) {
+                        size_t r=stride%distance;
+                        stride=distance;
+                        distance=r;
+                    }
+                }
+        }
+
+        void strip(T *x,size_t id,size_t nt) const {
+            const size_t lo=(stride/nt)*id+(std::min)(id,stride%nt);
+            const size_t hi=lo+stride/nt+(id<stride%nt);
+            for(size_t i=0;i<L.nrows;i+=stride) {
+                const size_t end=(std::min)(i+hi,L.nrows);
+                for(size_t r=i+lo;r<end;++r) row(L,r,x,true);
+            }
+            size_t i=((U.nrows-1)/stride)*stride;
+            for(;;i-=stride) {
+                const size_t end=(std::min)(i+hi,U.nrows);
+                for(size_t r=end;r>i+lo;) row(U,--r,x,false);
+                if(!i) break;
+            }
+        }
+
         static const matrix& check(const matrix &A,bool lower) {
             precondition(A.nrows==A.ncols && A.nrows>0,"invalid triangular shape");
             for (size_t i=0;i<A.nrows;++i)
@@ -134,12 +166,19 @@ struct host_batch {
 
     public:
         triangular(const matrix &lower,const matrix &upper,const vector &inv,
-                   size_t grain=32768)
+                   size_t grain=32768,bool independent=false)
             : L(check(lower,true)), U(check(upper,false)), D(inv), threads(1)
         {
             precondition(grain && L.nrows==U.nrows && D.size()==L.nrows,
                     "invalid batch factors");
             threads=host_batch(grain).workers(work(L)+work(U));
+            if (threads>1 && independent) {
+                inspect(L);
+                inspect(U);
+                if (!stride) stride=L.nrows;
+                if (stride>=size_t(threads)) return;
+                stride=0;
+            }
             if (threads>1) {
                 forward.reset(new levels(L,true,threads));
                 backward.reset(new levels(U,false,threads));
@@ -168,8 +207,11 @@ struct host_batch {
 #pragma omp parallel num_threads(nt)
                 {
                     const int id=omp_get_thread_num(), count=omp_get_num_threads();
-                    sweep(L,*forward,x.data(),true,id,count);
-                    sweep(U,*backward,x.data(),false,id,count);
+                    if (stride) strip(x.data(),id,count);
+                    else {
+                        sweep(L,*forward,x.data(),true,id,count);
+                        sweep(U,*backward,x.data(),false,id,count);
+                    }
                 }
 #endif
             }

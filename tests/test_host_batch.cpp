@@ -76,6 +76,7 @@ static void triangular(int width) {
     }
     for(size_t i=0;i<x.size();++i) x[i]=.001*i;
     Matrix L(n,n,lp,lc,lv), U(n,n,up,uc,uv);
+    const auto initial=x;
     S::triangular solve(L,U,d,1);
     auto expected=x;
     for (int i=width;i<n;++i) for (int k=0;k<4;++k)
@@ -91,9 +92,37 @@ static void triangular(int width) {
 #endif
     solve.solve(x);
     for (size_t i=0;i<x.size();++i) check(std::abs(expected[i]-x[i])<1e-12);
+    S::triangular independent(L,U,d,1,true);
+    x=initial;
+    independent.solve(x);
+    for (size_t i=0;i<x.size();++i) check(std::abs(expected[i]-x[i])<1e-12);
     bool caught=false;
     try { S::triangular bad(U,L,d); } catch (const std::runtime_error&) { caught=true; }
     check(caught);
+}
+
+static void mixed_distances(int lower,int upper) {
+    using S=amgcl::backend::host_batch<1>;
+    const int n=4103;
+    Indices lp{0},lc,up{0},uc;
+    std::vector<double> lv,uv,d(n,.5),x(n);
+    for(int i=0;i<n;++i) {
+        if(i>=lower) { lc.push_back(i-lower); lv.push_back(.25); }
+        if(i+upper<n) { uc.push_back(i+upper); uv.push_back(-.125); }
+        lp.push_back(lc.size());
+        up.push_back(uc.size());
+        x[i]=std::sin(.03*i);
+    }
+    Matrix L(n,n,lp,lc,lv), U(n,n,up,uc,uv);
+    auto reference=x;
+    for(int i=lower;i<n;++i) reference[i]-=.25*reference[i-lower];
+    for(int i=n;i-->0;) {
+        if(i+upper<n) reference[i]+=.125*reference[i+upper];
+        reference[i]*=.5;
+    }
+    S::triangular solve(L,U,d,1,true);
+    solve.solve(x);
+    for(int i=0;i<n;++i) check(std::abs(reference[i]-x[i])<1e-13);
 }
 
 static void locality() {
@@ -199,6 +228,10 @@ int main(int argc,char **argv) {
     products<double,8>();
     triangular(1);
     triangular(2048);
+    triangular(173);
+    mixed_distances(512,768);
+    mixed_distances(512,769);
+    mixed_distances(4103,4103);
     locality();
     std::cout<<"PASS"<<std::endl;
 }
