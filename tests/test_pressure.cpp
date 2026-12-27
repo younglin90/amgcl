@@ -63,6 +63,7 @@ int main(int argc,char **argv) {
         p.color_block=(std::max)(0,mode);
         p.compact=mode!=-2;
         p.mixed=mode==-1;
+        p.adaptive_damping=(mode!=-5);
         if(mode==-5) p.serial_damping_iters=0;
         if(mode==-4) p.serial_damping_iters=5;
         p.rows_per_thread=mode==-2?0:4096;

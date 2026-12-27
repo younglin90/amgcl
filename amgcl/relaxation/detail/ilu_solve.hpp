@@ -32,6 +32,8 @@ THE SOFTWARE.
  *         incomplete LU factorization.
  */
 
+#include <cstdlib>
+#include <cstring>
 #include <atomic>
 #include <limits>
 #include <memory>
@@ -342,8 +344,18 @@ class ilu_solve< backend::builtin<value_type, col_type, ptr_type> > {
         static bool pays_off(const level_schedule &levels, const build_matrix &A) {
             const double work = 1.0 * backend::nonzeros(A) + 4.0 * backend::rows(A);
 
-            return num_threads() > 1 ?
-                levels.pays_off(work, num_threads()) :
+            // Unblocked wavefronts with sleeping OpenMP workers can spend
+            // more time waking at each barrier than processing their rows.
+            const int nt = num_threads();
+            if (nt > 1 && !levels.has_blocks() && work <= 1024.0 * nt * levels.size()) {
+                const char *policy = std::getenv("OMP_WAIT_POLICY");
+                if (policy) {
+                    policy += std::strspn(policy, " \t");
+                    if (*policy=='p' || *policy=='P') return false;
+                }
+            }
+            return nt > 1 ?
+                levels.pays_off(work, nt) :
                 simd_lanes<value_type>::value > 1 && levels.has_blocks();
         }
 

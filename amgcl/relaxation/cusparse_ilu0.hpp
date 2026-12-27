@@ -32,6 +32,10 @@ THE SOFTWARE.
  */
 
 #include <type_traits>
+#include <thrust/inner_product.h>
+#include <random>
+#include <vector>
+#include <cmath>
 
 #include <thrust/device_vector.h>
 #include <cusparse_v2.h>
@@ -45,6 +49,18 @@ template <class Backend> struct ilu0;
 
 namespace detail {
 
+// The cuSPARSE factorization overwrites val. Use original coefficients
+// for power iteration with a separate device input and output.
+template<class T>
+__global__ void ilu_power_product(int n, const int *p, const int *c,
+        const T *a, const T *x, T *y, T scale) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    T sum = 0;
+    for (int j=p[i]; j<p[i+1]; ++j) sum += a[j]*x[c[j]];
+    y[i] = sum * scale;
+}
+
 // Works for scalar matrices with 32bit indices.
 template <class Backend>
 struct cusparse_ilu0 {
@@ -54,21 +70,29 @@ struct cusparse_ilu0 {
     struct params {
         /// Damping factor.
         float damping;
+        // Positive cap enables SPD estimation. General matrices default to off.
+        int damping_iters = 0;
+        bool adaptive_damping = true;
 
         params() : damping(1) {}
 
 #ifndef AMGCL_NO_BOOST
         params(const boost::property_tree::ptree &p)
             : AMGCL_PARAMS_IMPORT_VALUE(p, damping)
+            , AMGCL_PARAMS_IMPORT_VALUE(p, damping_iters)
+            , AMGCL_PARAMS_IMPORT_VALUE(p, adaptive_damping)
         {
-            check_params(p, {"damping"});
+            check_params(p, {"damping","damping_iters","adaptive_damping"});
         }
 
         void get(boost::property_tree::ptree &p, const std::string &path) const {
             AMGCL_PARAMS_EXPORT_VALUE(p, path, damping);
+            AMGCL_PARAMS_EXPORT_VALUE(p, path, damping_iters);
+            AMGCL_PARAMS_EXPORT_VALUE(p, path, adaptive_damping);
         }
 #endif
     } prm;
+    int power_steps = 0;
 
     template<class T> static const T* start(const T *p) { return p; }
     template<class T> static auto start(const thrust::device_vector<T> &v) -> decltype(v.begin()) {
@@ -411,6 +435,38 @@ struct cusparse_ilu0 {
                     )
                 );
 #endif // CUDART_VERSION >= 11000
+        precondition(prm.damping_iters >= 0, "negative CUDA ILU power count");
+        if (prm.damping_iters && n) {
+            precondition(prm.damping > 0 && std::isfinite(prm.damping), "invalid CUDA damping");
+            cudaStream_t stream;
+            AMGCL_CALL_CUDA(cusparseGetStream(handle, &stream));
+            precondition(!stream, "CUDA ILU power iteration requires default stream");
+            thrust::device_vector<real> a(start(A.val),start(A.val)+nnz), z(n);
+            std::mt19937 gen(42);
+            std::uniform_real_distribution<real> random(-1,1);
+            std::vector<real> seed(n);
+            for(auto &v:seed) v=random(gen);
+            thrust::device_vector<real> x(seed.begin(),seed.end());
+            auto norm = [&](){return std::sqrt(thrust::inner_product(
+                        x.begin(),x.end(),x.begin(),real(0)));};
+            real rho=norm();
+            for(int k=0;k<prm.damping_iters;++k) {
+                const real old=rho;
+                ilu_power_product<<<1+(n-1)/256,256>>>(n,
+                        thrust::raw_pointer_cast(ptr.data()),thrust::raw_pointer_cast(col.data()),
+                        thrust::raw_pointer_cast(a.data()),thrust::raw_pointer_cast(x.data()),
+                        thrust::raw_pointer_cast(z.data()),real(1)/rho);
+                precondition(cudaGetLastError()==cudaSuccess,"CUDA ILU power product failed");
+                solve(z);
+                x.swap(z);
+                rho=norm();
+                precondition(rho>0 && std::isfinite(rho),"invalid CUDA ILU power estimate");
+                ++power_steps;
+                if(prm.adaptive_damping && k>=4 &&
+                        ((rho<1.4 && std::abs(rho-old)<=0.025*rho) || rho>=1.8)) break;
+            }
+            this->prm.damping=(std::min)(prm.damping,float(1.5/rho));
+        }
     }
 
     /// \copydoc amgcl::relaxation::damped_jacobi::apply_pre

@@ -7,8 +7,10 @@ template<class T> bool check(cusparseHandle_t h) {
     int p[]={0,2,5,8,10},c[]={0,1,0,1,2,1,2,3,2,3};
     T v[]={4,-1,-1,4,-1,-1,4,-1,-1,4};
     M A(4,4,10,p,c,v);
+    typename R::params cfg; cfg.damping_iters=12;
     auto P=amgcl::backend::setup_ops<M>::template create_relaxation<R>(
-        A,typename R::params(),typename B::params(h));
+        A,cfg,typename B::params(h));
+    if(P->power_steps!=5 || P->prm.damping!=1) return false;
     // ILU(0) has no dropped fill on this tridiagonal operator.
     typename B::vector b(4),x(4);
     for(int k:{1,-3,7}) {

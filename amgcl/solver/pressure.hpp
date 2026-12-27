@@ -35,6 +35,8 @@ struct pressure {
         // Serial, uncolored FP64 BiCGStab only. -1 adapts per level,
         // 0 preserves the legacy setup, positive values fix the power count.
         int serial_damping_iters = -1;
+        // Extend per-level estimation to threaded, mixed, colored and CG solves.
+        bool adaptive_damping = false;
     };
 
     struct result {
@@ -99,11 +101,11 @@ private:
         return run<CG,ptrdiff_t>(A,b,x,p);
     }
 
-    // Only the real, one-thread, unpermuted path can share this CSR.
+    // Reuse the owned, sorted matrix for uncolored FP64 adaptive solves.
     template<class V>
     static bool shared_setup(const params &p) {
 #ifdef _OPENMP
-        if (omp_get_max_threads()!=1) return false;
+        if (omp_get_max_threads()!=1 && !(p.adaptive_damping && p.serial_damping_iters==-1)) return false;
 #endif
         return p.serial_damping_iters != 0 && std::is_same<V,double>::value && !p.mixed && !p.color_block;
     }
@@ -122,7 +124,9 @@ private:
         q.precond.coarse_enough = 500;
         q.precond.rows_per_thread = p.rows_per_thread;
         q.precond.coarsening.estimate_spectral_radius = true;
-        q.precond.relax.adaptive_damping = !CG && shared_setup<V>(p) && p.serial_damping_iters == -1;
+        q.precond.relax.adaptive_damping = p.serial_damping_iters == -1 &&
+            (p.adaptive_damping || (!CG && shared_setup<V>(p)));
+        q.precond.relax.short_power = !CG && !p.mixed && p.adaptive_damping;
         q.precond.relax.damping_iters = !CG && shared_setup<V>(p) && p.serial_damping_iters > 0
             ? p.serial_damping_iters : 12;
         if (!CG && !shared_setup<V>(p)) {

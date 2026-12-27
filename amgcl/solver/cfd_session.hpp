@@ -29,6 +29,7 @@ public:
         double shift = 0, rebuild_threshold = 0.1;
         bool equilibrate = false, constant_nullspace = false, spd = true;
         bool fewer_reductions = false;
+        bool adaptive_damping = false;
     };
     struct result {
         unsigned iterations = 0, replacements = 0;
@@ -106,6 +107,7 @@ public:
             q.rows_per_thread=cfg.rows_per_thread;
             q.coarsening.estimate_spectral_radius=cfg.spd;
             q.relax.damping_iters=cfg.spd ? 12 : 0;
+            q.relax.adaptive_damping=cfg.spd && cfg.adaptive_damping;
             pc.reset(new hierarchy(M,q));
         }
         stale=false;

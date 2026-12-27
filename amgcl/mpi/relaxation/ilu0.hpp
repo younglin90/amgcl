@@ -53,6 +53,55 @@ struct ilu0 : public amgcl::relaxation::ilu0<Backend> {
     {}
 };
 
+// Collective SPD smoother. Local power iterations require no halo exchange.
+// Agree on failure once per level and retain each block's own damping.
+template<class Backend>
+struct spd_ilu0 {
+    using backend_type = Backend;
+    using Local = amgcl::relaxation::ilu0<Backend>;
+    using params = typename Local::params;
+
+    static params defaults() {
+        params p;
+        p.damping_iters = 12;
+        p.adaptive_damping = true;
+        return p;
+    }
+
+    template<class P> static auto shorten(P &p,int) -> decltype(p.short_power=true,void()) {
+        p.short_power=true;
+    }
+    template<class P> static void shorten(P&,long) {}
+    std::shared_ptr<Local> local;
+    spd_ilu0(const distributed_matrix<Backend> &A, params p=defaults(),
+            const typename Backend::params &bprm = typename Backend::params()) {
+        // mpi::amg value-initializes the ordinary ILU parameter object.
+        if (!p.damping_iters) {
+            p.damping_iters = 12;
+            p.adaptive_damping = true;
+        }
+        shorten(p,0);
+        try {
+            local = std::make_shared<Local>(*A.local(), p, bprm);
+        } catch (const std::runtime_error&) {
+            // All ranks must participate before reporting setup failure.
+        }
+        double d = A.comm().reduce(MPI_MIN, local ? double(local->prm.damping) : -1.0);
+        amgcl::precondition(d>0, "MPI SPD ILU setup failed on at least one rank");
+        // The fixed block-diagonal correction can use different positive scales.
+    }
+    template<class... Args> void apply_pre(Args&&... args) const {
+        local->apply_pre(std::forward<Args>(args)...);
+    }
+    template<class... Args> void apply_post(Args&&... args) const {
+        local->apply_post(std::forward<Args>(args)...);
+    }
+    template<class... Args> void apply_pre_zero(Args&&... args) const {
+        local->apply_pre_zero(std::forward<Args>(args)...);
+    }
+    size_t bytes() const { return local->bytes(); }
+};
+
 } // namespace
 } // mpi
 } // amgcl

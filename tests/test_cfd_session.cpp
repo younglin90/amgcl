@@ -16,7 +16,7 @@ int main(int argc,char **argv) {
         I p{0,2,4}, c{0,1,0,1};
         V v{1,-1,-1,1};
         A K(2,2,p,c,v);
-        S::params q; q.constant_nullspace=true;
+        S::params q; q.adaptive_damping=true; q.constant_nullspace=true;
         S solve(K,q);
         check(solve.solve({1,-1},x).converged && std::abs(x[0]-.5)<1e-10);
         bool caught=false;
@@ -57,7 +57,7 @@ int main(int argc,char **argv) {
     amgcl::backend::spmv(1.,K,exact,0.,b);
     typedef std::chrono::steady_clock clock;
     auto start=clock::now();
-    S::params q; q.history=3;
+    S::params q; q.adaptive_damping=true; q.history=3;
     S solver(K,q);
     auto elapsed=[&]() {return std::chrono::duration<double>(clock::now()-start).count();};
     std::cout<<"setup "<<elapsed()<<" bytes "<<solver.bytes()<<std::endl;

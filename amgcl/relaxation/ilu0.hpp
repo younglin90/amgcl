@@ -78,6 +78,7 @@ struct ilu0 {
         /// Power iterations for limiting damping on real SPD systems (0 disables).
         int damping_iters;
         bool adaptive_damping = false;
+        bool short_power = false;
         bool balance_setup; ///< Weight dependency blocks by elimination work.
 
         /// Parameters for sparse triangular system solver
@@ -90,16 +91,18 @@ struct ilu0 {
             : AMGCL_PARAMS_IMPORT_VALUE(p, damping)
             , AMGCL_PARAMS_IMPORT_VALUE(p, damping_iters)
             , AMGCL_PARAMS_IMPORT_VALUE(p, adaptive_damping)
+            , AMGCL_PARAMS_IMPORT_VALUE(p, short_power)
             , AMGCL_PARAMS_IMPORT_VALUE(p, balance_setup)
             , AMGCL_PARAMS_IMPORT_CHILD(p, solve)
         {
-            check_params(p, {"damping", "damping_iters", "adaptive_damping", "balance_setup", "solve"}, {"k"});
+            check_params(p, {"damping", "damping_iters", "adaptive_damping", "short_power", "balance_setup", "solve"}, {"k"});
         }
 
         void get(boost::property_tree::ptree &p, const std::string &path) const {
             AMGCL_PARAMS_EXPORT_VALUE(p, path, damping);
             AMGCL_PARAMS_EXPORT_VALUE(p, path, damping_iters);
             AMGCL_PARAMS_EXPORT_VALUE(p, path, adaptive_damping);
+            AMGCL_PARAMS_EXPORT_VALUE(p, path, short_power);
             AMGCL_PARAMS_EXPORT_VALUE(p, path, balance_setup);
             AMGCL_PARAMS_EXPORT_CHILD(p, path, solve);
         }
@@ -243,6 +246,7 @@ struct ilu0 {
             for(ptrdiff_t i = 0; i < n; ++i) x[i] = rnd(rng);
 
             scalar_type norm = std::sqrt(backend::inner_product(x, x));
+            scalar_type last_change = 0;
             for(int k = 0; k < prm.damping_iters; ++k) {
                 precondition(norm > 0 && std::isfinite(norm), "ILU0: invalid power iterate");
                 backend::axpby(scalar_type(1) / norm, x, scalar_type(0), y);
@@ -250,6 +254,21 @@ struct ilu0 {
                 ilu->solve(x);
                 const scalar_type previous = norm;
                 norm = std::sqrt(backend::inner_product(x, x));
+                // For slowing growth below the damping threshold, require
+                // two more increments of headroom before accepting unit damping.
+                if (prm.short_power && prm.adaptive_damping) {
+                    const scalar_type delta = std::abs(norm - previous);
+                    // A growing estimate may still underestimate the dominant mode
+                    // when it first crosses the damping threshold.
+                    if (k>=4 && norm>=1.8 && norm-previous > 0.15 * norm) {
+                        last_change=delta;
+                        continue;
+                    }
+                    if (k>=2 && norm < 1.1 && delta < 0.02 * norm && delta <= last_change) break;
+                    if (k>=4 && delta <= last_change && norm < 1.4 &&
+                            norm + 2 * delta < 1.5) break;
+                    last_change = delta;
+                }
                 // After five samples stop on a stable low estimate or once
                 // damping is substantial. Resolve marginal cases up to the cap.
                 if (prm.adaptive_damping && k >= 4 &&
