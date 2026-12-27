@@ -34,6 +34,8 @@ Bibliography
 .. [Grie14] Gries, Sebastian, et al. `Preconditioning for efficiently applying algebraic multigrid in fully implicit reservoir simulations <https://doi.org/10.2118/163608-PA>`_. SPE Journal 19.04 (2014): 726-736.
 .. [GrHu97] Grote, Marcus J., and Thomas Huckle. `Parallel preconditioning with sparse approximate inverses <https://doi.org/10.1137/S1064827594276552>`_. SIAM Journal on Scientific Computing 18.3 (1997): 838-853.
 .. [GuKR24] Guido, Margherita, Daniel Kressner, and Paolo Ricci. `Subspace acceleration for a sequence of linear systems and application to plasma simulation <https://arxiv.org/abs/2309.02156>`_. Journal of Scientific Computing (2024).
+.. [HWDL26] He, X., Wang, R., Ding, Y., Li, R. P., & Xi, Y. (2026). `Online Autotuning of Algebraic Multigrid via Contextual Bandits and Reinforcement Learning <https://arxiv.org/abs/2611.01193>`_. arXiv preprint arXiv:2611.01193.
+.. [KJWC25] Khodak, M., Jung, M. K., Wynne, B., Chow, E., & Kolemen, E. (2025). `One-shot acceleration of transient PDE solvers via online-learned preconditioners <https://arxiv.org/abs/2509.08765>`_. arXiv preprint arXiv:2509.08765.
 .. [Meye05] S. Meyers, Effective C++: 55 specific ways to improve your programs and designs, Pearson Education, 2005.
 .. [MiKu03] Mittal, R. C., and A. H. Al-Kurdi. `An efficient method for constructing an ILU preconditioner for solving large sparse nonsymmetric linear systems by the GMRES method <https://doi.org/10.1016/S0898-1221(03)00154-8>`_. Computers & Mathematics with applications 45.10-11 (2003): 1757-1772.
 .. [NaNo12] Napov, Artem, and Yvan Notay. `An algebraic multigrid method with guaranteed convergence rate <https://doi.org/10.1137/100818509>`_. SIAM Journal on Scientific Computing 34.2 (2012): A1079-A1109.
