@@ -65,3 +65,63 @@ At wind 0.75 the two timings were too close to establish a ranking on
 this host. These measurements compare existing algorithms on a manufactured
 system. They do not establish a repository revision speedup or predict
 performance on large meshes.
+
+## Fixed inner iteration budget
+
+The optional Schur-only mode runs the two pressure corrections for
+both winds. Grid sides 48, 96 and 160 are supported. Each invocation
+prints four rows with the same error tests and timing boundaries as
+above. The default profile uses inner FGMRES(30). The compact profile
+sets both inner restart lengths to three, equal to their fixed iteration
+limit. Neither changes the outer restart length. A run that increases
+the inner limit would need a fresh comparison.
+
+```sh
+export OMP_NUM_THREADS=4 OMP_WAIT_POLICY=PASSIVE
+for mode in default compact compact default
+do
+    /tmp/coupled --schur 160 "$mode"
+done
+```
+
+For N coupled unknowns the inner velocity and pressure sizes sum to N.
+The two sets of Arnoldi and preconditioned vectors therefore save
+2 (30 - 3) N doubles, or 31.64 MiB at N = 76800. This is a storage
+calculation for the bases alone. Peak process memory was not measured.
+
+The pilot used separate GCC -O2 -march=native executables with matching
+9df77e5 solver headers and only the inner restart setting varied.
+Each sample sums the four solves. The table shows separate medians of
+setup and total times in milliseconds over six alternating pairs on a
+shared VM with explicit logical CPU places. All 288 solves passed.
+Within each thread and grid configuration the iteration counts, printed
+residuals and printed solution errors matched between profiles.
+
+| Threads | Wait | Grid side | Setup default / compact | Total default / compact |
+|---:|---|---:|---:|---:|
+| 1 | passive | 96 | 71.51 / 56.40 | 679.49 / 677.29 |
+| 1 | passive | 160 | 233.10 / 165.47 | 2307.88 / 2188.84 |
+| 4 | passive | 96 | 104.06 / 85.32 | 1341.07 / 1355.52 |
+| 4 | passive | 160 | 244.48 / 151.25 | 2564.30 / 2566.17 |
+| 4 | active | 96 | 44.38 / 35.40 | 463.85 / 441.11 |
+| 4 | active | 160 | 160.01 / 107.25 | 1652.76 / 1541.21 |
+
+The smaller workspace consistently lowered median setup time in this
+pilot. At four threads with passive waiting, total times rose by 1.1%
+and 0.07%. Active waiting can occupy CPUs between parallel regions.
+No library or waiting-policy default changed.
+
+A separate trial grouped all builtin FGMRES basis initialization into
+one parallel region and removed a redundant residual allocation. On
+the 96 grid, instrumented OpenMP parallel entries fell from 21765 to
+20793 per four solves. Combined with compact inner storage, the 160
+grid at four active workers took 1554.67 ms versus 1426.14 ms in that
+trial (three samples per version). This change was withheld.
+
+The final single-executable driver passed another 144 solves across
+all three grid sizes, two pairs per configuration. On the 160 grid,
+the two-run mean total with four active workers was 1457.81 ms for
+default and 1747.28 ms for compact, reversing the pilot ranking.
+With four passive workers it was 2772.44 and 2576.43 ms respectively.
+Treat compact as a memory experiment. Neither run establishes a
+general throughput improvement.

@@ -21,21 +21,23 @@ using Schur = amgcl::preconditioner::schur_pressure_correction<Inner,Inner>;
 using CPR = amgcl::preconditioner::cpr<ILU,ILU>;
 using Vec = std::vector<double>;
 
-static void configure(ILU::params&, size_t, bool) {}
-static void configure(CPR::params &p, size_t, bool) { p.block_size=3; }
-static void configure(Schur::params &p, size_t n, bool approximate) {
+static void configure(ILU::params&, size_t, bool, bool) {}
+static void configure(CPR::params &p, size_t, bool, bool) { p.block_size=3; }
+static void configure(Schur::params &p, size_t n, bool approximate, bool compact) {
     p.pmask.resize(n);
     for(size_t i=0;i<n;i+=3) p.pmask[i]=1;
     p.approx_schur=approximate;
     p.adjust_p=2;
     p.simplec_dia=false;
     p.usolver.solver.maxiter=p.psolver.solver.maxiter=3;
+    // The inner iteration limit is fixed, so only three columns are reachable.
+    if (compact) p.usolver.solver.M=p.psolver.solver.M=p.usolver.solver.maxiter;
     p.usolver.solver.tol=p.psolver.solver.tol=.01;
 }
 
 template<class P>
 static void run(const B::matrix &A,const Vec &exact,const Vec &rhs,
-                const char *name,double wind,bool approximate=false) {
+                const char *name,double wind,bool approximate=false,bool compact=false) {
     using Solver=amgcl::make_solver<P,amgcl::solver::fgmres<B>>;
     using Clock=std::chrono::steady_clock;
     using Seconds=std::chrono::duration<double>;
@@ -43,7 +45,7 @@ static void run(const B::matrix &A,const Vec &exact,const Vec &rhs,
     prm.solver.tol=1e-9;
     prm.solver.maxiter=1200;
     prm.solver.M=60;
-    configure(prm.precond,rhs.size(),approximate);
+    configure(prm.precond,rhs.size(),approximate,compact);
     Vec x(rhs.size(),0.);
     auto start=Clock::now();
     Solver solve(A,prm);
@@ -70,7 +72,7 @@ static void run(const B::matrix &A,const Vec &exact,const Vec &rhs,
 
 // Periodic staggered velocities. D is a backward difference on faces.
 // Pressure stabilization removes the constant pressure nullspace.
-static void problem(int m,double wind,int repetitions) {
+static void problem(int m,double wind,int repetitions,bool schur_only=false,bool compact=false) {
     const int n=3*m*m;
     std::vector<ptrdiff_t> ptr{0},col;
     Vec val,exact(n),rhs(n);
@@ -105,16 +107,27 @@ static void problem(int m,double wind,int repetitions) {
             switch(id) {
                 case 0: run<ILU>(A,exact,rhs,"ilu",wind); break;
                 case 1: run<CPR>(A,exact,rhs,"cpr",wind); break;
-                case 2: run<Schur>(A,exact,rhs,"schur",wind); break;
-                case 3: run<Schur>(A,exact,rhs,"diagonal",wind,true); break;
+                case 2: run<Schur>(A,exact,rhs,"schur",wind,false,compact); break;
+                case 3: run<Schur>(A,exact,rhs,"diagonal",wind,true,compact); break;
             }
         };
-        for(int k=0;k<4;++k) test((k+rep)%4);
+        if (schur_only) { test(2); test(3); }
+        else for(int k=0;k<4;++k) test((k+rep)%4);
     }
 }
 
 int main(int argc,char **argv) {
     const bool timing=argc==2 && std::string(argv[1])=="--timing";
+    const bool schur_only=argc==4 && std::string(argv[1])=="--schur";
+    int side=timing ? 48 : 12;
+    bool compact=false;
+    if (schur_only) {
+        const std::string grid(argv[2]), mode(argv[3]);
+        if (grid!="48" && grid!="96" && grid!="160") return 2;
+        if (mode!="default" && mode!="compact") return 2;
+        side=std::stoi(grid);
+        compact=mode=="compact";
+    } else if (argc!=1 && !timing) return 2;
     std::cout<<"method rows wind iterations residual error setup_s solve_s total_s\n";
-    for(double wind : {0.,.75}) problem(timing ? 48 : 12,wind,timing ? 4 : 1);
+    for(double wind : {0.,.75}) problem(side,wind,timing ? 4 : 1,schur_only,compact);
 }

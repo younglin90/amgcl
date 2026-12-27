@@ -5,6 +5,23 @@ implementations pending audit and comparison. Verified requires a build,
 correctness checks and matched performance evidence. A hardware dependency
 does not count as a pass.
 
+## Remaining work by primary dependency
+
+Each priority appears once, under its main pending check. A row can
+have additional dependencies in the evidence table. These counts are
+neither a count of running jobs nor a certification of completion.
+
+| Next check | Count | Priorities | Work outstanding |
+|---|---:|---|---|
+| Physical hardware | 15 | 11, 29, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 59 | Run on physical GPUs, a visible NUMA topology or multiple hosts as applicable. |
+| Production data | 5 | 53, 54, 55, 56, 57 | Check real transient loads and updates against the manufactured tests. |
+| Regression or no gain | 10 | 3, 8, 9, 12, 14, 22, 25, 28, 30, 32 | Improve or reject the candidate that lost time or iterations, or failed to reduce total time. |
+| Policy refinement | 7 | 10, 15, 19, 20, 24, 27, 38 | Select the policy and include its selection cost in the comparison. |
+| Timing unresolved | 9 | 4, 5, 6, 7, 17, 33, 37, 40, 58 | Repeat matched timing where noise or workload sensitivity obscured the result. |
+| Coverage review | 14 | 1, 2, 13, 16, 18, 21, 23, 26, 31, 34, 35, 36, 39, 60 | Check existing evidence against the requested scope and fill missing coverage. |
+
+## Evidence by priority
+
 | Priority | Scope | State | Evidence or dependency |
 |---:|---|---|---|
 | 1 | MPI phase profiling | In progress | Matched default and distributed cfd1 profiles. See optimization_benchmarks.md for wait attribution. |
@@ -63,7 +80,7 @@ does not count as a pass.
 | 54 | Partial rebuild | In progress | Three partial updates after one lagged step passed on five operators. Production updates pending. |
 | 55 | Warm starts and recycling | In progress | Retained history plus partial updates reduced cfd1 iterations from 248 to 143 and cfd2 from 341 to 253. Taylor–Green 256 by 256 reduced iterations from 224 to 138. A 60-update projection regression covers both equilibration settings. Storage and vector fusion trial withheld after mixed total times. Production loads pending. |
 | 56 | Nonsymmetric CFD | In progress | Five real operators with manufactured loads tested. See nonsymmetric_direct.md. Production CFD validation pending. |
-| 57 | Coupled flow systems | In progress | Manufactured three-variable flow, 6912 DOF, four preconditioners passed. Pivoted solves also passed on ex40 and Goodwin_127 with manufactured loads. See coupled_flow.md and nonsymmetric_direct.md. |
+| 57 | Coupled flow systems | In progress | Four preconditioners passed at 6912 DOF. Schur workspace comparison reached 76800 DOF. Setup fell but passive four-thread totals did not improve. Pivoted solves also passed on ex40 and Goodwin_127 with manufactured loads. See coupled_flow.md and nonsymmetric_direct.md. |
 | 58 | Million to ten-million row systems | In progress | 1M and 10M numerical tests passed. See mpi_transport.md for timing limits. |
 | 59 | Multi-node 16/32/64 ranks | In progress | Placement validation and 2-rank smoke passed. Single-host rejected in full mode. 16/32/64 ranks on distinct hosts pending. |
 | 60 | CI regression checks | In progress | All five hosted jobs and pressure checks passed on 9efb4a3 and a25e72d. Five CI jobs and the baseline pressure regression passed on 9721ffe. The same checks passed on a1192ef and 8108a93. |
