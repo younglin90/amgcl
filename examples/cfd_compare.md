@@ -102,3 +102,54 @@ one-thread solves with b[j] = 1 and b[j] = sin(0.013 j) took 76 and 70
 iterations respectively. Results can vary with the build and hardware.
 The mode is opt-in, does not check matrix definiteness and does not change
 the original comparison modes.
+
+### Compact pressure mode and parallel controls
+
+Run `cfd_compare compact cfd1.mtx` for the same pressure settings with
+32-bit column indices when the matrix dimension fits, native row offsets,
+and `p.precond.rows_per_thread = 4096`. Larger dimensions use native
+indices. On 64-bit platforms this saves four bytes per nonzero in the
+fine operator's column array (6.97 MiB for cfd1). Input arrays remain
+native. This switch is local to the example.
+
+In an OpenMP build a positive `rows_per_thread` limits each cycle level
+to the smaller of the current team limit and max(1, floor(rows / grain)).
+The previous setting is restored on return. Zero retains the caller's
+setting. ILU0 power iteration uses first-touch temporary vectors and
+retains the original random sequence. NUMA placement depends on binding
+and OS policy. No cross-socket speedup was measured.
+
+The following comparison uses 78e6fea pressure as the reference. GCC 14.2,
+C++17, -O3 -march=native -fopenmp -DNDEBUG -DAMGCL_NO_BOOST, shared EPYC
+9V74 host, OMP_WAIT_POLICY=PASSIVE. Each case ran in the order compact,
+pressure, pressure, compact. Each process discarded one warm-up and timed
+three trials. Times in ms are medians of six observations. Total is the
+median of per-run sums. Matrix loading and residual checks are excluded.
+
+| Threads | Setup reference / compact | Solve reference / compact | Total reference / compact | Iterations | True residual |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 284.65 / 254.30 | 1502.91 / 1290.30 | 1806.54 / 1592.54 | 50 / 50 | 7.38638e-9 |
+| 4 | 259.54 / 224.06 | 945.91 / 866.78 | 1209.06 / 1097.40 | 50 / 50 | 7.38644e-9 |
+| 8 | 386.67 / 355.14 | 1089.91 / 939.06 | 1474.90 / 1372.95 | 50 / 50 | 7.38639e-9 |
+
+The table is from a dedicated repeat without concurrent build jobs.
+During a separate run overlapping compilation, compact total time was
+10.4% higher at one thread and 2.4% higher at eight. These figures cover
+the combination of changes and do not isolate the effect of each.
+
+### MPI coarse partitioning
+
+For MPI AMG with partition::merge, `p.repart.target_rows = 0` preserves
+fixed groups. A positive target bins whole contiguous domains by their
+row midpoint after the min_per_proc trigger. At most half of the nonempty
+ranks retain rows, with a minimum of one. All ranks remain in the
+communicator. This does not reduce the size of global collectives.
+
+A separate 256 by 256 five-point Poisson solve on one host used eight MPI
+ranks, one thread each, SA, SPAI0, coarse_enough 32, min_per_proc 1500
+and single-reduction CG. Median maximum-rank solve time over six trials
+(excluding setup) was 19.58 ms with fixed groups and 11.26 ms with
+target_rows 2000. Iterations changed from 18 to 19 and true relative
+residuals from 9.67e-9 to 6.31e-9. The result depends on partition sizes
+and hardware. The MPI benchmark driver is tests/test_mpi_pipeline.cpp
+at d3ae1cf, with side length 256 and the overlap flag zero.

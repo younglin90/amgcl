@@ -214,10 +214,10 @@ struct ilu0 {
             for(ptrdiff_t i = 0; i < n; ++i)
                 precondition(D[i] > 0 && std::isfinite(D[i]),
                         "ILU0: damping_iters requires finite positive pivots");
-            std::vector<scalar_type> x(n), y(n);
+            backend::numa_vector<scalar_type> x(n), y(n, false);
             std::mt19937 rng(42);
             std::uniform_real_distribution<scalar_type> rnd(-1, 1);
-            for(auto &v : x) v = rnd(rng);
+            for(ptrdiff_t i = 0; i < n; ++i) x[i] = rnd(rng);
 
             scalar_type norm = std::sqrt(backend::inner_product(x, x));
             for(int k = 0; k < prm.damping_iters; ++k) {

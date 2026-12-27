@@ -10,6 +10,8 @@
 #include <amgcl/io/mm.hpp>
 #include <algorithm>
 #include <numeric>
+#include <cstdint>
+#include <limits>
 #include <chrono>
 #include <cmath>
 #include <iostream>
@@ -85,12 +87,12 @@ int main(int argc, char **argv) try {
     const std::string mode = argc > 1 ? argv[1] : "";
     bool valid = mode == "sa" || mode == "eps0" || mode == "cpr3";
 #ifndef AMGCL_BASELINE
-    valid = valid || mode == "pressure";
+    valid = valid || mode == "pressure" || mode == "compact";
 #endif
     if (argc < 3 || !valid) {
         std::cerr << "Usage: cfd_compare {sa|eps0|cpr3"
 #ifndef AMGCL_BASELINE
-                  << "|pressure"
+                  << "|pressure|compact"
 #endif
                   << "} A.mtx [B.mtx ...]\n";
         return 2;
@@ -113,7 +115,21 @@ int main(int argc, char **argv) try {
 #ifdef AMGCL_BASELINE
                 failed |= !A.run<Scalar>(p, mode + "_upstream", trial);
 #else
-                if (mode == "pressure") {
+                if (mode == "compact" && A.n <= (std::numeric_limits<int32_t>::max)()) {
+                    typedef amgcl::backend::builtin<double,int32_t,ptrdiff_t> B;
+                    typedef amgcl::amg<B, amgcl::coarsening::smoothed_aggregation,
+                            amgcl::relaxation::ilu0> PC;
+                    typedef amgcl::make_solver<PC, amgcl::solver::bicgstab<B>> Compact;
+                    Compact::params q;
+                    q.precond.coarse_enough = 500;
+                    q.precond.rows_per_thread = 4096;
+                    q.precond.coarsening.estimate_spectral_radius = true;
+                    q.precond.relax.damping_iters = 12;
+                    failed |= !A.run<Compact>(q, mode, trial);
+                    continue;
+                }
+                if (mode == "pressure" || mode == "compact") {
+                    if (mode == "compact") p.precond.rows_per_thread = 4096;
                     // Real SPD pressure systems with positive ILU pivots.
                     p.precond.coarsening.estimate_spectral_radius = true;
                     p.precond.relax.damping_iters = 12;

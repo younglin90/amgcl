@@ -65,17 +65,21 @@ struct merge {
         /// The number of consecutive processes to merge into one.
         int       shrink_ratio;
 
+        /// Select leaders by row count instead of a fixed number of ranks.
+        ptrdiff_t target_rows;
+
         params() :
-            enable(true), min_per_proc(200), shrink_ratio(8)
+            enable(true), min_per_proc(200), shrink_ratio(8), target_rows(0)
         {}
 
 #ifndef AMGCL_NO_BOOST
         params(const boost::property_tree::ptree &p)
             : AMGCL_PARAMS_IMPORT_VALUE(p, enable),
               AMGCL_PARAMS_IMPORT_VALUE(p, min_per_proc),
-              AMGCL_PARAMS_IMPORT_VALUE(p, shrink_ratio)
+              AMGCL_PARAMS_IMPORT_VALUE(p, shrink_ratio),
+              AMGCL_PARAMS_IMPORT_VALUE(p, target_rows)
         {
-            check_params(p, {"enable", "min_per_proc", "shrink_ratio"});
+            check_params(p, {"enable", "min_per_proc", "shrink_ratio", "target_rows"});
         }
 
         void get(
@@ -86,6 +90,7 @@ struct merge {
             AMGCL_PARAMS_EXPORT_VALUE(p, path, enable);
             AMGCL_PARAMS_EXPORT_VALUE(p, path, min_per_proc);
             AMGCL_PARAMS_EXPORT_VALUE(p, path, shrink_ratio);
+            AMGCL_PARAMS_EXPORT_VALUE(p, path, target_rows);
         }
 #endif
     } prm;
@@ -116,10 +121,24 @@ struct merge {
         // first one, so that the rows stay as close as possible to where they
         // were, and the remaining domains are spread among the compute nodes.
         const int ratio = std::max(2, prm.shrink_ratio);
+        // Place contiguous domains into bins by their midpoint. Do not split
+        // a domain (and hence never split a block). Empty ranks stay empty.
+        ptrdiff_t bins = 0;
+        if (prm.target_rows > 0 && row_dom.back() > 0) {
+            int active = 0;
+            for(int i = 0; i < comm.size; ++i)
+                active += row_dom[i+1] > row_dom[i];
+            bins = (std::min)(1 + (row_dom.back()-1) / prm.target_rows,
+                    static_cast<ptrdiff_t>((std::max)(1,active/2)));
+        }
+        const ptrdiff_t width = bins ? 1 + (row_dom.back()-1) / bins : 0;
+        ptrdiff_t previous = -1;
         for(int i = 0, active = 0, leader = 0; i < comm.size; ++i) {
             const ptrdiff_t m = row_dom[i+1] - row_dom[i];
             if (!m) continue;
-            if (active++ % ratio == 0) leader = i;
+            const ptrdiff_t group = width ? (row_dom[i] + m/2) / width : active++ / ratio;
+            if (group != previous) leader = i;
+            previous = group;
             col_dom[leader + 1] += m;
         }
         std::partial_sum(col_dom.begin(), col_dom.end(), col_dom.begin());
