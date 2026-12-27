@@ -18,6 +18,22 @@ int main(int argc,char **argv) {
                         std::abs(x[1]/a+1)<1e-8)) return 5;
         }
     }
+    // A shared setup must sort only its internal matrix.
+    {
+        std::vector<ptrdiff_t> offsets{0,2,4}, columns{1,0,1,0};
+        std::vector<double> values{-1,2,2,-1}, x;
+        P::matrix A(2,2,offsets,columns,values);
+        for(bool compact : {false,true}) {
+            P::params q;
+            q.compact=compact;
+            q.serial_damping_iters=5;
+            auto result=P::solve(A,{0.,3.},x,q);
+            if (!(result.residual<=q.tol && std::abs(x[0]-1)<q.tol &&
+                        std::abs(x[1]-2)<q.tol)) return 6;
+            for (size_t j=0;j<values.size();++j)
+                if(A.col[j]!=columns[j] || A.val[j]!=values[j]) return 7;
+        }
+    }
     std::vector<ptrdiff_t> ptr,col;
     std::vector<double> val;
     if (argc>1) {
@@ -42,11 +58,12 @@ int main(int argc,char **argv) {
     std::vector<double> b(n),x(n),r(n);
     for(ptrdiff_t i=0;i<n;++i) x[i]=1+std::sin(.013*i);
     amgcl::backend::spmv(1.,A,x,0.,b);
-    for(int mode : {-2,0,4,-1,-3}) {
+    for(int mode : {-2,0,4,-1,-3,-4}) {
         P::params p;
         p.color_block=(std::max)(0,mode);
         p.compact=mode!=-2;
         p.mixed=mode==-1;
+        if(mode==-4) p.serial_damping_iters=5;
         p.rows_per_thread=mode==-2?0:4096;
         auto start=clock::now();
         auto result=mode==-3 ? P::solve_cg(A,b,x,p) : P::solve(A,b,x,p);

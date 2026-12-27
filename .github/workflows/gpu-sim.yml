@@ -26,6 +26,9 @@ on:
       - 'tests/test_cuda_polynomial.cu'
       - 'tests/test_cuda_coarse.cu'
       - 'tests/test_small_cg.cu'
+      - 'tests/test_grid_cg.cu'
+      - 'tests/test_cuda_ilu_device.cu'
+      - 'amgcl/solver/cuda_grid_cg.hpp'
       - 'amgcl/backend/cuda_coarse.hpp'
       - 'amgcl/solver/cuda_small_cg.hpp'
       - 'amgcl/backend/cuda_polynomial.hpp'
@@ -79,7 +82,7 @@ jobs:
             -DAMGCL_BUILD_TESTS=ON
 
       - name: Build
-        run: cmake --build build -j3 --target solver_cuda solver_cuda_device_setup schur_pressure_correction_cuda cpr_drs_cuda test_solver_cuda test_device_setup_cuda test_cuda_batch test_cuda_polynomial test_cuda_coarse test_small_cg
+        run: cmake --build build -j3 --target solver_cuda solver_cuda_device_setup schur_pressure_correction_cuda cpr_drs_cuda test_solver_cuda test_device_setup_cuda test_cuda_batch test_cuda_polynomial test_cuda_coarse test_small_cg test_grid_cg test_cuda_ilu_device
 
       - name: Solver example (built-in Poisson problem)
         working-directory: build
@@ -110,6 +113,8 @@ jobs:
         run: |
           vgpu run ./tests/test_cuda_coarse
           vgpu run ./tests/test_small_cg
+          vgpu run ./tests/test_grid_cg
+          vgpu run ./tests/test_cuda_ilu_device
 
       # Construction of the AMG hierarchy with the device kernels
       - name: Device setup

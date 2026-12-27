@@ -4,6 +4,7 @@
 #include <amgcl/preconditioner/pressure_commutator.hpp>
 #include <amgcl/solver/skyline_lu.hpp>
 #include <iostream>
+#include <amgcl/solver/fgmres.hpp>
 using V=std::vector<double>;
 using B=amgcl::backend::builtin<double>;
 using M=B::matrix;
@@ -27,7 +28,74 @@ template<class F> M assemble(int m,int n,F entry){
     }
     return M(m,n,p,c,v);
 }
+// Closed MAC cavity. Eliminate boundary-normal velocities, impose zero
+// tangential wall velocity by odd reflection, and fix the pressure mean.
+// Variable viscosity uses a conservative face flux on each velocity grid.
+static bool cavity(int m,double contrast) {
+    const int n=m*m,k=m*(m-1);
+    auto G=assemble(2*k,n,[&](int i,int j){
+        int d=i/k,t=i%k,cell=d?t:(t/(m-1))*m+t%(m-1);
+        return m*((j==cell+(d?m:1))-(j==cell));
+    });
+    auto D=amgcl::backend::transpose(G);
+    auto L=amgcl::backend::product(*D,G);
+    auto viscosity=[&](int i,int width){return .01*(i%width<width/2?1.:contrast);};
+    auto flux=[&](int i,int j,int component) {
+        int w=m-(component==0),h=m-(component==1);
+        double z=(i==j),a=viscosity(i,w);
+        for(int axis=0;axis<2;++axis) for(int sign:{-1,1}) {
+            int c=axis?i/w:i%w,t=i+sign*(axis?w:1);
+            if(c+sign<0 || c+sign>=(axis?h:w)) {
+                if(component>=0 && i==j) z+=a*m*m*(axis==component?1:2);
+            } else {
+                double b=viscosity(t,w);
+                z+=m*m*(2*a*b/(a+b))*((i==j)-(t==j));
+            }
+        }
+        return z;
+    };
+    auto F=assemble(2*k,2*k,[&](int i,int j){
+        return i/k!=j/k?0.:flux(i%k,j%k,i/k);
+    });
+    auto P=assemble(n,n,[&](int i,int j){return flux(i,j,-1);});
+    auto H=assemble(n,n,[&](int i,int j){
+        double z=1./n;
+        for(auto t=L->ptr[i];t<L->ptr[i+1];++t) if(L->col[t]==j) z+=L->val[t];
+        return z;
+    });
+    inverse linv(H),finv(F);
+    identity_mass mass;
+    amgcl::preconditioner::pcd<B,inverse,identity_mass> pcd(linv,P,mass);
+    amgcl::preconditioner::lsc<B,inverse,identity_mass> lsc(linv,*D,G,F,mass);
+    // Assemble a reference Schur operator only on these small test grids.
+    V e(n),g(2*k),u(2*k),b(n),p(n),r(n),x(n);
+    std::vector<V> columns(n,V(n));
+    for(int j=0;j<n;++j) {
+        e[j]=1;
+        amgcl::backend::spmv(1.,G,e,0.,g);
+        finv.apply(g,u);
+        amgcl::backend::spmv(1.,*D,u,0.,columns[j]);
+        e[j]=0;
+        p[j]=std::cos(3.141592653589793*(j%m+.5)/m)*std::cos(3.141592653589793*(j/m+.5)/m);
+    }
+    auto S=assemble(n,n,[&](int i,int j){return columns[j][i]+1./n;});
+    amgcl::backend::spmv(1.,S,p,0.,b);
+    amgcl::solver::fgmres<B> solve(n);
+    for(int mode:{0,1}) {
+        std::fill(x.begin(),x.end(),0.);
+        auto ans=mode?solve(S,lsc,b,x):solve(S,pcd,b,x);
+        amgcl::backend::residual(b,S,x,r);
+        double rel=sqrt(amgcl::backend::inner_product(r,r)/amgcl::backend::inner_product(b,b));
+        double err=0;
+        for(int i=0;i<n;++i)err=std::hypot(err,x[i]-p[i]);
+        std::cout<<"wall "<<m<<" "<<contrast<<" "<<mode<<" "<<std::get<0>(ans)
+                 <<" "<<rel<<" "<<err/std::sqrt(n)<<std::endl;
+        if(!(rel<=1e-8 && err/std::sqrt(n)<1e-6)) return false;
+    }
+    return true;
+}
 int main(){
+    for(int n:{6,10}) for(double ratio:{1.,10.,100.}) if(!cavity(n,ratio)) return 2;
     for(int side:{6,12}) {
         const int n=side*side;
         auto shift=[&](int i,int d,int a) {

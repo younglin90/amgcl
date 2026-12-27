@@ -5,6 +5,9 @@ int main(int argc,char **argv) {
     namespace mpi=amgcl::mpi;
     mpi::init init(&argc,&argv);
     mpi::communicator world(MPI_COMM_WORLD);
+#ifdef AMGCL_GPU_AWARE_MPI
+    if (!world.rank) std::cout<<"device halo "<<mpi::detail::direct_halo_supported()<<std::endl;
+#endif
     const int gpu=mpi::bind_cuda_device(world);
     typedef amgcl::backend::cuda<double> B;
     cusparseHandle_t h;

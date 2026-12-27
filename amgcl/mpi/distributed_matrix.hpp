@@ -33,6 +33,9 @@ THE SOFTWARE.
 #include <random>
 
 #include <mpi.h>
+#if defined(AMGCL_GPU_AWARE_MPI) && defined(__CUDACC__) && defined(OPEN_MPI)
+#  include <mpi-ext.h>
+#endif
 
 #include <amgcl/backend/builtin.hpp>
 #include <amgcl/util.hpp>
@@ -133,6 +136,16 @@ struct halo_buffers {
 };
 
 #ifdef AMGCL_GPU_AWARE_MPI
+// An explicit device-aware build can run with a CUDA-disabled Open MPI.
+// Never present an inaccessible device address to MPI_Startall.
+inline bool direct_halo_supported() {
+#if defined(__CUDACC__) && defined(OMPI_HAVE_MPI_EXT_CUDA) && OMPI_HAVE_MPI_EXT_CUDA
+    return MPIX_Query_cuda_support()!=0;
+#else
+    return true; // User-supplied GPU-aware MPI on other implementations.
+#endif
+}
+
 /// Halo buffers in the device memory, needs a GPU-aware MPI library.
 template <class Vector, class rhs_type>
 struct halo_buffers<Vector, rhs_type,
@@ -143,21 +156,26 @@ struct halo_buffers<Vector, rhs_type,
 
     template <class Backend, class Params>
     void init(size_t send_size, size_t /*recv_size*/, const Params &prm) {
-        buf = Backend::create_vector(send_size, prm);
+        if (direct_halo_supported()) buf = Backend::create_vector(send_size, prm);
     }
 
     template <class Gather, class X>
-    void pack(const Gather &gather, const X &x, std::vector<rhs_type>&) {
-        gather(x, *buf);
+    void pack(const Gather &gather, const X &x, std::vector<rhs_type> &val) {
+        if (buf) gather(x, *buf);
+        else gather(x, val);
     }
 
-    void unpack(const std::vector<rhs_type>&, Vector&) {}
+    void unpack(const std::vector<rhs_type> &val, Vector &x) {
+        if (!buf) backend::copy(val,x);
+    }
 
-    rhs_type* send_ptr(std::vector<rhs_type>&) {
+    rhs_type* send_ptr(std::vector<rhs_type> &val) {
+        if (!buf) return val.data();
         return reinterpret_cast<rhs_type*>(backend::device_pointer<Vector>::get(*buf));
     }
 
-    rhs_type* recv_ptr(std::vector<rhs_type>&, Vector &x) {
+    rhs_type* recv_ptr(std::vector<rhs_type> &val, Vector &x) {
+        if (!buf) return val.data();
         return reinterpret_cast<rhs_type*>(backend::device_pointer<Vector>::get(x));
     }
 };
@@ -456,6 +474,7 @@ class comm_pattern {
         template<class G, class H, class X>
         static auto defer(G &g, H &h, const X &x, int)
             -> decltype(g.start_pack(x,*h.buf),bool()) {
+            if (!h.buf) return false;
             g.start_pack(x,*h.buf);
             return true;
         }

@@ -32,6 +32,10 @@ struct pressure {
         double tol = 1e-8;
         unsigned mixed_probe = 0; // cap initial FP32 trial if nonzero
         double mixed_progress = 0.25;
+        // Opt in only after checking the spectrum and convergence on the target system.
+        // Zero retains the original setup. Positive values share the compact CSR
+        // and set the ILU power iteration count for serial uncolored FP64 BiCGStab.
+        int serial_damping_iters = 0;
     };
 
     struct result {
@@ -86,6 +90,7 @@ private:
             std::vector<double> &x, const params &p) {
         precondition(A.nrows == A.ncols && A.nrows == b.size() && !b.empty(),
                 "pressure: invalid dimensions");
+        precondition(p.serial_damping_iters >= 0, "pressure: negative serial damping iterations");
         precondition(p.tol > 0 && p.tol < 1 && p.maxiter > 0, "pressure: invalid tolerance or budget");
         const ptrdiff_t n = A.nrows;
         for(size_t j = 0; j < A.nnz; ++j)
@@ -93,6 +98,15 @@ private:
         if (p.compact && n <= (std::numeric_limits<int32_t>::max)())
             return run<CG,int32_t>(A,b,x,p);
         return run<CG,ptrdiff_t>(A,b,x,p);
+    }
+
+    // Only the real, one-thread, unpermuted path can share this CSR.
+    template<class V>
+    static bool shared_setup(const params &p) {
+#ifdef _OPENMP
+        if (omp_get_max_threads()!=1) return false;
+#endif
+        return p.serial_damping_iters > 0 && std::is_same<V,double>::value && !p.mixed && !p.color_block;
     }
 
     template<bool CG,class V, class I>
@@ -109,8 +123,8 @@ private:
         q.precond.coarse_enough = 500;
         q.precond.rows_per_thread = p.rows_per_thread;
         q.precond.coarsening.estimate_spectral_radius = true;
-        q.precond.relax.damping_iters = 12;
-        if (!CG) {
+        q.precond.relax.damping_iters = !CG && shared_setup<V>(p) ? p.serial_damping_iters : 12;
+        if (!CG && !shared_setup<V>(p)) {
             Solver S(*owner,q);
             backend::clear(dx);
             return static_cast<unsigned>(std::get<0>(S(*owner,r,dx)));
@@ -124,7 +138,7 @@ private:
     static result run(const matrix &A, const std::vector<double> &b,
             std::vector<double> &x, const params &p) {
         const ptrdiff_t n = A.nrows;
-        const bool reorder=!CG || p.color_block;
+        const bool reorder=CG ? p.color_block!=0 : !shared_setup<double>(p);
         const auto perm = reorder ? order(A,p.color_block) : std::vector<ptrdiff_t>();
         std::vector<I> inverse(reorder ? n : 0);
         auto owner=std::make_shared<backend::crs<double,I,ptrdiff_t>>();
@@ -149,7 +163,7 @@ private:
             for(ptrdiff_t j = A.ptr[k]; j < A.ptr[k+1]; ++j, ++z) {
                 H.col[z] = reorder ? inverse[A.col[j]] : static_cast<I>(A.col[j]);
                 H.val[z] = A.val[j];
-                if (CG && j>A.ptr[k] && A.col[j]<A.col[j-1]) unsorted=1;
+                if (!reorder && j>A.ptr[k] && A.col[j]<A.col[j-1]) unsorted=1;
             }
         }
         if (reorder || unsorted) backend::sort_rows(H);

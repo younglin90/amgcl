@@ -4,6 +4,7 @@
 #include <amgcl/mpi/coarsening/smoothed_aggregation.hpp>
 #include <amgcl/mpi/relaxation/spai0.hpp>
 #include <amgcl/mpi/inner_product.hpp>
+#include <amgcl/mpi/hierarchical_inner_product.hpp>
 #include <amgcl/mpi/solver/pipelined_cg.hpp>
 #include <amgcl/solver/cg.hpp>
 #include <iostream>
@@ -18,6 +19,11 @@ int main(int argc, char **argv) {
     mpi::init init(&argc,&argv);
     mpi::communicator comm(MPI_COMM_WORLD);
     const ptrdiff_t n = argc > 1 ? std::atoi(argv[1]) : 48;
+    if(n<=0) return 5;
+    mpi::hierarchical_inner_product locality(comm);
+    const int groups=comm.reduce(MPI_SUM,int(locality.local_rank()==0));
+    if(!comm.rank) std::cout<<"shared_domains "<<groups<<std::endl;
+    if(argc>2 && groups<std::atoi(argv[2])) return 6;
     const ptrdiff_t N = n*n, beg = N*comm.rank/comm.size, end = N*(comm.rank+1)/comm.size;
     const ptrdiff_t rows = end-beg;
     std::vector<ptrdiff_t> ptr(1,0), col;
@@ -32,6 +38,7 @@ int main(int argc, char **argv) {
         ptr.push_back(col.size());
     }
     mpi::inner_product dot(comm);
+    if(locality(b,b)!=double(N)) return 7;
     {
         struct identity {
             void apply(const std::vector<double> &a,std::vector<double> &b) const { b=a; }
@@ -62,6 +69,7 @@ int main(int argc, char **argv) {
         c.single_reduction=true;
         CG cg(rows,c,B::params(),dot);
         mpi::solver::pipelined_cg pipe;
+        mpi::solver::pipelined_cg::workspace scratch;
         for(int round=0;round<4;round++) {
             for(int i=0;i<2;i++) {
                 const bool overlap=(i+round)%2;
@@ -70,7 +78,7 @@ int main(int argc, char **argv) {
                 const double start=MPI_Wtime();
                 size_t it;
                 double err;
-                if (overlap) std::tie(it,err)=pipe(A,P,b,x);
+                if (overlap) std::tie(it,err)=pipe(A,P,b,x,scratch);
                 else std::tie(it,err)=cg(A,P,b,x);
                 double ms=comm.reduce(MPI_MAX,(MPI_Wtime()-start)*1000);
                 be::residual(b,A,x,r);
