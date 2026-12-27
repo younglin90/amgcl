@@ -1,0 +1,79 @@
+name: Pressure regression
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pressure-regression-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  pressure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Prepare reference and manufactured pressure grids
+        env:
+          REFERENCE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          python3 tests/test_pressure_regression.py
+          python3 tests/test_mpi_bench_host.py
+          python3 tests/test_mpi_layout.py
+          python3 tests/test_mpi_multihost.py
+          if [[ -z "$REFERENCE" || "$REFERENCE" == 0000000000000000000000000000000000000000 ]]; then
+            REFERENCE=$(git rev-parse HEAD^)
+          fi
+          echo "BASE_SHA=$REFERENCE" >> "$GITHUB_ENV"
+          mkdir -p build-pressure/{base,candidate,results}
+          git archive "$REFERENCE" amgcl | tar -x -C build-pressure/base
+          python3 tests/pressure_fvm.py build-pressure
+      - name: Compile the same driver against both header trees
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libboost-dev libopenmpi-dev openmpi-bin
+          {
+            g++ --version
+            mpiexec --version
+            lscpu
+            sha256sum build-pressure/*.mtx
+          } > build-pressure/results/environment.txt
+          flags=(-O2 -std=c++17 -DNDEBUG -fopenmp)
+          for version in base candidate; do
+            dir=build-pressure/$version
+            headers=.
+            if [[ "$version" == base ]]; then headers=$dir; fi
+            g++ "${flags[@]}" -I"$headers" tests/pressure_single.cpp -o "$dir/cpu"
+            mpicxx "${flags[@]}" -I"$headers" tests/mpi_pressure_modes.cpp -o "$dir/mpi"
+          done
+      - name: Compare FP64 pressure solves and peak RSS
+        run: |
+          set -euo pipefail
+          cd build-pressure
+          status=0
+          for grid in cube duct; do
+            for mode in cpu mpi; do
+              ranks=0
+              if [[ "$mode" == mpi ]]; then ranks=2; fi
+              echo "Comparing $grid $mode"
+              python3 ../tests/pressure_regression.py "base/$mode" "candidate/$mode" \
+                "$grid.mtx" "results/$grid-$mode.json" --ranks "$ranks" || status=1
+            done
+          done
+          exit "$status"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pressure-regression-${{ github.sha }}
+          path: build-pressure/results
+          if-no-files-found: warn

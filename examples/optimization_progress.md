@@ -65,8 +65,8 @@ does not count as a pass.
 | 56 | Nonsymmetric CFD | In progress | Manufactured nonsymmetric upwind transient problem. Production CFD validation pending. |
 | 57 | Coupled flow systems | In progress | Manufactured three-variable flow, 6912 DOF, four preconditioners passed. See coupled_flow.md. |
 | 58 | Million to ten-million row systems | In progress | 1M and 10M numerical tests passed. See mpi_transport.md for timing limits. |
-| 59 | Multi-node 16/32/64 ranks | Local trial | Host-aware benchmark under development. Multiple physical hosts required. |
-| 60 | CI regression checks | In progress | Five unit tests passed. CPU and MPI same-binary smoke passed. Hosted CI pending. |
+| 59 | Multi-node 16/32/64 ranks | In progress | Placement validation and 2-rank smoke passed. Single-host rejected in full mode. 16/32/64 ranks on distinct hosts pending. |
+| 60 | CI regression checks | In progress | 15 Python tests passed. Six paired comparisons per mode and grid, inconclusive timing. Hosted CI pending. |
 
 ## Reproduction and outstanding checks
 
