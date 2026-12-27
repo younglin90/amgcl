@@ -157,6 +157,7 @@ struct smoothed_aggregation {
 
         AMGCL_TIC("aggregates");
         Aggregates aggr(A, prm.aggr, prm.nullspace.cols);
+        prm.aggr.region.reset();
         prm.aggr.eps_strong *= 0.5;
         AMGCL_TOC("aggregates");
 

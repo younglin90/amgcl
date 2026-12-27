@@ -13,6 +13,7 @@
 #include <amgcl/relaxation/ilu0.hpp>
 #include <amgcl/solver/bicgstab.hpp>
 #include <amgcl/make_solver.hpp>
+#include <amgcl/solver/detail/scaled_norm.hpp>
 
 namespace amgcl {
 namespace solver {
@@ -27,12 +28,15 @@ struct pressure {
         bool compact = true;
         unsigned maxiter = 300;
         double tol = 1e-8;
+        unsigned mixed_probe = 0; // cap initial FP32 trial if nonzero
+        double mixed_progress = 0.25;
     };
 
     struct result {
         unsigned iterations = 0;
         double residual = 0;
         bool fallback = false;
+        bool mixed_breakdown = false;
     };
 
     // Greedy coloring of contiguous row blocks. SPD input must be stored
@@ -125,29 +129,45 @@ private:
             }
         }
         backend::sort_rows(H);
-        const double norm = std::sqrt(backend::inner_product(f,f));
+        const double norm = detail::scaled_norm(f);
         precondition(std::isfinite(norm), "pressure: invalid RHS norm");
         result out;
         if (!norm) { x.assign(n,0); return out; }
+        const double scale=detail::rhs_scale(norm);
+        if (scale!=1) {
+            for (ptrdiff_t i=0;i<n;++i) r[i]=f[i]/scale;
+        }
         auto check = [&]() {
-            backend::residual(f,H,y,r);
-            return std::sqrt(backend::inner_product(r,r)) / norm;
+            if (scale!=1) {
+                for (ptrdiff_t i=0;i<n;++i) dx[i]=scale*y[i];
+                backend::residual(f,H,dx,r);
+            } else backend::residual(f,H,y,r);
+            const double rel=detail::scaled_norm(r)/norm;
+            if (scale!=1) for (ptrdiff_t i=0;i<n;++i) r[i]/=scale;
+            return rel;
         };
         out.residual = 1;
         if (p.mixed && p.maxiter >= 2) {
             const unsigned budget = p.maxiter/2;
             try {
-                out.iterations = correction<float>(H,r,dx,p,budget,p.tol);
+                const unsigned probe=p.mixed_probe ? (std::min)(budget,p.mixed_probe) : budget;
+                out.iterations = correction<float>(H,r,dx,p,probe,p.tol);
                 backend::copy(dx,y);
                 out.residual = check();
+                if (probe<budget && out.residual>p.tol && out.residual<p.mixed_progress) {
+                    out.iterations+=correction<float>(H,r,dx,p,budget-probe,p.tol/out.residual);
+                    backend::axpby(1.,dx,1.,y);
+                    out.residual=check();
+                }
             } catch (const std::runtime_error&) {
                 // A rounded factorization may break down. Charge its budget.
+                out.mixed_breakdown=true;
                 out.iterations = budget;
                 out.residual = 1;
             }
             if (!(out.residual < 1)) {
                 backend::clear(y);
-                backend::copy(f,r);
+                for (ptrdiff_t i=0;i<n;++i) r[i]=f[i]/scale;
                 out.residual = 1;
             }
             out.fallback = out.residual > p.tol;
@@ -160,7 +180,7 @@ private:
         }
         x.resize(n);
 #pragma omp parallel for schedule(static)
-        for(ptrdiff_t i = 0; i < n; ++i) x[perm[i]] = y[i];
+        for(ptrdiff_t i = 0; i < n; ++i) x[perm[i]] = scale*y[i];
         return out;
     }
 };

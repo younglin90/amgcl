@@ -133,6 +133,7 @@ struct aggregation {
 
         AMGCL_TIC("aggregates");
         Aggregates aggr(A, prm.aggr, prm.nullspace.cols);
+        prm.aggr.region.reset();
         AMGCL_TOC("aggregates");
 
         AMGCL_TIC("interpolation");

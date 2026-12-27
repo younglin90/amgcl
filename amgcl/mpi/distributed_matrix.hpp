@@ -26,6 +26,7 @@ THE SOFTWARE.
 */
 
 #include <vector>
+#include <limits>
 #include <algorithm>
 
 #include <memory>
@@ -56,6 +57,20 @@ namespace detail {
 struct persistent_requests {
     std::vector<MPI_Request> req;
     bool ready = false;
+#ifdef AMGCL_MPI_NEIGHBOR_HALO
+    MPI_Comm graph = MPI_COMM_NULL;
+    MPI_Request exchange = MPI_REQUEST_NULL;
+    std::vector<int> sc,sd,rc,rd;
+    void *source=nullptr,*target=nullptr;
+    MPI_Datatype data_type=MPI_DATATYPE_NULL;
+    template<class Pattern>
+    static void offsets(const Pattern &p,std::vector<int> &counts,std::vector<int> &starts) {
+        for(size_t i=0;i<p.nbr.size();++i) {
+            counts.push_back(static_cast<int>(p.ptr[i+1]-p.ptr[i]));
+            starts.push_back(static_cast<int>(p.ptr[i]));
+        }
+    }
+#endif
 
     persistent_requests() {}
     persistent_requests(const persistent_requests&) {}
@@ -65,16 +80,30 @@ struct persistent_requests {
         // The matrices may outlive the MPI environment.
         int finalized = 0;
         MPI_Finalized(&finalized);
-        if (!finalized)
+        if (!finalized) {
             for(MPI_Request &r : req) MPI_Request_free(&r);
+#ifdef AMGCL_MPI_NEIGHBOR_HALO
+            if (graph!=MPI_COMM_NULL) MPI_Comm_free(&graph);
+#endif
+        }
     }
 
     void start() {
+#ifdef AMGCL_MPI_NEIGHBOR_HALO
+        if (graph!=MPI_COMM_NULL) {
+            MPI_Ineighbor_alltoallv(source,sc.data(),sd.data(),data_type,
+                    target,rc.data(),rd.data(),data_type,graph,&exchange);
+            return;
+        }
+#endif
         if (!req.empty())
             MPI_Startall(static_cast<int>(req.size()), req.data());
     }
 
     void wait() {
+#ifdef AMGCL_MPI_NEIGHBOR_HALO
+        if (graph!=MPI_COMM_NULL) { MPI_Wait(&exchange,MPI_STATUS_IGNORE); return; }
+#endif
         if (!req.empty())
             MPI_Waitall(static_cast<int>(req.size()), req.data(), MPI_STATUSES_IGNORE);
     }
@@ -577,26 +606,44 @@ class comm_pattern {
         mutable detail::halo_buffers<vector, rhs_type> halo;
         mutable detail::persistent_requests requests;
 
+        void post_chunks(bool sending,rhs_type *buf,ptrdiff_t beg,ptrdiff_t end,int rank) const {
+            while(beg<end) {
+                const int n=static_cast<int>((std::min)(end-beg,ptrdiff_t((std::numeric_limits<int>::max)())));
+                MPI_Request r;
+                if(sending) MPI_Send_init(buf+beg,n,datatype<rhs_type>(),rank,tag_exc_vals,comm,&r);
+                else MPI_Recv_init(buf+beg,n,datatype<rhs_type>(),rank,tag_exc_vals,comm,&r);
+                requests.req.push_back(r);
+                beg+=n;
+            }
+        }
+
         void init_requests() const {
             rhs_type *recv_ptr = recv.val.empty() ? nullptr : halo.recv_ptr(recv.val, *x_rem);
             rhs_type *send_ptr = send.val.empty() ? nullptr : halo.send_ptr(send.val);
 
+#ifdef AMGCL_MPI_NEIGHBOR_HALO
+            // Collective first use, including ranks without neighbors.
+            const auto limit=(std::numeric_limits<int>::max)();
+            if (comm.reduce(MPI_MIN,int(send.ptr.back()<=limit && recv.ptr.back()<=limit))) {
+                std::vector<int> from(recv.nbr.begin(),recv.nbr.end()), to(send.nbr.begin(),send.nbr.end());
+                MPI_Dist_graph_create_adjacent(comm,from.size(),from.data(),MPI_UNWEIGHTED,
+                        to.size(),to.data(),MPI_UNWEIGHTED,MPI_INFO_NULL,0,&requests.graph);
+                requests.offsets(send,requests.sc,requests.sd);
+                requests.offsets(recv,requests.rc,requests.rd);
+                requests.source=send_ptr;
+                requests.target=recv_ptr;
+                requests.data_type=datatype<rhs_type>();
+                requests.ready=true;
+                return;
+            }
+#endif
             requests.req.reserve(recv.nbr.size() + send.nbr.size());
-
-            // Receives go first, so that those are posted before the sends.
-            for(size_t i = 0; i < recv.nbr.size(); ++i) {
-                MPI_Request r;
-                MPI_Recv_init(recv_ptr + recv.ptr[i], recv.ptr[i+1] - recv.ptr[i],
-                        datatype<rhs_type>(), recv.nbr[i], tag_exc_vals, comm, &r);
-                requests.req.push_back(r);
-            }
-
-            for(size_t i = 0; i < send.nbr.size(); ++i) {
-                MPI_Request r;
-                MPI_Send_init(send_ptr + send.ptr[i], send.ptr[i+1] - send.ptr[i],
-                        datatype<rhs_type>(), send.nbr[i], tag_exc_vals, comm, &r);
-                requests.req.push_back(r);
-            }
+            // MPI-3 has signed int counts. Chunks use the same tag, so MPI
+            // ordering preserves the layout on each peer.
+            for(size_t i=0;i<recv.nbr.size();++i)
+                post_chunks(false,recv_ptr,recv.ptr[i],recv.ptr[i+1],recv.nbr[i]);
+            for(size_t i=0;i<send.nbr.size();++i)
+                post_chunks(true,send_ptr,send.ptr[i],send.ptr[i+1],send.nbr[i]);
 
             requests.ready = true;
         }

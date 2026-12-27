@@ -251,11 +251,11 @@ class ilu_solve< backend::builtin<value_type, col_type, ptr_type> > {
         /// x = x + damping * (LU)^-1 (rhs - A x). Overwrites tmp.
         template <class Matrix, class VectorRHS, class VectorX, class VectorTMP>
         void relax(scalar_type damping, const Matrix &A, const VectorRHS &rhs, VectorX &x, VectorTMP &tmp) {
-            if (damping == math::identity<scalar_type>() && has_sweep_for(A)) {
+            if (has_sweep_for(A)) {
                 if (small_sweep)
-                    small_sweep->relax(rhs, x, tmp);
+                    small_sweep->relax(rhs, x, tmp, damping);
                 else
-                    large_sweep->relax(rhs, x, tmp);
+                    large_sweep->relax(rhs, x, tmp, damping);
             } else {
                 backend::residual(rhs, A, x, tmp);
                 solve(tmp);

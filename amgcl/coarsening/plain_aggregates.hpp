@@ -36,6 +36,7 @@ THE SOFTWARE.
 #include <cstdlib>
 #include <numeric>
 #include <vector>
+#include <memory>
 
 #ifdef _OPENMP
 #  include <omp.h>
@@ -83,6 +84,10 @@ struct plain_aggregates {
          * \varepsilon_{strong} < 1.\f$
          */
         float eps_strong;
+
+        /// Optional material or phase label per physical point. Only edges
+        /// joining equal labels may be strong on this grid.
+        std::shared_ptr<const std::vector<int>> region;
 
         /// Symmetrize the matrix before looking for the strong connections.
         /**
@@ -217,6 +222,7 @@ struct plain_aggregates {
 
         const size_t n = rows(A);
 
+        if (prm.region) precondition(prm.region->size()==n,"region label count must match points");
         /* 1. Get strong connections */
         auto dia = diagonal(A);
 
@@ -244,6 +250,11 @@ struct plain_aggregates {
                     : (eps_dia_i * (*dia)[c] < s));
             }
 
+            if (prm.region) {
+                const auto &label=*prm.region;
+                for(ptrdiff_t j=beg;j<end;++j)
+                    if(label[i]!=label[A.col[j]]) strong_connection[j]=false;
+            }
             while(beg < end && !strong_connection[beg  ]) ++beg;
             while(beg < end && !strong_connection[end-1]) --end;
 

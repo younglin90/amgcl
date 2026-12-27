@@ -48,5 +48,19 @@ BOOST_AUTO_TEST_CASE(io_mm)
     }
 }
 
+BOOST_AUTO_TEST_CASE(empty_chunk) {
+    {
+        std::ofstream f("empty-row.mm");
+        f << "%%MatrixMarket matrix coordinate real general\n2 2 1\n1 1 1.0\n";
+    }
+    std::vector<ptrdiff_t> p,c;
+    std::vector<double> v;
+    amgcl::io::mm_reader("empty-row.mm")(p,c,v,1,2);
+    BOOST_REQUIRE_EQUAL(p.size(),2);
+    BOOST_CHECK_EQUAL(p.back(),0);
+    BOOST_CHECK(v.empty());
+    BOOST_CHECK_THROW(amgcl::io::mm_reader("empty-row.mm")(p,c,v,2,1),std::runtime_error);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 

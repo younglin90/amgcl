@@ -130,11 +130,14 @@ class amg {
              */
             bool allow_rebuild;
 
+            /// Split out empty ranks below a restriction (standard cycles only).
+            bool active_communicators;
+
             params() :
                 coarse_enough(DirectSolver::coarse_enough()), direct_coarse(true),
                 max_levels( std::numeric_limits<unsigned>::max() ),
                 npre(1), npost(1), ncycle(1), pre_cycles(1),
-                allow_rebuild(false)
+                allow_rebuild(false), active_communicators(false)
             {}
 
 #ifndef AMGCL_NO_BOOST
@@ -151,12 +154,13 @@ class amg {
                   AMGCL_PARAMS_IMPORT_VALUE(p, ncycle),
                   AMGCL_PARAMS_IMPORT_CHILD(p, cycle),
                   AMGCL_PARAMS_IMPORT_VALUE(p, pre_cycles),
-                  AMGCL_PARAMS_IMPORT_VALUE(p, allow_rebuild)
+                  AMGCL_PARAMS_IMPORT_VALUE(p, allow_rebuild),
+                  AMGCL_PARAMS_IMPORT_VALUE(p, active_communicators)
             {
                 check_params(p, {"coarsening", "relax", "direct", "repart",
                         "coarse_enough",  "direct_coarse", "max_levels",
                         "npre", "npost", "ncycle", "cycle", "pre_cycles",
-                        "allow_rebuild"});
+                        "allow_rebuild", "active_communicators"});
 
                 amgcl::precondition(max_levels > 0, "max_levels should be positive");
             }
@@ -179,6 +183,7 @@ class amg {
                 AMGCL_PARAMS_EXPORT_CHILD(p, path, cycle);
                 AMGCL_PARAMS_EXPORT_VALUE(p, path, pre_cycles);
                 AMGCL_PARAMS_EXPORT_VALUE(p, path, allow_rebuild);
+                AMGCL_PARAMS_EXPORT_VALUE(p, path, active_communicators);
             }
 #endif
         } prm;
@@ -275,6 +280,15 @@ class amg {
             return *system_matrix_ptr();
         }
     private:
+        struct subcomm {
+            MPI_Comm handle = MPI_COMM_NULL;
+            ~subcomm() {
+                int done=0;
+                MPI_Finalized(&done);
+                if (!done && handle!=MPI_COMM_NULL) MPI_Comm_free(&handle);
+            }
+        };
+
         struct level {
             ptrdiff_t nrows, nnz;
             int active_procs;
@@ -464,7 +478,39 @@ class amg {
         communicator comm;
         std::shared_ptr<matrix> A;
         Repartition repart;
+        // Keep subcommunicators alive until all level operators are destroyed.
+        std::list<std::shared_ptr<subcomm>> groups;
         std::list<level> levels;
+
+        bool restrict_comm(std::shared_ptr<matrix> &coarse,const backend_params &bprm) {
+            const communicator parent=coarse->comm();
+            const auto &domain=*coarse->row_partition();
+            int count=0;
+            for(int i=0;i<parent.size;++i) count+=domain[i+1]>domain[i];
+            if (!count || count==parent.size) return true;
+            auto group=std::make_shared<subcomm>();
+            const bool active=coarse->loc_rows()!=0;
+            MPI_Comm_split(parent,active ? 0 : MPI_UNDEFINED,parent.rank,&group->handle);
+            if (!active) {
+                // Still participate in the parent's R/P exchange with zero
+                // entries. There is no level operator on this rank.
+                levels.emplace_back();
+                auto &last=levels.back();
+                last.active_procs=count;
+                last.nrows=coarse->glob_rows();
+                last.nnz=coarse->glob_nonzeros();
+                last.f=Backend::create_vector(0,bprm);
+                last.u=Backend::create_vector(0,bprm);
+                coarse.reset();
+                return false;
+            }
+            groups.push_back(group);
+            // Removing zero-width domains in rank order preserves all global
+            // column numbers. The new pattern is built before backend renumbering.
+            coarse=std::make_shared<matrix>(communicator(group->handle),
+                    coarse->local(),coarse->remote());
+            return true;
+        }
 
         void init(std::shared_ptr<matrix> A, const backend_params &bprm)
         {
@@ -472,6 +518,9 @@ class amg {
             amgcl::precondition(prm.cycle.type == cycle_kind::standard || prm.ncycle == 1,
                     "ncycle should be equal to 1 when cycle.type is set");
 
+            amgcl::precondition(!prm.active_communicators ||
+                    (!prm.allow_rebuild && prm.cycle.type==cycle_kind::standard),
+                    "active_communicators requires a standard cycle without rebuild");
             this->A = A;
             Coarsening C(prm.coarsening);
             bool need_coarse = true;
@@ -487,6 +536,10 @@ class amg {
                 A = levels.back().step_down(C, repart, prm, bprm);
                 levels.back().move_to_backend(bprm, prm.allow_rebuild);
 
+                if (A && prm.active_communicators && !restrict_comm(A,bprm)) {
+                    need_coarse=false;
+                    break;
+                }
                 if (!A) {
                     // Zero-sized coarse level. Probably the system matrix on
                     // this level is diagonal, should be easily solvable with a
@@ -565,6 +618,7 @@ class amg {
             ++nxt;
 
             if (nxt == end) {
+                if (!lvl->A && !lvl->solve) return;
                 if (lvl->solve) {
                     if (zero_guess) backend::clear(x);
 

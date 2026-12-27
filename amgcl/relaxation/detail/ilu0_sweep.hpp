@@ -62,6 +62,7 @@ namespace detail {
 template <class Value, class Index>
 class ilu0_sweep {
     public:
+        typedef typename math::scalar_of<Value>::type scalar_type;
         /**
          * \param levels Schedule for the lower triangle of the matrix. Should be
          *               reversible.
@@ -77,7 +78,18 @@ class ilu0_sweep {
 
         /// x = x + M^-1 (f - A x). Overwrites w, which may be the same as f.
         template <class VectorF, class VectorX, class VectorW>
-        void relax(const VectorF &f, VectorX &x, VectorW &w) const {
+        void relax(const VectorF &f, VectorX &x, VectorW &w, scalar_type damping = scalar_type(1)) const {
+            if (damping != scalar_type(1)) {
+                // Keep x intact in the forward pass. Read x_j+w_j only
+                // for the strict lower triangle. Scale the final correction
+                // once, after the undamped backward dependency is consumed.
+#pragma omp parallel
+                {
+                    tasks.for_each(false, [&](const task &t, ptrdiff_t lev) { t.template sweep_lower<true,true>(lev, f, x, w); });
+                    tasks.for_each(true, [&](const task &t, ptrdiff_t lev) { t.template sweep_upper<true,true>(lev, x, w, damping); });
+                }
+                return;
+            }
 #pragma omp parallel
             {
                 tasks.for_each(false, [&](const task &t, ptrdiff_t lev) { t.template sweep_lower<true>(lev, f, x, w); });
@@ -142,29 +154,29 @@ class ilu0_sweep {
                 }
             }
 
-            template <bool relax, class VectorF, class VectorX, class VectorW>
+            template <bool relax, bool damped = false, class VectorF, class VectorX, class VectorW>
             void sweep_lower(ptrdiff_t lev, const VectorF &f, VectorX &x, VectorW &w) const {
                 rows.for_each(lev, [&](const group &g, const Index *first) {
                     if (g.lanes == 1)
-                        this->template sweep_lower<relax, 1>(g, first, f, x, w);
+                        this->template sweep_lower<relax, damped, 1>(g, first, f, x, w);
                     else
-                        this->template sweep_lower<relax, max_lanes>(g, first, f, x, w);
+                        this->template sweep_lower<relax, damped, max_lanes>(g, first, f, x, w);
                 });
             }
 
-            template <bool relax, class VectorX, class VectorW>
-            void sweep_upper(ptrdiff_t lev, VectorX &x, VectorW &w) const {
+            template <bool relax, bool damped = false, class VectorX, class VectorW>
+            void sweep_upper(ptrdiff_t lev, VectorX &x, VectorW &w, scalar_type damping = scalar_type(1)) const {
                 rows.for_each(lev, [&](const group &g, const Index *first) {
                     if (g.lanes == 1)
-                        this->template sweep_upper<relax, 1>(g, first, x, w);
+                        this->template sweep_upper<relax, damped, 1>(g, first, x, w, damping);
                     else
-                        this->template sweep_upper<relax, max_lanes>(g, first, x, w);
+                        this->template sweep_upper<relax, damped, max_lanes>(g, first, x, w, damping);
                 });
             }
 
             // w = (D^-1 + L)^-1 (f - A x), x += w with relax = true,
             // w = (D^-1 + L)^-1 f otherwise.
-            template <bool relax, int lanes, class VectorF, class VectorX, class VectorW>
+            template <bool relax, bool damped, int lanes, class VectorF, class VectorX, class VectorW>
             void sweep_lower(const group &g, const Index *first, const VectorF &f, VectorX &x, VectorW &w) const {
                 typedef typename std::decay<decltype(x[0])>::type X;
 
@@ -184,7 +196,15 @@ class ilu0_sweep {
                     // Some of the lanes may contain the same row, so nothing is
                     // written until everything is read.
                     if (relax) {
-                        multiply<lanes>(L, g.step + s, x, sum);
+                        if (damped) {
+                            for (auto j=L.ptr[g.step+s]; j<L.ptr[g.step+s+1]; j+=lanes) {
+                                AMGCL_SIMD_LOOP
+                                for(int i=0;i<lanes;++i) {
+                                    const Index c=L.col[j+i];
+                                    sum[i] += L.val[j+i]*(x[c]+w[c]);
+                                }
+                            }
+                        } else multiply<lanes>(L, g.step + s, x, sum);
                         multiply<lanes>(U, g.step + s, x, sum);
 
                         AMGCL_SIMD_LOOP
@@ -201,15 +221,15 @@ class ilu0_sweep {
                         res[i] = dia[i] * (f[row[i]] - sum[i]);
 
                     for(int i = 0; i < lanes; ++i) w[row[i]] = res[i];
-                    if (relax)
+                    if (relax && !damped)
                         for(int i = 0; i < lanes; ++i) x[row[i]] = old[i] + res[i];
                 }
             }
 
             // w -= (D^-1 + U)^-1 U w, and the same change goes to x with
             // relax = true.
-            template <bool relax, int lanes, class VectorX, class VectorW>
-            void sweep_upper(const group &g, const Index *first, VectorX &x, VectorW &w) const {
+            template <bool relax, bool damped, int lanes, class VectorX, class VectorW>
+            void sweep_upper(const group &g, const Index *first, VectorX &x, VectorW &w, scalar_type damping) const {
                 typedef typename std::decay<decltype(x[0])>::type X;
 
                 for(int s = g.steps; s-- > 0; ) {
@@ -236,7 +256,7 @@ class ilu0_sweep {
 
                     if (relax) {
                         AMGCL_SIMD_LOOP
-                        for(int i = 0; i < lanes; ++i) res[i] = x[row[i]] - sum[i];
+                        for(int i = 0; i < lanes; ++i) res[i] = damped ? x[row[i]] + damping*res[i] : x[row[i]] - sum[i];
 
                         for(int i = 0; i < lanes; ++i) x[row[i]] = res[i];
                     }

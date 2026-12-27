@@ -77,24 +77,27 @@ struct ilu0 {
 
         /// Power iterations for limiting damping on real SPD systems (0 disables).
         int damping_iters;
+        bool balance_setup; ///< Weight dependency blocks by elimination work.
 
         /// Parameters for sparse triangular system solver
         typename ilu_solve::params solve;
 
-        params() : damping(1), damping_iters(0) {}
+        params() : damping(1), damping_iters(0), balance_setup(false) {}
 
 #ifndef AMGCL_NO_BOOST
         params(const boost::property_tree::ptree &p)
             : AMGCL_PARAMS_IMPORT_VALUE(p, damping)
             , AMGCL_PARAMS_IMPORT_VALUE(p, damping_iters)
+            , AMGCL_PARAMS_IMPORT_VALUE(p, balance_setup)
             , AMGCL_PARAMS_IMPORT_CHILD(p, solve)
         {
-            check_params(p, {"damping", "damping_iters", "solve"}, {"k"});
+            check_params(p, {"damping", "damping_iters", "balance_setup", "solve"}, {"k"});
         }
 
         void get(boost::property_tree::ptree &p, const std::string &path) const {
             AMGCL_PARAMS_EXPORT_VALUE(p, path, damping);
             AMGCL_PARAMS_EXPORT_VALUE(p, path, damping_iters);
+            AMGCL_PARAMS_EXPORT_VALUE(p, path, balance_setup);
             AMGCL_PARAMS_EXPORT_CHILD(p, path, solve);
         }
 #endif
@@ -137,7 +140,7 @@ struct ilu0 {
 
         {
             factorization<Matrix, build_matrix> F(A, *L, *U, *D);
-            F.run();
+            F.run(prm.balance_setup);
 
             L = F.compress(L, F.Lend);
             U = F.compress(U, F.Uend);
@@ -284,7 +287,7 @@ struct ilu0 {
                   Lend(n, false), Uend(n, false), bad_row(n)
             {}
 
-            void run() {
+            void run(bool balance=false) {
                 std::unique_ptr<detail::level_schedule> levels;
 
                 if (num_threads() > 1) {
@@ -293,11 +296,11 @@ struct ilu0 {
                 }
 
                 if (levels) {
-#pragma omp parallel for
-                    for(ptrdiff_t i = 0; i < n; ++i) split(i);
-
+                    if (balance) levels->balance(A);
 #pragma omp parallel
                     {
+#pragma omp for schedule(static)
+                        for(ptrdiff_t i = 0; i < n; ++i) split(i);
                         const int tid = thread_id();
                         const int nt  = team_size();
 

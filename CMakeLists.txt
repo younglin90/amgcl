@@ -296,6 +296,12 @@ if (AMGCL_MASTER_PROJECT)
             )
     endif()
 
+    option(AMGCL_CFD_LIBRARY "Build persistent pressure C ABI for Python and Fortran" OFF)
+    if(AMGCL_CFD_LIBRARY)
+        add_library(amgcl_cfd SHARED lib/cfd_session.cpp)
+        target_link_libraries(amgcl_cfd PUBLIC amgcl)
+        set_target_properties(amgcl_cfd PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
+    endif()
     add_subdirectory(docs)
 
     if (AMGCL_BUILD_TESTS)

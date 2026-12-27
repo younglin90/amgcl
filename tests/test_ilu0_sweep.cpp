@@ -353,7 +353,7 @@ BOOST_AUTO_TEST_CASE(fill_in) { check<double, double>(nine_points(120), false, 1
 
 BOOST_AUTO_TEST_CASE(nonsymmetric_pattern) { check<double, double>(one_way(shuffled(grid(24))), false, 1e-12); }
 
-BOOST_AUTO_TEST_CASE(damping) { check<double, double>(grid(32), false, 1e-12, 0.8); }
+BOOST_AUTO_TEST_CASE(damping) { check<double, double>(grid(32), true, 1e-12, 0.8); }
 
 BOOST_AUTO_TEST_CASE(explicit_zeros) {
     check<double, double>(decoupled(grid(32), 5, true), true, 1e-12);

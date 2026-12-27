@@ -33,7 +33,8 @@ int main() {
         fuse(fused::axpby(2.,x,1.,y),fused::axpbypcz(1.,x,2.,y,0.,z));
         for(int i=0;i<3;i++) if (double(z[i])!=7+2*i) return 3;
         amgcl::solver::bicgstab<B>::params params;
-        params.fewer_reductions = true;
+        for (bool reduced : {false,true}) {
+        params.fewer_reductions = reduced;
         amgcl::solver::bicgstab<B> solve(3,params,B::params(handle));
         clear(z);
         auto result = solve(A,identity_pc(),x,z);
@@ -41,6 +42,7 @@ int main() {
         double rel = std::sqrt(inner_product(y,y)/3);
         std::cout << std::get<0>(result) << " " << rel << std::endl;
         if (!(rel <= 1e-8)) return 4;
+        }
     }
     return cusparseDestroy(handle)!=CUSPARSE_STATUS_SUCCESS;
 }

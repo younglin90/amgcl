@@ -264,6 +264,7 @@ void check(const problem &p, double tol = 1e-12) {
     // the solver that depends on the number of threads.
     for(int serial = 1; serial >= 0; --serial) {
         prm.solve.serial = serial;
+        prm.balance_setup = !serial;
         std::vector<typename amgcl::math::rhs_of<V>::type> first;
 
         for(int nt : thread_counts) {

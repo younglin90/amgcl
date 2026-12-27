@@ -32,6 +32,25 @@ int main(int argc, char **argv) {
         ptr.push_back(col.size());
     }
     mpi::inner_product dot(comm);
+    {
+        struct identity {
+            void apply(const std::vector<double> &a,std::vector<double> &b) const { b=a; }
+        };
+        std::vector<ptrdiff_t> p{0,1}, c{comm.rank};
+        std::vector<double> v{1};
+        ptrdiff_t count=1;
+        mpi::distributed_matrix<B> I(comm,std::tie(count,p,c,v));
+        I.move_to_backend();
+        mpi::solver::pipelined_cg solver;
+        mpi::solver::pipelined_cg::workspace scratch;
+        for(bool overlap : {true,false}) for(double a : {1.,1e-170,1e155}) {
+            solver.overlap=overlap;
+            solver.poll=true; solver.replace_every=2;
+            std::vector<double> rhs(1,a), sol(1,0);
+            auto ans=solver(I,identity(),rhs,sol,scratch);
+            if (!(std::get<1>(ans)<=1e-8 && std::abs(sol[0]/a-1)<1e-8)) return 4;
+        }
+    }
     for(int target : {0,2000}) {
         AMG::params p;
         p.coarse_enough=32;

@@ -33,11 +33,12 @@ int main(int argc, char **argv) {
         ptr.push_back(col.size());
     }
     mpi::inner_product dot(comm);
-    for(int target : {0,500}) {
+    for(bool active : {false,true}) for(int target : {0,500}) {
         AMG::params p;
         p.coarse_enough=32;
         p.repart.min_per_proc=1500;
         p.repart.target_rows=target;
+        p.active_communicators=active;
         AMG P(comm,std::tie(rows,ptr,col,val),p);
         const auto &A=P.system_matrix();
         // Inspect the mapping directly. Even the small 3-rank CTest case

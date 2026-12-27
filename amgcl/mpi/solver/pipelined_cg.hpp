@@ -1,7 +1,9 @@
 #ifndef AMGCL_MPI_SOLVER_PIPELINED_CG_HPP
 #define AMGCL_MPI_SOLVER_PIPELINED_CG_HPP
 
+#include <algorithm>
 #include <cmath>
+#include <limits>
 #include <tuple>
 #include <vector>
 #include <amgcl/mpi/distributed_matrix.hpp>
@@ -16,22 +18,64 @@ struct pipelined_cg {
     typedef std::vector<double> vector;
     unsigned maxiter = 300;
     double tol = 1e-8;
+    unsigned replace_every = 0;
+    bool overlap = true;
+    bool poll = false;
+
+    // Reusable scratch for repeated solves on the same process. Do not
+    // share the workspace between simultaneous solves.
+    struct workspace {
+        vector r,u,w,m,n,p,s,q,z;
+        size_t bytes() const {
+            return sizeof(double)*(r.capacity()+u.capacity()+w.capacity()+m.capacity()+
+                    n.capacity()+p.capacity()+s.capacity()+q.capacity()+z.capacity());
+        }
+    };
 
     template<class Matrix, class Precond>
     std::tuple<unsigned,double> operator()(const Matrix &A, const Precond &P,
             const vector &b, vector &x) const {
+        workspace work;
+        return (*this)(A,P,b,x,work);
+    }
+
+    template<class Matrix, class Precond>
+    std::tuple<unsigned,double> operator()(const Matrix &A, const Precond &P,
+            const vector &b, vector &x, workspace &work) const {
         const communicator comm = A.comm();
         const ptrdiff_t N = A.loc_rows();
         precondition(comm.reduce(MPI_MIN, int(b.size() == size_t(N) &&
-                    x.size() == size_t(N) && tol > 0 && tol < 1 &&
+                    x.size() == size_t(N) && &b != &x && tol > 0 && tol < 1 &&
                     A.loc_cols() == N)), "pipelined_cg: invalid problem");
-        vector r(N), u(N), w(N), m(N), n(N), p(N), s(N), q(N), z(N);
-        const double b2 = comm.reduce(MPI_SUM, backend::inner_product(b,b));
-        precondition(std::isfinite(b2), "pipelined_cg: invalid RHS");
-        if (!b2) {
+        double local = 0;
+        for (double v : b) local = std::isfinite(v) ? (std::max)(local,std::abs(v))
+            : (std::numeric_limits<double>::infinity)();
+        const double scale = comm.reduce(MPI_MAX,local);
+        precondition(std::isfinite(scale), "pipelined_cg: invalid RHS");
+        if (!scale) {
             backend::clear(x);
             return std::make_tuple(0u,0.0);
         }
+        // Apply the same scale on every rank. Preserve the caller's guess
+        // until the solve succeeds, even if a preconditioner throws.
+        if (scale < 1e-60 || scale > 1e60) {
+            vector f(N), y(N);
+            for (ptrdiff_t i=0;i<N;++i) { f[i]=b[i]/scale; y[i]=x[i]/scale; }
+            auto result=(*this)(A,P,f,y,work);
+            for (ptrdiff_t i=0;i<N;++i) y[i]*=scale;
+            backend::residual(b,A,y,f);
+            for (auto &v : f) v/=scale;
+            double rr=comm.reduce(MPI_SUM,backend::inner_product(f,f));
+            for (ptrdiff_t i=0;i<N;++i) f[i]=b[i]/scale;
+            std::get<1>(result)=std::sqrt(rr/comm.reduce(MPI_SUM,backend::inner_product(f,f)));
+            precondition(std::isfinite(std::get<1>(result)), "pipelined_cg: invalid unscaled residual");
+            x.swap(y);
+            return result;
+        }
+        vector &r=work.r, &u=work.u, &w=work.w, &m=work.m, &n=work.n;
+        vector &p=work.p, &s=work.s, &q=work.q, &z=work.z;
+        for (auto v : {&r,&u,&w,&m,&n,&p,&s,&q,&z}) v->resize(N);
+        const double b2 = comm.reduce(MPI_SUM, backend::inner_product(b,b));
         const double target = tol * tol * b2;
         double old = 0, alpha = 0;
         unsigned k = 0;
@@ -57,10 +101,19 @@ struct pipelined_cg {
                 rr += r[i]*r[i];
             }
             double dots[3] = {gamma,delta,rr};
-            MPI_Request request;
-            MPI_Iallreduce(MPI_IN_PLACE,dots,3,MPI_DOUBLE,MPI_SUM,comm,&request);
+            if (!overlap) {
+                MPI_Allreduce(MPI_IN_PLACE,dots,3,MPI_DOUBLE,MPI_SUM,comm);
+                if (old && dots[2] <= target) { restart = true; continue; }
+            }
+            MPI_Request request = MPI_REQUEST_NULL;
+            if (overlap)
+                MPI_Iallreduce(MPI_IN_PLACE,dots,3,MPI_DOUBLE,MPI_SUM,comm,&request);
             try {
                 P.apply(w,m);
+                if (overlap && poll) {
+                    int complete=0;
+                    MPI_Test(&request,&complete,MPI_STATUS_IGNORE);
+                }
                 backend::spmv(1.,A,m,0.,n);
             } catch (...) {
                 MPI_Wait(&request,MPI_STATUS_IGNORE);
@@ -90,7 +143,8 @@ struct pipelined_cg {
                 u[i] -= alpha*q[i];
                 w[i] -= alpha*z[i];
             }
-            restart = ++k == maxiter;
+            ++k;
+            restart = k == maxiter || (replace_every && k % replace_every == 0);
         }
     }
 };

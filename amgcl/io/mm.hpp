@@ -31,6 +31,8 @@ THE SOFTWARE.
  * \brief  Readers for Matrix Market sparse matrices and dense vectors.
  */
 
+#include <algorithm>
+#include <limits>
 #include <vector>
 #include <string>
 #include <fstream>
@@ -160,9 +162,12 @@ class mm_reader {
             if (row_beg < 0) row_beg = 0;
             if (row_end < 0) row_end = n;
 
-            precondition(row_beg >= 0 && row_end <= n,
+            precondition(row_beg >= 0 && row_beg <= row_end && row_end <= n,
                     "Wrong subset of rows is requested");
 
+            precondition(n >= 0 && m >= 0 && (!_symmetric || n == m), format_error());
+            precondition(nnz <= size_t((std::numeric_limits<ptrdiff_t>::max)()) / (_symmetric ? 2 : 1),
+                    "Matrix too large");
             ptrdiff_t _nnz = _symmetric ? 2 * nnz : nnz;
 
             if (row_beg != 0 || row_end != n)
@@ -185,12 +190,14 @@ class mm_reader {
 
                 precondition(is >> i >> j, format_error());
 
+                precondition(i > 0 && j > 0 && i <= n && j <= m, format_error("index out of range"));
                 i -= 1;
                 j -= 1;
 
                 v = read_value<Val>(is);
 
                 if (row_beg <= i && i < row_end) {
+                    precondition(_row.size() < size_t((std::numeric_limits<Idx>::max)()), "CSR index overflow");
                     ++ptr[i - row_beg + 1];
 
                     _row.push_back(i - row_beg);
@@ -199,6 +206,7 @@ class mm_reader {
                 }
 
                 if (_symmetric && i != j && row_beg <= j && j < row_end) {
+                    precondition(_row.size() < size_t((std::numeric_limits<Idx>::max)()), "CSR index overflow");
                     ++ptr[j - row_beg + 1];
 
                     _row.push_back(j - row_beg);
@@ -230,7 +238,7 @@ class mm_reader {
                 Idx beg = ptr[i];
                 Idx end = ptr[i+1];
 
-                amgcl::detail::sort_row(&col[0] + beg, &val[0] + beg, end - beg);
+                if (end - beg > 1) amgcl::detail::sort_row(col.data() + beg, val.data() + beg, end - beg);
             }
 
             return std::make_tuple(chunk, m);
@@ -268,7 +276,7 @@ class mm_reader {
             if (row_beg < 0) row_beg = 0;
             if (row_end < 0) row_end = n;
 
-            precondition(row_beg >= 0 && row_end <= n,
+            precondition(row_beg >= 0 && row_beg <= row_end && row_end <= n,
                     "Wrong subset of rows is requested");
 
             val.resize((row_end - row_beg) * m);

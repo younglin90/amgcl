@@ -146,7 +146,7 @@ template <class Params, class Matrix>
 std::shared_ptr<Matrix> device_tentative_prolongation(
         Params &prm, const Matrix &A, thrust::device_vector<char> &strong_connection)
 {
-    if (prm.aggr.block_size == 1 && prm.nullspace.cols == 0) {
+    if (!prm.aggr.region && prm.aggr.block_size == 1 && prm.nullspace.cols == 0) {
         AMGCL_TIC("aggregates");
         device_aggregates aggr(A, prm.aggr.eps_strong, prm.aggr.symmetrize, prm.aggr.eps_signed);
         AMGCL_TOC("aggregates");
@@ -159,6 +159,7 @@ std::shared_ptr<Matrix> device_tentative_prolongation(
 
     AMGCL_TIC("aggregates");
     coarsening::pointwise_aggregates aggr(*A.to_host(), prm.aggr, prm.nullspace.cols);
+    prm.aggr.region.reset();
     AMGCL_TOC("aggregates");
 
     strong_connection.assign(aggr.strong_connection.begin(), aggr.strong_connection.end());

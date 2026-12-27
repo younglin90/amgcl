@@ -1,6 +1,7 @@
 #ifndef AMGCL_BACKEND_DETAIL_THRUST_FUSED_HPP
 #define AMGCL_BACKEND_DETAIL_THRUST_FUSED_HPP
 #include <amgcl/backend/fused.hpp>
+#include <tuple>
 #include <thrust/device_vector.h>
 #include <thrust/transform_reduce.h>
 #include <thrust/iterator/counting_iterator.h>
@@ -80,6 +81,21 @@ struct device_batch<axpby_op<T,device_vec<T>,T,device_vec<T>>,
             thrust::raw_pointer_cast(a.y.data()),thrust::raw_pointer_cast(b.z.data())};
         auto first = thrust::make_counting_iterator<size_t>(0);
         thrust::for_each(thrust::device,first,first+a.size(),f);
+        return true;
+    }
+};
+
+// Standard BiCGStab issues the pair followed by one or two dot products.
+// Fuse the updates before dispatching the reductions. Keep writes out of
+// transform_reduce: a reduction implementation may revisit an element.
+template<class T, class... Tail>
+struct device_batch<axpby_op<T,device_vec<T>,T,device_vec<T>>,
+        axpbypcz_op<T,device_vec<T>,T,device_vec<T>,T,device_vec<T>>,
+        device_dot<T>,Tail...> {
+    template<class A, class B>
+    static bool run(A &a,B &b,device_dot<T> &dot,Tail&... tail) {
+        if (!device_batch<A,B>::run(a,b)) return false;
+        backend::fuse(dot,tail...);
         return true;
     }
 };

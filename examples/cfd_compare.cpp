@@ -87,12 +87,12 @@ int main(int argc, char **argv) try {
     const std::string mode = argc > 1 ? argv[1] : "";
     bool valid = mode == "sa" || mode == "eps0" || mode == "cpr3";
 #ifndef AMGCL_BASELINE
-    valid = valid || mode == "pressure" || mode == "compact";
+    valid = valid || mode == "fpf3" || mode == "pressure" || mode == "compact";
 #endif
     if (argc < 3 || !valid) {
         std::cerr << "Usage: cfd_compare {sa|eps0|cpr3"
 #ifndef AMGCL_BASELINE
-                  << "|pressure|compact"
+                  << "|pressure|compact|fpf3"
 #endif
                   << "} A.mtx [B.mtx ...]\n";
         return 2;
@@ -102,10 +102,13 @@ int main(int argc, char **argv) try {
     for (int arg = 2; arg < argc; ++arg) {
         problem A(argv[arg]);
         for (int trial = 0; trial <= 3; ++trial) {
-            if (mode == "cpr3") {
+            if (mode == "cpr3" || mode == "fpf3") {
                 amgcl::precondition(A.n % 3 == 0, "CPR requires triples of unknowns");
                 Coupled::params p;
                 p.precond.block_size = 3;
+#ifndef AMGCL_BASELINE
+                p.precond.post_smooth = mode == "fpf3";
+#endif
                 p.precond.pprecond.coarse_enough = 500;
                 failed |= !A.run<Coupled>(p, mode, trial);
             } else {

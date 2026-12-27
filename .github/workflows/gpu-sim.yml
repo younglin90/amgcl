@@ -11,6 +11,7 @@ on:
   pull_request:
     branches: [ master ]
     paths:
+      - 'amgcl/backend/detail/thrust_fused.hpp'
       - 'amgcl/backend/cuda.hpp'
       - 'amgcl/backend/device_setup.hpp'
       - 'amgcl/backend/detail/**'
@@ -21,6 +22,11 @@ on:
       - 'tests/gpu_problem.hpp'
       - 'tests/test_device_setup.cpp'
       - 'tests/test_solver_gpu.cpp'
+      - 'tests/test_cuda_batch.cu'
+      - 'tests/test_cuda_polynomial.cu'
+      - 'amgcl/backend/cuda_polynomial.hpp'
+      - 'amgcl/backend/fused.hpp'
+      - 'amgcl/mpi/distributed_matrix.hpp'
       - 'CMakeLists.txt'
       - '.github/workflows/gpu-sim.yml'
 
@@ -69,7 +75,7 @@ jobs:
             -DAMGCL_BUILD_TESTS=ON
 
       - name: Build
-        run: cmake --build build -j3 --target solver_cuda solver_cuda_device_setup schur_pressure_correction_cuda cpr_drs_cuda test_solver_cuda test_device_setup_cuda
+        run: cmake --build build -j3 --target solver_cuda solver_cuda_device_setup schur_pressure_correction_cuda cpr_drs_cuda test_solver_cuda test_device_setup_cuda test_cuda_batch test_cuda_polynomial
 
       - name: Solver example (built-in Poisson problem)
         working-directory: build
@@ -87,6 +93,13 @@ jobs:
       - name: Backend tests
         working-directory: build
         run: vgpu run ./tests/test_solver_cuda --log_level=message
+
+      - name: CUDA batch and both BiCGStab variants
+        working-directory: build
+        run: vgpu run ./tests/test_cuda_batch
+      - name: Replay device polynomial in CUDA graphs
+        working-directory: build
+        run: vgpu run ./tests/test_cuda_polynomial
 
       # Construction of the AMG hierarchy with the device kernels
       - name: Device setup

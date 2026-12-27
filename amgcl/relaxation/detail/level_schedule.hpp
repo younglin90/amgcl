@@ -80,9 +80,36 @@ class level_schedule {
                 std::make_pair(bounds[b], bounds[b + 1] - bounds[b]);
         }
 
+        /// Keep dependency blocks indivisible. Wide rows have more scatter
+        /// work in ILU, so weight each block by the sum of its row costs.
+        template<class Matrix>
+        void balance(const Matrix &A) {
+            costs.resize(order.size()+1);
+            costs[0]=0;
+            for(size_t j=0;j<order.size();++j) {
+                auto block=(*this)[j];
+                double cost=0;
+                for(ptrdiff_t i=block.first;i<block.first+block.second;++i) {
+                    double w=A.ptr[i+1]-A.ptr[i];
+                    cost+=16+w*(4+w/4);
+                }
+                costs[j+1]=costs[j]+cost;
+            }
+        }
+
         /// Range of positions in the level that belong to the given task.
         std::pair<ptrdiff_t, ptrdiff_t> split(ptrdiff_t level, int task, int ntasks) const {
             const ptrdiff_t size  = start[level + 1] - start[level];
+            if (!costs.empty() && size>=2*ntasks) {
+                const auto a=start[level], b=start[level+1];
+                auto cut=[&](int i)->ptrdiff_t {
+                    if(!i) return a;
+                    if(i==ntasks) return b;
+                    const double w=costs[a]+(costs[b]-costs[a])*i/ntasks;
+                    return std::lower_bound(costs.begin()+a,costs.begin()+b,w)-costs.begin();
+                };
+                return std::make_pair(cut(task),cut(task+1));
+            }
             const ptrdiff_t chunk = (size + ntasks - 1) / ntasks;
 
             const ptrdiff_t beg = std::min(task * chunk, size);
@@ -141,6 +168,7 @@ class level_schedule {
 
     private:
         ptrdiff_t nlev;
+        std::vector<double> costs;
         std::vector<ptrdiff_t> bounds; // where the blocks start, empty for single rows
         std::vector<ptrdiff_t> order;  // blocks ordered by levels
         std::vector<ptrdiff_t> start;  // where each of the levels starts in order

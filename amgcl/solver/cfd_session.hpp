@@ -1,0 +1,258 @@
+#ifndef AMGCL_SOLVER_CFD_SESSION_HPP
+#define AMGCL_SOLVER_CFD_SESSION_HPP
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <deque>
+#include <memory>
+#include <vector>
+#include <amgcl/solver/pressure.hpp>
+#include <amgcl/solver/fgmres.hpp>
+
+namespace amgcl { namespace solver {
+
+/// Repeated real CPU solves. The session owns its operator and scratch.
+/// One session per concurrent caller. Supply a full, sorted, square CSR.
+template<class Index = int32_t>
+class cfd_session {
+public:
+    typedef backend::builtin<double,Index,ptrdiff_t> B;
+    typedef typename B::matrix matrix;
+    typedef std::vector<double> vector;
+    typedef amg<B,coarsening::smoothed_aggregation,relaxation::ilu0> hierarchy;
+    enum method { automatic, bicg, flexible };
+    struct params {
+        method algorithm = automatic;
+        unsigned maxiter = 300, restart = 30, check_interval = 0;
+        unsigned rows_per_thread = 4096, history = 0;
+        double tol = 1e-8, abstol = 0, stagnation = 0.9;
+        double shift = 0, rebuild_threshold = 0.1;
+        bool equilibrate = false, constant_nullspace = false, spd = true;
+        bool fewer_reductions = false;
+    };
+    struct result {
+        unsigned iterations = 0, replacements = 0;
+        double residual = 0;
+        bool converged = false, recovered = false;
+    };
+    enum update { reused, rebuilt, reset };
+
+    explicit cfd_session(const pressure::matrix &A, const params &p=params())
+      : cfg(p), n(A.nrows), krylov(n), r(n), dx(n), f(n), backup(n) {
+        precondition(n && n<=size_t((std::numeric_limits<Index>::max)()) &&
+                p.maxiter && p.restart && p.tol>0 && p.tol<1 && p.abstol>=0 &&
+                std::isfinite(p.abstol) && p.stagnation>0 && p.stagnation<=1 &&
+                p.shift>=0 && std::isfinite(p.shift) && p.rebuild_threshold>=0 &&
+                (!p.constant_nullspace || p.spd), "invalid CFD session options");
+        krylov.prm.fewer_reductions=cfg.fewer_reductions;
+        set_matrix(A);
+    }
+
+    // Transfer operators are only reused on a matching sparsity pattern.
+    update set_matrix(const pressure::matrix &A) {
+        precondition(A.nrows==n && A.ncols==n && A.ptr && A.ptr[0]==0 &&
+                size_t(A.ptr[n])==A.nnz, "invalid CSR shape");
+        bool same=op && op->nnz==A.nnz && std::equal(A.ptr,A.ptr+n+1,op->ptr);
+        double change=0;
+        vector d(n,1);
+        for (size_t i=0;i<n;++i) {
+            precondition(A.ptr[i]>=0 && A.ptr[i]<=A.ptr[i+1] &&
+                    size_t(A.ptr[i+1])<=A.nnz,"invalid CSR offsets");
+            double diag=0, sum=0, mag=0;
+            ptrdiff_t last=-1;
+            for (ptrdiff_t j=A.ptr[i];j<A.ptr[i+1];++j) {
+                const auto c=A.col[j];
+                const double a=A.val[j];
+                precondition(c>last && size_t(c)<n && std::isfinite(a),"invalid CSR row");
+                last=c;
+                if (size_t(c)==i) diag=a;
+                sum+=a;
+                mag+=std::abs(a);
+                if (same) {
+                    if (op->col[j]!=c) same=false;
+                    else if (op->val[j]!=a)
+                        change=(std::max)(change,std::abs(a-op->val[j])/
+                                (std::max)(std::abs(a),std::abs(op->val[j])));
+                }
+            }
+            precondition(cfg.spd ? diag>0 : diag!=0,"missing or invalid diagonal");
+            if (cfg.constant_nullspace)
+                precondition(std::abs(sum)<=1e-12*mag,"matrix does not annihilate constants");
+            if (cfg.equilibrate) d[i]=1/std::sqrt(std::abs(diag));
+        }
+        if (same && change==0 && pc && !stale) return reused;
+        auto next=std::make_shared<matrix>(A);
+        auto M=next;
+        if (cfg.shift || cfg.equilibrate || cfg.constant_nullspace) {
+            M=std::make_shared<matrix>(*next);
+#pragma omp parallel for schedule(static)
+            for (ptrdiff_t i=0;i<ptrdiff_t(n);++i)
+                for (ptrdiff_t j=M->ptr[i];j<M->ptr[i+1];++j) {
+                    const Index c=M->col[j];
+                    double &a=M->val[j];
+                    a*=d[i]*d[c];
+                    if (c==i) a+=std::abs(a)*(cfg.shift+(cfg.constant_nullspace && !i ? 1 : 0));
+                }
+        }
+        update action=reset;
+        if (same && !stale && change<=cfg.rebuild_threshold && pc) {
+            // In-place rebuild may fail after changing some levels.
+            try { pc->rebuild(M); action=rebuilt; }
+            catch (...) { pc.reset(); throw; }
+        } else {
+            typename hierarchy::params q;
+            q.allow_rebuild=true;
+            q.coarse_enough=500;
+            q.rows_per_thread=cfg.rows_per_thread;
+            q.coarsening.estimate_spectral_radius=cfg.spd;
+            q.relax.damping_iters=cfg.spd ? 12 : 0;
+            pc.reset(new hierarchy(M,q));
+        }
+        stale=false;
+        op=next;
+        scaling.swap(d);
+        basis.clear();
+        return action;
+    }
+
+    result solve(const vector &b, vector &x) {
+        precondition(pc && b.size()==n && &b!=&x,"invalid CFD session RHS");
+        const double norm=detail::scaled_norm(b);
+        precondition(std::isfinite(norm),"nonfinite RHS norm");
+        result out;
+        if (!norm) { x.assign(n,0); out.converged=true; return out; }
+        const double scale=detail::rhs_scale(norm);
+        long double sum=0;
+        for (size_t i=0;i<n;++i) {
+            f[i]=b[i]/scale;
+            if (cfg.constant_nullspace) sum+=f[i];
+        }
+        if (cfg.constant_nullspace)
+            precondition(std::abs(sum)<=1e-12L*std::sqrt(double(n))*(norm/scale),
+                    "incompatible constant-nullspace RHS");
+        x.assign(n,0);
+        r=f;
+        // The recycled pairs satisfy C=A U, with orthonormal columns C.
+        for (const auto &v:basis) {
+            const double a=backend::inner_product(v.c,r);
+            backend::axpby(a,v.u,1.,x);
+            backend::axpby(-a,v.c,1.,r);
+        }
+        double rel=basis.empty() ? 1 : verify(f,x,norm/scale);
+        const double goal=(std::max)(cfg.tol,cfg.abstol/norm);
+        bool use_gmres=cfg.algorithm==flexible;
+        unsigned remaining=cfg.maxiter;
+        while (rel>goal && remaining) {
+            const unsigned block=cfg.check_interval ? (std::min)(remaining,cfg.check_interval) : remaining;
+            const double before=rel;
+            const double local_tol=(std::min)(0.5,goal/rel);
+            backend::clear(dx);
+            unsigned used=0;
+            try {
+                scaled_pc P{*this};
+                if (use_gmres) {
+                    if (!gm) {
+                        typename fgmres<B>::params q;
+                        q.M=cfg.restart;
+                        q.cgs2=true;
+                        gm.reset(new fgmres<B>(n,q));
+                    }
+                    gm->prm.tol=local_tol;
+                    gm->prm.maxiter=block;
+                    used=std::get<0>((*gm)(*op,P,r,dx));
+                } else {
+                    krylov.prm.tol=local_tol;
+                    krylov.prm.maxiter=block;
+                    used=std::get<0>(krylov(*op,P,r,dx));
+                }
+            } catch (const std::runtime_error&) {
+                if (use_gmres || cfg.algorithm!=automatic) throw;
+                use_gmres=out.recovered=true;
+                continue;
+            }
+            remaining-=(std::min)(remaining,(std::max)(1u,used));
+            out.iterations+=used;
+            backup=x;
+            backend::axpby(1.,dx,1.,x);
+            rel=verify(f,x,norm/scale);
+            if (!std::isfinite(rel) || rel>=before) {
+                x.swap(backup);
+                rel=verify(f,x,norm/scale);
+                if (use_gmres || cfg.algorithm!=automatic) break;
+            }
+            if (rel<=goal || !remaining) break;
+            ++out.replacements;
+            if (cfg.algorithm==automatic && (rel>=before*cfg.stagnation || used<block))
+                use_gmres=out.recovered=true;
+        }
+        if (cfg.constant_nullspace) {
+            long double mean=0;
+            for (double a:x) mean+=a;
+            for (double &a:x) a-=double(mean/n);
+        }
+        if (scale!=1) for (double &a:x) a*=scale;
+        out.residual=verify(b,x,norm);
+        out.converged=std::isfinite(out.residual) && out.residual<=goal;
+        stale=!out.converged;
+        if (out.converged && cfg.history && out.iterations) remember(x);
+        return out;
+    }
+
+    std::vector<result> solve_many(const std::vector<vector> &b, std::vector<vector> &x) {
+        precondition(&b!=&x,"aliased batch");
+        x.resize(b.size());
+        std::vector<result> info;
+        for(size_t i=0;i<b.size();++i) info.push_back(solve(b[i],x[i]));
+        return info;
+    }
+    size_t bytes() const {
+        return (pc ? pc->bytes() : 0) + krylov.bytes() + (gm ? gm->bytes() : 0)
+            + n*sizeof(double)*(5+2*basis.size())
+            + (pc && op.get()!=pc->system_matrix_ptr().get() ? backend::bytes(*op) : 0);
+    }
+private:
+    params cfg;
+    size_t n;
+    std::shared_ptr<matrix> op;
+    std::unique_ptr<hierarchy> pc;
+    bicgstab<B> krylov;
+    std::unique_ptr<fgmres<B>> gm;
+    vector r,dx,f,backup,scaling;
+    bool stale=false;
+    struct pair { vector u,c; };
+    std::deque<pair> basis;
+    struct scaled_pc {
+        cfd_session &owner;
+        template<class X,class Y> void apply(const X &x,Y &y) const {
+            if (!owner.cfg.equilibrate) { owner.pc->apply(x,y); return; }
+            auto &t=owner.backup;
+            for(size_t i=0;i<owner.n;++i) t[i]=owner.scaling[i]*x[i];
+            owner.pc->apply(t,y);
+            for(size_t i=0;i<owner.n;++i) y[i]*=owner.scaling[i];
+        }
+    };
+    double verify(const vector &b,const vector &x,double norm) {
+        backend::residual(b,*op,x,r);
+        return detail::scaled_norm(r)/norm;
+    }
+    void remember(const vector &x) {
+        pair v{x,vector(n)};
+        backend::spmv(1.,*op,x,0.,v.c);
+        double orig=detail::scaled_norm(v.c);
+        for (int pass=0;pass<2;++pass) for(const auto &a:basis) {
+            const double h=backend::inner_product(v.c,a.c);
+            backend::axpby(-h,a.c,1.,v.c);
+            backend::axpby(-h,a.u,1.,v.u);
+        }
+        double len=detail::scaled_norm(v.c);
+        if (!(len>1e-10*orig && std::isfinite(len))) return;
+        for (size_t i=0;i<n;++i) {
+            v.u[i]/=len; v.c[i]/=len;
+            if (!std::isfinite(v.u[i])) return;
+        }
+        if (basis.size()==cfg.history) basis.pop_front();
+        basis.push_back(std::move(v));
+    }
+};
+}}
+#endif

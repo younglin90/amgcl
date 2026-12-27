@@ -87,19 +87,21 @@ class cpr {
 
             int    block_size;
             size_t active_rows;
+            bool post_smooth; ///< Apply a final full-system correction (CPR-FPF).
 
             params()
                 : block_size(math::static_rows<value_type>::value == 1 ? 2 : math::static_rows<value_type>::value),
-                  active_rows(0) {}
+                  active_rows(0), post_smooth(false) {}
 
 #ifndef AMGCL_NO_BOOST
             params(const boost::property_tree::ptree &p)
                 : AMGCL_PARAMS_IMPORT_CHILD(p, pprecond),
                   AMGCL_PARAMS_IMPORT_CHILD(p, sprecond),
                   AMGCL_PARAMS_IMPORT_VALUE(p, block_size),
-                  AMGCL_PARAMS_IMPORT_VALUE(p, active_rows)
+                  AMGCL_PARAMS_IMPORT_VALUE(p, active_rows),
+                  AMGCL_PARAMS_IMPORT_VALUE(p, post_smooth)
             {
-                check_params(p, {"pprecond", "sprecond", "block_size", "active_rows"});
+                check_params(p, {"pprecond", "sprecond", "block_size", "active_rows", "post_smooth"});
             }
 
             void get(boost::property_tree::ptree &p, const std::string &path = "") const
@@ -108,6 +110,7 @@ class cpr {
                 AMGCL_PARAMS_EXPORT_CHILD(p, path, sprecond);
                 AMGCL_PARAMS_EXPORT_VALUE(p, path, block_size);
                 AMGCL_PARAMS_EXPORT_VALUE(p, path, active_rows);
+                AMGCL_PARAMS_EXPORT_VALUE(p, path, post_smooth);
             }
 #endif
         } prm;
@@ -147,6 +150,11 @@ class cpr {
             AMGCL_TOC("pprecond");
 
             backend::spmv(one, *Scatter, *xp, one, x);
+            if (post) {
+                backend::residual(rhs,S->system_matrix(),x,*rs);
+                S->apply(*rs,*post);
+                backend::axpby(one,*post,one,x);
+            }
         }
 
         std::shared_ptr<matrix> system_matrix_ptr() const {
@@ -256,7 +264,7 @@ class cpr {
         std::shared_ptr<SPrecond> S;
 
         std::shared_ptr<matrix_p> Fpp, Scatter;
-        std::shared_ptr<vector>   rs;
+        std::shared_ptr<vector>   rs, post;
         std::shared_ptr<vector_p> rp, xp;
 
         // Returns pressure transfer operator fpp and (optionally)
@@ -380,6 +388,7 @@ class cpr {
             rp = backend_type_p::create_vector(np, bprm);
             xp = backend_type_p::create_vector(np, bprm);
             rs = backend_type::create_vector(n, bprm);
+            if (prm.post_smooth) post=backend_type::create_vector(n,bprm);
         }
 
         // Adds the pressure correction to the first unknown in each cell.

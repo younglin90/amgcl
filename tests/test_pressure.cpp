@@ -8,6 +8,16 @@ int main(int argc,char **argv) {
 
     typedef amgcl::solver::pressure P;
     typedef std::chrono::steady_clock clock;
+    {
+        std::vector<ptrdiff_t> p{0,1,2},c{0,1};
+        std::vector<double> v{1,1},x;
+        P::matrix I(2,2,p,c,v);
+        for (double a : {1e-18,1e-170,1e155}) {
+            auto result=P::solve(I,{a,-a},x,P::params());
+            if (!(result.residual<=1e-8 && std::abs(x[0]/a-1)<1e-8 &&
+                        std::abs(x[1]/a+1)<1e-8)) return 5;
+        }
+    }
     std::vector<ptrdiff_t> ptr,col;
     std::vector<double> val;
     if (argc>1) {
@@ -49,6 +59,7 @@ int main(int argc,char **argv) {
     P::params p;
     p.mixed=true;
     p.maxiter=2;
+    p.mixed_probe=1;
     auto limited=P::solve(A,b,x,p);
     if(limited.iterations>2 || (limited.residual>p.tol && !limited.fallback)) return 3;
     std::fill(b.begin(),b.end(),0);

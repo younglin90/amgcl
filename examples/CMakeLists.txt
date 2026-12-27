@@ -39,6 +39,7 @@ add_amgcl_example(deflated_solver deflated_solver.cpp)
 add_amgcl_example(ns_search ns_search.cpp)
 add_amgcl_example(online_solver online_solver.cpp)
 add_amgcl_example(cfd_compare cfd_compare.cpp)
+add_amgcl_example(cfd_series cfd_series.cpp)
 
 add_amgcl_example(ublas ublas.cpp)
 target_link_libraries(ublas ${Boost_SERIALIZATION_LIBRARY})
