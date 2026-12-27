@@ -57,6 +57,7 @@ add_amgcl_test(test_solver_ns_builtin test_solver_ns_builtin.cpp)
 add_amgcl_test(test_minres            test_minres.cpp)
 add_amgcl_test(test_io                test_io.cpp)
 add_amgcl_test(test_rebuild           test_rebuild.cpp)
+add_amgcl_test(test_online_solver     test_online_solver.cpp)
 add_amgcl_test(test_lair              test_lair.cpp)
 add_amgcl_test(test_performance_paths test_performance_paths.cpp)
 add_amgcl_test(test_fused             test_fused.cpp)
@@ -65,16 +66,19 @@ add_amgcl_test(test_pointwise_aggregates test_pointwise_aggregates.cpp)
 add_amgcl_test(test_parallel_aggregates test_parallel_aggregates.cpp)
 add_amgcl_test(test_symmetrized_strength test_symmetrized_strength.cpp)
 add_amgcl_test(test_ilu0_setup        test_ilu0_setup.cpp)
+add_amgcl_test(test_ilu0_sweep        test_ilu0_sweep.cpp)
 add_amgcl_test(test_level_solver      test_level_solver.cpp)
 add_amgcl_test(test_complex_krylov    test_complex_krylov.cpp)
 add_amgcl_test(test_sparse_products   test_sparse_products.cpp)
 add_amgcl_test(test_smoothed_aggr_emin test_smoothed_aggr_emin.cpp)
 add_amgcl_test(test_initial_guess     test_initial_guess.cpp)
-add_amgcl_test(test_online_solver     test_online_solver.cpp)
+add_amgcl_test(test_coupled_rebuild   test_coupled_rebuild.cpp)
 
-# The macro is defined for this target only; all other tests use the default path.
+# The macro is defined for these targets only; all other tests use the default path.
 add_amgcl_test(test_deterministic_reductions test_deterministic_reductions.cpp)
 target_compile_definitions(test_deterministic_reductions PRIVATE AMGCL_DETERMINISTIC_REDUCTIONS)
+add_amgcl_test(test_deterministic_ilu0 test_ilu0_setup.cpp)
+target_compile_definitions(test_deterministic_ilu0 PRIVATE AMGCL_DETERMINISTIC_REDUCTIONS)
 
 add_amgcl_test(test_static_matrix test_static_matrix.cpp)
 target_compile_options(test_static_matrix PRIVATE
@@ -98,18 +102,20 @@ if (TARGET eigen_target)
 endif()
 
 if (TARGET mpi_target)
-    add_executable(test_mpi_schur test_mpi_schur.cpp)
-    target_link_libraries(test_mpi_schur amgcl mpi_target)
-    foreach(np 1 2 4)
-        add_test(NAME test_mpi_schur_np${np}
-            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
-                ${MPIEXEC_PREFLAGS} $<TARGET_FILE:test_mpi_schur> ${MPIEXEC_POSTFLAGS}
-            )
-        # Let Open MPI (4 and 5) start more processes than there are cores.
-        set_tests_properties(test_mpi_schur_np${np} PROPERTIES
-            PROCESSORS ${np}
-            ENVIRONMENT "OMP_NUM_THREADS=1;OMPI_MCA_rmaps_base_oversubscribe=1;PRTE_MCA_rmaps_default_mapping_policy=:oversubscribe"
-            )
+    foreach(name schur coupled_rebuild)
+        add_executable(test_mpi_${name} test_mpi_${name}.cpp)
+        target_link_libraries(test_mpi_${name} amgcl mpi_target)
+        foreach(np 1 2 4)
+            add_test(NAME test_mpi_${name}_np${np}
+                COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
+                    ${MPIEXEC_PREFLAGS} $<TARGET_FILE:test_mpi_${name}> ${MPIEXEC_POSTFLAGS}
+                )
+            # Let Open MPI (4 and 5) start more processes than there are cores.
+            set_tests_properties(test_mpi_${name}_np${np} PROPERTIES
+                PROCESSORS ${np}
+                ENVIRONMENT "OMP_NUM_THREADS=1;OMPI_MCA_rmaps_base_oversubscribe=1;PRTE_MCA_rmaps_default_mapping_policy=:oversubscribe"
+                )
+        endforeach()
     endforeach()
 endif()
 

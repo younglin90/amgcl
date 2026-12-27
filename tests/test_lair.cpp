@@ -13,6 +13,7 @@
 #endif
 
 #include <amgcl/backend/builtin.hpp>
+#include <amgcl/backend/builtin_sell.hpp>
 #include <amgcl/value_type/static_matrix.hpp>
 #include <amgcl/value_type/complex.hpp>
 #include <amgcl/adapter/crs_tuple.hpp>
@@ -436,6 +437,23 @@ BOOST_AUTO_TEST_CASE(fc_masks)
     b.rebuild(q.matrix());
     BOOST_CHECK_SMALL(difference(
                 apply<Backend>(a, p.n), apply<other_matrix>(b, p.n)), 1e-12);
+}
+
+BOOST_AUTO_TEST_CASE(fc_sell)
+{
+    typedef amgcl::backend::builtin<double>      Backend;
+    typedef amgcl::backend::builtin_sell<double> SELL;
+    problem<double> p(60, 1e-4, 1.0);
+
+    reduction<Backend>::AMG a(p.matrix(), reduction<Backend>::params());
+    reduction<SELL>::AMG    b(p.matrix(), reduction<SELL>::params());
+
+    for(int pass = 0; pass < 2; ++pass) {
+        BOOST_CHECK_SMALL(difference(
+                    apply<Backend>(a, p.n), apply<SELL>(b, p.n)), 1e-12);
+        a.rebuild(p.matrix());
+        b.rebuild(p.matrix());
+    }
 }
 
 // The zero initial guess allows to skip the residual when npre = 0.

@@ -134,7 +134,7 @@ struct ilu0 {
             U = F.compress(U, F.Uend);
         }
 
-        ilu = std::make_shared<ilu_solve>(L, U, D, prm.solve, bprm);
+        ilu = std::make_shared<ilu_solve>(A, L, U, D, prm.solve, bprm);
     }
 
     /// \copydoc amgcl::relaxation::damped_jacobi::apply_pre
@@ -143,9 +143,7 @@ struct ilu0 {
             const Matrix &A, const VectorRHS &rhs, VectorX &x, VectorTMP &tmp
             ) const
     {
-        backend::residual(rhs, A, x, tmp);
-        ilu->solve(tmp);
-        backend::axpby(prm.damping, tmp, math::identity<scalar_type>(), x);
+        ilu->relax(prm.damping, A, rhs, x, tmp);
     }
 
     /// Same as apply_pre() with zero initial guess.
@@ -165,9 +163,7 @@ struct ilu0 {
             const Matrix &A, const VectorRHS &rhs, VectorX &x, VectorTMP &tmp
             ) const
     {
-        backend::residual(rhs, A, x, tmp);
-        ilu->solve(tmp);
-        backend::axpby(prm.damping, tmp, math::identity<scalar_type>(), x);
+        ilu->relax(prm.damping, A, rhs, x, tmp);
     }
 
     /// \copydoc amgcl::relaxation::damped_jacobi::apply_post
@@ -261,8 +257,11 @@ struct ilu0 {
                             ptrdiff_t beg, end;
                             std::tie(beg, end) = levels->split(l, tid, nt);
 
-                            for(ptrdiff_t r = beg; r < end; ++r)
-                                process((*levels)[r], work);
+                            for(; beg < end; ++beg) {
+                                ptrdiff_t i, rows;
+                                std::tie(i, rows) = (*levels)[beg];
+                                for(; rows > 0; ++i, --rows) process(i, work);
+                            }
 
 #pragma omp barrier
                         }
@@ -284,7 +283,7 @@ struct ilu0 {
                 // Estimated time to eliminate a row. Scattered rows are not in
                 // the cache, which matters when there is not much to compute.
                 const double serial   = 16 + width * (4 + width / 4);
-                const double parallel = serial + (levels.block_size() > 1 ? 0 : 100);
+                const double parallel = serial + (levels.has_blocks() ? 0 : 100);
 
                 return parallel < serial * num_threads() &&
                     levels.pays_off(serial * n, num_threads());

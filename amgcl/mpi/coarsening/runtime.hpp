@@ -52,6 +52,7 @@ THE SOFTWARE.
 #include <amgcl/mpi/coarsening/smoothed_aggr_emin.hpp>
 #include <amgcl/mpi/coarsening/ruge_stuben.hpp>
 #include <amgcl/mpi/coarsening/lair.hpp>
+#include <amgcl/relaxation/detail/splitting.hpp>
 #include <amgcl/mpi/coarsening/as_scalar.hpp>
 #include <amgcl/mpi/coarsening/detail/galerkin.hpp>
 
@@ -126,6 +127,8 @@ struct interface {
     virtual std::shared_ptr<matrix>
     coarse_operator(const matrix &A, const matrix &P, const matrix &R, workspace &w) const = 0;
 
+    virtual const std::vector<char>* splitting() const = 0;
+
     virtual unsigned get_block_size() const = 0;
 
     virtual amgcl::coarsening::nullspace_params* get_near_nullspace() = 0;
@@ -153,6 +156,10 @@ struct implementation : interface<Backend> {
     std::shared_ptr<matrix>
     coarse_operator(const matrix &A, const matrix &P, const matrix &R, workspace &w) const {
         return C.coarse_operator(A, P, R, w);
+    }
+
+    const std::vector<char>* splitting() const {
+        return amgcl::relaxation::detail::get_splitting(C, 0);
     }
 
     unsigned get_block_size() const {
@@ -238,6 +245,12 @@ struct wrapper {
     std::shared_ptr<matrix>
     coarse_operator(const matrix &A, const matrix &P, const matrix &R, workspace &w) const {
         return impl->coarse_operator(A, P, R, w);
+    }
+
+    /// C/F splitting of the local points found by the last call to transfer_operators().
+    /** Returns null if this is not provided by the coarsening. */
+    const std::vector<char>* splitting() const {
+        return impl->splitting();
     }
 
     friend unsigned block_size(const wrapper &w) {

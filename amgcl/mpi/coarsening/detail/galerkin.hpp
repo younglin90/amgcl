@@ -35,6 +35,7 @@ THE SOFTWARE.
 #include <vector>
 
 #include <amgcl/backend/builtin.hpp>
+#include <amgcl/coarsening/detail/drop.hpp>
 #include <amgcl/coarsening/detail/galerkin.hpp>
 #include <amgcl/util.hpp>
 #include <amgcl/mpi/util.hpp>
@@ -54,6 +55,112 @@ std::shared_ptr< distributed_matrix<Backend> > galerkin(
         )
 {
     return product(R, A, P);
+}
+
+/// Joins the local and the remote parts of the matrix.
+/** The local columns are followed by the ghost ones. */
+template <class Backend>
+void join(const distributed_matrix<Backend> &D, backend::crs<typename Backend::value_type> &M) {
+    typedef backend::crs<typename Backend::value_type> build_matrix;
+
+    const build_matrix &L = *D.local();
+    const build_matrix &G = *D.remote();
+    const ptrdiff_t n = D.loc_rows(), m = D.loc_cols();
+
+    M.free_data();
+    M.own_data = true;
+    M.set_size(n, m + D.cpat().recv.count(), true);
+
+#pragma omp parallel for
+    for(ptrdiff_t i = 0; i < n; ++i)
+        M.ptr[i+1] = L.ptr[i+1] - L.ptr[i] + G.ptr[i+1] - G.ptr[i];
+    M.set_nonzeros(M.scan_row_sizes());
+
+#pragma omp parallel for
+    for(ptrdiff_t i = 0; i < n; ++i) {
+        ptrdiff_t head = M.ptr[i];
+        for(ptrdiff_t j = L.ptr[i], e = L.ptr[i+1]; j < e; ++j, ++head) {
+            M.col[head] = L.col[j];
+            M.val[head] = L.val[j];
+        }
+        for(ptrdiff_t j = G.ptr[i], e = G.ptr[i+1]; j < e; ++j, ++head) {
+            M.col[head] = m + D.cpat().local_index(G.col[j]);
+            M.val[head] = G.val[j];
+        }
+    }
+}
+
+/// Splits the matrix into the local and the remote parts.
+/**
+ * \param c         Local rows. The first n_cols columns are the local ones, and
+ *                  precede the ghosts in each row.
+ * \param n_cols    Number of the local columns.
+ * \param ghost     Global numbers of the ghost columns.
+ * \param pattern   Communication pattern, is created when empty.
+ * \param nonzeros  Global number of nonzeros, is set together with the pattern.
+ */
+template <class Backend>
+std::shared_ptr< distributed_matrix<Backend> > split(
+        communicator comm,
+        const backend::crs<typename Backend::value_type> &c,
+        ptrdiff_t n_cols, const std::vector<ptrdiff_t> &ghost,
+        partition_ptr row_part, partition_ptr col_part,
+        std::shared_ptr< comm_pattern<Backend> > &pattern, ptrdiff_t &nonzeros
+        )
+{
+    typedef backend::crs<typename Backend::value_type> build_matrix;
+
+    const ptrdiff_t n = c.nrows;
+
+    auto L = std::make_shared<build_matrix>();
+    auto G = std::make_shared<build_matrix>();
+
+    L->set_size(n, n_cols, true);
+    G->set_size(n, 0, true);
+
+    std::vector<ptrdiff_t> mid(n);
+#pragma omp parallel for
+    for(ptrdiff_t i = 0; i < n; ++i) {
+        // The ghosts are at the end of the row.
+        mid[i] = std::lower_bound(c.col + c.ptr[i], c.col + c.ptr[i+1], n_cols) - c.col;
+        L->ptr[i+1] = mid[i] - c.ptr[i];
+        G->ptr[i+1] = c.ptr[i+1] - mid[i];
+    }
+
+    L->set_nonzeros(L->scan_row_sizes());
+    G->set_nonzeros(G->scan_row_sizes());
+
+#pragma omp parallel for
+    for(ptrdiff_t i = 0; i < n; ++i) {
+        std::copy(c.col + c.ptr[i], c.col + mid[i], L->col + L->ptr[i]);
+        std::copy(c.val + c.ptr[i], c.val + mid[i], L->val + L->ptr[i]);
+        std::copy(c.val + mid[i], c.val + c.ptr[i+1], G->val + G->ptr[i]);
+        for(ptrdiff_t j = mid[i], k = G->ptr[i]; j < static_cast<ptrdiff_t>(c.ptr[i+1]); ++j, ++k)
+            G->col[k] = ghost[c.col[j] - n_cols];
+    }
+
+    if (!pattern) {
+        nonzeros = c.nnz;
+        pattern = std::make_shared<comm_pattern<Backend>>(comm, col_part, G->nnz, G->col, &nonzeros);
+    }
+
+    return std::make_shared< distributed_matrix<Backend> >(row_part, pattern, nonzeros, L, G);
+}
+
+/// Lumps the small entries of the distributed square matrix to its diagonal.
+/** \sa amgcl::coarsening::detail::lump_small */
+template <class Backend>
+std::shared_ptr< distributed_matrix<Backend> >
+lump_small(const distributed_matrix<Backend> &A, float tol) {
+    backend::crs<typename Backend::value_type> M;
+    join(A, M);
+
+    std::shared_ptr< comm_pattern<Backend> > pattern;
+    ptrdiff_t nonzeros;
+
+    return split(A.comm(), *amgcl::coarsening::detail::lump_small(M, tol),
+            A.loc_cols(), A.cpat().remote_columns(), A.row_partition(), A.col_partition(),
+            pattern, nonzeros);
 }
 
 /// Results of the previous distributed Galerkin product.
@@ -80,7 +187,15 @@ class galerkin_workspace {
             return *this;
         }
 
-        std::shared_ptr<matrix> operator()(const matrix &A, const matrix &P, const matrix &R) {
+        /// Computes R A P.
+        /**
+         * The small entries of the product are lumped to the diagonal when
+         * drop_tol is positive. The set of those is kept by the following
+         * calls, unless any of them exceeds ten times the tolerance.
+         */
+        std::shared_ptr<matrix> operator()(const matrix &A, const matrix &P, const matrix &R,
+                float drop_tol = 0)
+        {
             communicator comm = A.comm();
 
             // All processes should take the same path.
@@ -96,7 +211,19 @@ class galerkin_workspace {
 
             if (!valid) init(A, P, R);
 
-            return result(comm);
+            if (drop_tol > 0) {
+                // The communication pattern has to be updated by everyone.
+                int same = c_lumped && amgcl::coarsening::detail::lump_to_pattern(*c, 10 * drop_tol, *c_lumped);
+                if (!comm.reduce(MPI_MIN, same)) {
+                    c_lumped = amgcl::coarsening::detail::lump_small(*c, drop_tol);
+                    c_pat.reset();
+                }
+            }
+
+            // The coarse matrix may be modified or moved to the backend, so this
+            // returns a copy of the saved one.
+            return split(comm, drop_tol > 0 ? *c_lumped : *c,
+                    c_cols, c_ghost, c_row_part, c_col_part, c_pat, c_nonzeros);
         }
 
     private:
@@ -112,6 +239,9 @@ class galerkin_workspace {
         // Exchange of the rows of A P between the owners and the neighbors.
         std::vector<ptrdiff_t> send_nbr, send_ptr, send_pos, recv_nbr, recv_ptr;
         communicator ap_comm;
+
+        // R A P without the small entries.
+        std::shared_ptr<build_matrix> c_lumped;
 
         // Coarse matrix pattern.
         std::vector<ptrdiff_t> c_ghost;
@@ -129,35 +259,6 @@ class galerkin_workspace {
 
         static ptrdiff_t find(const std::vector<ptrdiff_t> &g, ptrdiff_t c) {
             return std::lower_bound(g.begin(), g.end(), c) - g.begin();
-        }
-
-        // Joins the local and the remote parts of the matrix.
-        static void join(const matrix &D, build_matrix &M) {
-            const build_matrix &L = *D.local();
-            const build_matrix &G = *D.remote();
-            const ptrdiff_t n = D.loc_rows(), m = D.loc_cols();
-
-            M.free_data();
-            M.own_data = true;
-            M.set_size(n, m + D.cpat().recv.count(), true);
-
-#pragma omp parallel for
-            for(ptrdiff_t i = 0; i < n; ++i)
-                M.ptr[i+1] = L.ptr[i+1] - L.ptr[i] + G.ptr[i+1] - G.ptr[i];
-            M.set_nonzeros(M.scan_row_sizes());
-
-#pragma omp parallel for
-            for(ptrdiff_t i = 0; i < n; ++i) {
-                ptrdiff_t head = M.ptr[i];
-                for(ptrdiff_t j = L.ptr[i], e = L.ptr[i+1]; j < e; ++j, ++head) {
-                    M.col[head] = L.col[j];
-                    M.val[head] = L.val[j];
-                }
-                for(ptrdiff_t j = G.ptr[i], e = G.ptr[i+1]; j < e; ++j, ++head) {
-                    M.col[head] = m + D.cpat().local_index(G.col[j]);
-                    M.val[head] = G.val[j];
-                }
-            }
         }
 
         // Updates values of the system matrix. Returns false if the sparsity
@@ -365,50 +466,11 @@ class galerkin_workspace {
             // The rows of A P are not sorted, so product() can not be used here.
             c = std::make_shared<build_matrix>();
             backend::spgemm_saad(r, ap, *c, /*sort*/true);
+            c_lumped.reset();
             c_pat.reset();
             c_row_part = R.row_partition();
             c_col_part = P.col_partition();
             ready = true;
-        }
-
-        // The coarse matrix may be modified or moved to the backend, so this
-        // returns a copy of the saved one.
-        std::shared_ptr<matrix> result(communicator comm) {
-            const ptrdiff_t n = c->nrows;
-
-            auto L = std::make_shared<build_matrix>();
-            auto G = std::make_shared<build_matrix>();
-
-            L->set_size(n, c_cols, true);
-            G->set_size(n, 0, true);
-
-            std::vector<ptrdiff_t> mid(n);
-#pragma omp parallel for
-            for(ptrdiff_t i = 0; i < n; ++i) {
-                // The rows are sorted, so the ghosts are at the end.
-                mid[i] = std::lower_bound(c->col + c->ptr[i], c->col + c->ptr[i+1], c_cols) - c->col;
-                L->ptr[i+1] = mid[i] - c->ptr[i];
-                G->ptr[i+1] = c->ptr[i+1] - mid[i];
-            }
-
-            L->set_nonzeros(L->scan_row_sizes());
-            G->set_nonzeros(G->scan_row_sizes());
-
-#pragma omp parallel for
-            for(ptrdiff_t i = 0; i < n; ++i) {
-                std::copy(c->col + c->ptr[i], c->col + mid[i], L->col + L->ptr[i]);
-                std::copy(c->val + c->ptr[i], c->val + mid[i], L->val + L->ptr[i]);
-                std::copy(c->val + mid[i], c->val + c->ptr[i+1], G->val + G->ptr[i]);
-                for(ptrdiff_t j = mid[i], k = G->ptr[i]; j < static_cast<ptrdiff_t>(c->ptr[i+1]); ++j, ++k)
-                    G->col[k] = c_ghost[c->col[j] - c_cols];
-            }
-
-            if (!c_pat) {
-                c_nonzeros = c->nnz;
-                c_pat = std::make_shared<CommPattern>(comm, c_col_part, G->nnz, G->col, &c_nonzeros);
-            }
-
-            return std::make_shared<matrix>(c_row_part, c_pat, c_nonzeros, L, G);
         }
 };
 

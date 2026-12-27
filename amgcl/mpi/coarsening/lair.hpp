@@ -62,13 +62,10 @@ struct lair {
 
     params prm;
 
-    lair(const params &prm = params()) : prm(prm), base(prm) {
-        amgcl::precondition(prm.drop_r == 0 && prm.drop_a == 0,
-                "lAIR: drop tolerances are not supported by the distributed version");
-    }
+    lair(const params &prm = params()) : prm(prm), base(prm) {}
 
     std::tuple< std::shared_ptr<matrix>, std::shared_ptr<matrix> >
-    transfer_operators(const matrix &D) const {
+    transfer_operators(const matrix &D) {
         communicator comm = D.comm();
 
         AMGCL_TIC("extended matrix");
@@ -100,7 +97,7 @@ struct lair {
             for(ptrdiff_t j = A.ptr[i], e = A.ptr[i+1]; j < e; ++j)
                 strong[j] = A.col[j] != i && nrm[j] > 0 && nrm[j] >= prm.eps_strong * amax[i];
 
-        std::vector<char> cf(n);
+        cf.assign(n, 'U');
         {
             detail::strength_graph S(comm, E, strong);
             for(ptrdiff_t i = 0; i < n; ++i)
@@ -108,6 +105,7 @@ struct lair {
             S.pmis(cf);
         }
 
+        // The flags of the ghosts are appended to the local ones here.
         detail::coarse_numbering N(comm, E, cf);
         AMGCL_TOC("C/F split");
 
@@ -129,12 +127,21 @@ struct lair {
                 [&E](ptrdiff_t c) { return E.global_index(c); });
         AMGCL_TOC("restriction");
 
+        cf.resize(n);
+
         return std::make_tuple(P, R);
+    }
+
+    /// C/F splitting of the local points found by the last call to transfer_operators().
+    /** The points are marked with either 'C' or 'F'. */
+    const std::vector<char>* splitting() const {
+        return &cf;
     }
 
     std::shared_ptr<matrix>
     coarse_operator(const matrix &A, const matrix &P, const matrix &R) const {
-        return detail::galerkin(A, P, R);
+        auto Ac = detail::galerkin(A, P, R);
+        return prm.drop_a > 0 ? detail::lump_small(*Ac, prm.drop_a) : Ac;
     }
 
     /// Same as above, but reuses the sparsity patterns saved in the workspace.
@@ -142,11 +149,12 @@ struct lair {
     coarse_operator(const matrix &A, const matrix &P, const matrix &R,
             detail::galerkin_workspace<Backend> &w) const
     {
-        return w(A, P, R);
+        return w(A, P, R, prm.drop_a);
     }
 
     private:
         Base base;
+        std::vector<char> cf;
 };
 
 template <class Backend>

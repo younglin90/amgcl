@@ -251,6 +251,23 @@ CPR
          pressure. May be used when a system matrix contains unstructured tail
          block (for example, the unknowns associated with wells).
 
+   .. cpp:function:: template <class Matrix> \
+                     void rebuild(const Matrix &K, const backend_params &bprm = backend_params())
+
+      Rebuild the preconditioner using the new values of the system matrix.
+      The pressure matrix and the transfer operator are computed again, and
+      both of the nested preconditioners are updated. See
+      :ref:`rebuild-composite`.
+
+   .. cpp:function:: template <class Matrix> \
+                     void partial_update(const Matrix &K, bool update_transfer_ops = true, const backend_params &bprm = backend_params())
+
+      Create the global preconditioner, and optionally the transfer operator,
+      for the new values of the system matrix. The pressure preconditioner
+      stays as it was, together with the pressure matrix it was built from.
+      This is cheaper than ``rebuild()``, but the pressure part is getting out
+      of date.
+
 CPR (DRS)
 ---------
 
@@ -322,6 +339,23 @@ CPR (DRS)
 
          The weights for the weighted DRS method. See [BrCC15]_ for more
          details.
+
+   .. cpp:function:: template <class Matrix> \
+                     void rebuild(const Matrix &K, const backend_params &bprm = backend_params())
+
+      Rebuild the preconditioner using the new values of the system matrix.
+      The pressure matrix and the transfer operator are computed again, and
+      both of the nested preconditioners are updated. See
+      :ref:`rebuild-composite`.
+
+   .. cpp:function:: template <class Matrix> \
+                     void partial_update(const Matrix &K, bool update_transfer_ops = true, const backend_params &bprm = backend_params())
+
+      Create the global preconditioner, and optionally the transfer operator,
+      for the new values of the system matrix. The pressure preconditioner
+      stays as it was, together with the pressure matrix it was built from.
+      This is cheaper than ``rebuild()``, but the pressure part is getting out
+      of date.
 
 Schur Pressure Correction
 -------------------------
@@ -451,3 +485,60 @@ Schur Pressure Correction
            residual achieved after each nested solve.
          - When ``verbose >= 2``, save the :math:`A` and :math:`C` submatrices as
            ``Kuu.mtx`` and ``Kpp.mtx``.
+
+   .. cpp:function:: template <class Matrix> \
+                     void rebuild(const Matrix &K, const backend_params &bprm = backend_params())
+
+      Rebuild the preconditioner using the new values of the system matrix.
+      The subblocks of the matrix are extracted again, and both of the nested
+      solvers are updated. See :ref:`rebuild-composite`.
+
+.. _rebuild-composite:
+
+Rebuilding a composite preconditioner
+-------------------------------------
+
+The CPR and the Schur pressure correction preconditioners, including their
+distributed versions, may be updated when the values of the system matrix
+change and its nonzero pattern does not. This is usual for time stepping and
+for Newton iterations:
+
+.. code-block:: cpp
+
+    typedef amgcl::make_solver<
+        amgcl::preconditioner::cpr<
+            amgcl::amg<PBackend, amgcl::coarsening::smoothed_aggregation, amgcl::relaxation::spai0>,
+            amgcl::relaxation::as_preconditioner<SBackend, amgcl::relaxation::ilu0>
+            >,
+        amgcl::solver::bicgstab<SBackend>
+        > Solver;
+
+    Solver::params prm;
+    prm.precond.pprecond.allow_rebuild = true;
+
+    Solver solve(A, prm);
+    solve(rhs, x);
+
+    // ... assemble the new values of A ...
+
+    solve.precond().rebuild(A);
+    solve(rhs, x);
+
+Everything that depends on the values of the matrix is computed again. What is
+reused depends on the nested preconditioners:
+
+- AMG with ``allow_rebuild`` set keeps its transfer operators, see
+  :cpp:func:`amgcl::amg::rebuild()`. The option is on by default with the
+  ``builtin`` backend, and has to be set for the MPI version of AMG. The
+  convergence may get worse after large changes of the matrix, in which case a
+  new preconditioner should be created;
+- nested solvers (``make_solver`` and ``make_block_solver``) and the runtime
+  preconditioners follow the rule for the preconditioner they contain;
+- any other preconditioner, including the single-level relaxation and AMG
+  without ``allow_rebuild``, is created anew. The result is the same as after a
+  complete setup, and so is the cost.
+
+A changed nonzero pattern results in ``std::runtime_error``, thrown by each of
+the processes in the case of MPI, and the preconditioner stays as it was. A new
+preconditioner should be created then. Note that the explicitly stored zeros are
+a part of the pattern.

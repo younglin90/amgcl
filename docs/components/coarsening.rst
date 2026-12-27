@@ -95,7 +95,7 @@ Local approximate ideal restriction (lAIR)
 
          Drop tolerance for the restriction. An entry is removed when
          :math:`|r_{ij}| < \varepsilon_R \max_k|r_{ik}|`. The coarse point of the
-         row is always kept. Is not supported with MPI.
+         row is always kept.
 
       .. cpp:member:: float drop_a = 0
 
@@ -103,7 +103,7 @@ Local approximate ideal restriction (lAIR)
          and added to the diagonal, which preserves the row sums, when
          :math:`|a_{ij}| < \varepsilon_A \max_k|a_{ik}|`. ``rebuild()`` keeps the
          set of the removed entries selected during its first call, unless one of
-         them exceeds ten times the tolerance. Is not supported with MPI.
+         them exceeds ten times the tolerance.
 
    The method converges best when combined with the F-F-C Jacobi relaxation
    (:cpp:class:`amgcl::relaxation::fc_jacobi`) after the coarse correction, and
