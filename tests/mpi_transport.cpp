@@ -3,6 +3,9 @@
 #include <amgcl/backend/builtin.hpp>
 #include <amgcl/adapter/crs_tuple.hpp>
 #include <amgcl/mpi/dummy.hpp>
+#ifdef AMGCL_BENCH_SCHWARZ
+#include <amgcl/mpi/schwarz.hpp>
+#endif
 #include <amgcl/mpi/inner_product.hpp>
 #include <amgcl/solver/bicgstab.hpp>
 #include <amgcl/mpi/solver/pipelined_bicgstab.hpp>
@@ -13,9 +16,10 @@
 #include <cstdint>
 
 namespace mpi = amgcl::mpi;
+enum class method { standard, pipeline, local, full, selective };
 
 template<class Index>
-int solve(mpi::communicator comm, ptrdiff_t nx, ptrdiff_t ny, ptrdiff_t nz, bool pipeline) {
+int solve(mpi::communicator comm, ptrdiff_t nx, ptrdiff_t ny, ptrdiff_t nz, method mode) {
     using B = amgcl::backend::builtin<double,Index>;
     using Solver = amgcl::solver::bicgstab<B,mpi::inner_product>;
     ptrdiff_t N=nx*ny*nz, first=N*comm.rank/comm.size, n=N*(comm.rank+1)/comm.size-first;
@@ -42,14 +46,21 @@ int solve(mpi::communicator comm, ptrdiff_t nx, ptrdiff_t ny, ptrdiff_t nz, bool
     mpi::inner_product dot(comm);
     MPI_Barrier(comm);
     double start=MPI_Wtime();
+#ifdef AMGCL_BENCH_SCHWARZ
+    typename mpi::schwarz<B>::params options;
+    options.overlap = mode != method::local;
+    options.strength = mode == method::selective ? .5 : 0.;
+    mpi::schwarz<B> P(comm,std::tie(n,ptr,col,val),options);
+#else
     mpi::dummy<B> P(comm,std::tie(n,ptr,col,val));
+#endif
     ptr.clear(); ptr.shrink_to_fit(); col.clear(); col.shrink_to_fit();
     val.clear(); val.shrink_to_fit();
     typename Solver::params prm;
     prm.tol=1e-9;
     double setup;
     size_t iterations;
-    if (pipeline) {
+    if (mode == method::pipeline) {
         mpi::solver::pipelined_bicgstab solver;
         mpi::solver::pipelined_bicgstab::workspace work;
         solver.tol=prm.tol;
@@ -74,8 +85,18 @@ int solve(mpi::communicator comm, ptrdiff_t nx, ptrdiff_t ny, ptrdiff_t nz, bool
 int main(int argc,char **argv) {
     mpi::init init(&argc,&argv);
     mpi::communicator comm(MPI_COMM_WORLD);
-    const bool pipeline = argc==6 && std::string(argv[5])=="pipeline";
-    if(argc!=5 && !pipeline) return 2;
+    method mode = method::standard;
+#ifdef AMGCL_BENCH_SCHWARZ
+    if(argc!=6) return 2;
+    const std::string arg=argv[5];
+    if(arg=="full") mode=method::full;
+    else if(arg=="selective") mode=method::selective;
+    else if(arg=="local") mode=method::local;
+    else return 2;
+#else
+    if(argc==6 && std::string(argv[5])=="pipeline") mode=method::pipeline;
+    else if(argc!=5) return 2;
+#endif
     ptrdiff_t d[3];
     for(int k=0;k<3;++k) {
         d[k]=std::atoi(argv[k+1]);
@@ -83,8 +104,8 @@ int main(int argc,char **argv) {
     }
     if(d[0]*d[1]*d[2]>30000000 || d[0]*d[1]*d[2]<comm.size) return 2;
     switch(std::atoi(argv[4])) {
-        case 32: return solve<int32_t>(comm,d[0],d[1],d[2],pipeline);
-        case 64: return solve<int64_t>(comm,d[0],d[1],d[2],pipeline);
+        case 32: return solve<int32_t>(comm,d[0],d[1],d[2],mode);
+        case 64: return solve<int64_t>(comm,d[0],d[1],d[2],mode);
         default: return 2;
     }
 }

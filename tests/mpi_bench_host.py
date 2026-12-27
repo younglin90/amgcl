@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 import pathlib
+import tempfile
 import subprocess
 import time
 
@@ -51,11 +52,15 @@ def main():
     wrapper = ('read -ra groups <<< "$AMGCL_CPU_GROUPS"; '
                'exec taskset -c "${groups[$OMPI_COMM_WORLD_LOCAL_RANK]}" "$@"')
     before = ticks(cpus)
-    start = time.monotonic()
-    job = subprocess.run(['mpiexec', '--bind-to', 'none', '--host', 'localhost:' + str(a.n),
-                          '-n', str(a.n), 'bash', '-c', wrapper, 'rank', *a.command],
-                         env=env, stdout=subprocess.PIPE, text=True)
-    dt = time.monotonic() - start
+    # Concurrent launchers in separate PID namespaces may share /tmp
+    # and the same PRRTE session name. Isolate their runtime files.
+    with tempfile.TemporaryDirectory(prefix='amgcl-mpi-') as runtime:
+        env['TMPDIR'] = runtime
+        start = time.monotonic()
+        job = subprocess.run(['mpiexec', '--bind-to', 'none', '--host', 'localhost:' + str(a.n),
+                              '-n', str(a.n), 'bash', '-c', wrapper, 'rank', *a.command],
+                             env=env, stdout=subprocess.PIPE, text=True)
+        dt = time.monotonic() - start
     print(json.dumps(dict(command=a.command, groups=groups, seconds=dt,
                           output=job.stdout.splitlines(), code=job.returncode,
                           steal=steal(before, ticks(cpus)))), flush=True)

@@ -8,7 +8,7 @@ does not count as a pass.
 | Priority | Scope | State | Evidence or dependency |
 |---:|---|---|---|
 | 1 | MPI phase profiling | In progress | Matched default and distributed cfd1 profiles. See optimization_benchmarks.md for wait attribution. |
-| 2 | Benchmark controls and host interference | In progress | mpi_bench_host.py records pinning and guest steal. Two unit tests and noncontiguous affinity check passed. NUMA unavailable. |
+| 2 | Benchmark controls and host interference | In progress | mpi_bench_host.py records pinning and guest steal. Three unit tests and noncontiguous affinity check passed. Each Open MPI launch now has a private runtime directory. NUMA unavailable. |
 | 3 | Halo and interior SpMV overlap | In progress | Existing local SpMV overlaps exchange. Direct receive path tested on 1/2/4/8. Progress experiments pending. |
 | 4 | Halo packing and message aggregation | In progress | Optional direct builtin receive. Point-to-point and neighbor tests passed. Mixed timings, default unchanged. |
 | 5 | Wait and synchronization reduction | In progress | PMPI profiles show heavy wait at 4/8 ranks. MPI yield experiment inconclusive. |
@@ -19,11 +19,11 @@ does not count as a pass.
 | 10 | Cost-aware rank merging | In progress | Opt-in message and value cost model. See mpi_cost_merge.md. |
 | 11 | Hierarchical MPI | In progress | Existing hierarchical dot tested on one host. Multi-node pending. |
 | 12 | Weighted load balancing | In progress | Combined row and nonzero weighting tested on small systems. |
-| 13 | Rank sensitivity of convergence | In progress | cfd1 default 83/92/94 iterations at 2/4/8. Distributed estimator 89/96/99. |
+| 13 | Rank sensitivity of convergence | In progress | 7c4255a and 0ff0e02 matched on all 12 matrix/rank pairs. cfd1 default 83/92/94 iterations at 2/4/8. Distributed estimator 89/96/99. |
 | 14 | Distributed spectral estimation | In progress | Optional distributed_spd_ilu0 smoke passed 1/2/4/8. CFD iterations regressed. |
 | 15 | Adaptive damping | In progress | No default switch after cfd1 comparison. Adaptive selection open. |
-| 16 | Overlapping Schwarz | In progress | Restricted and summed one-layer ILU corrections, Thomas reference tests passed. |
-| 17 | Selective overlap | In progress | Strong coupling selection and asymmetric overlap tested. Large timing pending. |
+| 16 | Overlapping Schwarz | In progress | Restricted and summed one-layer ILU corrections, Thomas reference tests passed. Full overlap held six iterations on 999,900 transport rows at 1/2/4/8 ranks. |
+| 17 | Selective overlap | In progress | Strong coupling selection and asymmetric overlap tested. Timings on 999,900 rows are mixed. See mpi_transport.md. |
 | 18 | Adaptive pivot repair | In progress | SPD pivot floor. FP32/64 at three scales passed. cfd1 counts unchanged for two positive settings. |
 | 19 | Coarse correction | In progress | FP64 FGMRES pilot with V, limited W and K cycles. See pressure_tuner.md. |
 | 20 | Coarse solver selection | In progress | Direct vs smoother tested on 1024 rows. Larger direct thresholds tested with ILU. |
@@ -52,7 +52,7 @@ does not count as a pass.
 | 43 | GPU AMG setup | Local trial | Region-constrained device setup passed virtual H100. Physical testing pending. |
 | 44 | GPU sparse formats | Local trial | Virtual cuSPARSE, SELL and CSR fallback PCG passed on 64 and 120 rows. Physical verification pending. |
 | 45 | GPU kernel fusion | Local trial | Fused device residual tested in simulation. Physical timing pending. |
-| 46 | GPU triangular solves | Local trial | cuSPARSE cached descriptors passed host-emulated FP32/64 tests. Physical timing pending. |
+| 46 | GPU triangular solves | Local trial | cuSPARSE cached descriptors passed host-emulated FP32/64 tests. Simulated ILU-PCG passed on 64 and 120 rows. Physical timing pending. |
 | 47 | CUDA Graph | Local trial | Two CUDA graph replays for SELL in simulation. Full cycle and hardware pending. |
 | 48 | CUDA-aware MPI | In progress | Virtual CUDA staging pass 1/2/4/8. Direct physical path blocked. |
 | 49 | Multi-GPU | In progress | Simulated CUDA MPI ranks tested. Multiple physical GPUs required. |
@@ -66,7 +66,7 @@ does not count as a pass.
 | 57 | Coupled flow systems | In progress | Manufactured three-variable flow, 6912 DOF, four preconditioners passed. See coupled_flow.md. |
 | 58 | Million to ten-million row systems | In progress | 1M and 10M numerical tests passed. See mpi_transport.md for timing limits. |
 | 59 | Multi-node 16/32/64 ranks | In progress | Placement validation and 2-rank smoke passed. Single-host rejected in full mode. 16/32/64 ranks on distinct hosts pending. |
-| 60 | CI regression checks | In progress | Hosted pressure workflow passed on a5ebc2d. Full cross-platform CI pending. |
+| 60 | CI regression checks | In progress | Hosted pressure workflow passed on a501bef. Block GCR checked with FMA on/off. Full cross-platform CI pending. |
 
 ## Reproduction and outstanding checks
 

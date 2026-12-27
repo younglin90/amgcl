@@ -145,3 +145,70 @@ the default elimination loop unchanged, define AMGCL_ENABLE_SPD_PIVOT_FLOOR
 consistently in all translation units to enable the experimental parameter.
 With it disabled, preprocessing the pressure_single and mpi_pressure_modes
 drivers matched 078b37c after normalizing source paths and blank lines.
+
+## Matched master comparison on 0ff0e02
+
+The [hosted comparison](https://github.com/younglin90/amgcl/actions/runs/52121985037)
+against a5ebc2d passed all four timing budgets. Paired median ratios were
+0.9966 / 1.0042 for cube and 1.0050 / 1.0031 for duct, serial / two ranks.
+Iterations stayed at 4 / 8 and 4 / 9 respectively.
+
+The following separate comparison uses the initial 7c4255a baseline and
+0ff0e02, with the same GCC options and pressure policy as above. Run
+tests/mpi_bench_host.py -n N DRIVER MATRIX 1 in reference, candidate,
+candidate, reference order. Each entry gives the mean of two observations
+per revision. Setup includes partitioning. Steal is the mean across the
+pinned guest CPUs over the application lifetime, including input.
+
+| Matrix | Ranks | Iterations old / new | Peak true residual | Setup s old / new | Total s old / new | Total change | Steal % old / new |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| cfd1 | 1 | 76 / 76 | 7.86e-09 | 0.630 / 0.651 | 2.061 / 2.404 | +16.6% | 28.6 / 31.9 |
+| cfd1 | 2 | 83 / 83 | 9.46e-09 | 0.411 / 0.628 | 2.246 / 1.774 | -21.0% | 32.9 / 32.6 |
+| cfd1 | 4 | 92 / 92 | 9.83e-09 | 0.467 / 0.574 | 2.165 / 2.112 | -2.5% | 34.0 / 34.8 |
+| cfd1 | 8 | 94 / 94 | 9.31e-09 | 1.188 / 1.428 | 6.527 / 5.574 | -14.6% | 58.6 / 59.2 |
+| cfd2 | 1 | 182 / 182 | 9.95e-09 | 1.211 / 0.971 | 7.761 / 6.972 | -10.2% | 32.0 / 28.8 |
+| cfd2 | 2 | 141 / 141 | 9.88e-09 | 0.864 / 0.519 | 4.170 / 3.071 | -26.4% | 28.9 / 8.4 |
+| cfd2 | 4 | 221 / 221 | 9.8e-09 | 0.447 / 0.747 | 3.630 / 6.539 | +80.1% | 23.8 / 43.4 |
+| cfd2 | 8 | 198 / 198 | 9.88e-09 | 1.110 / 1.800 | 15.347 / 24.036 | +56.6% | 57.5 / 64.3 |
+| parabolic_fem | 1 | 14 / 14 | 3.04e-09 | 2.307 / 1.583 | 3.482 / 2.356 | -32.3% | 34.6 / 27.3 |
+| parabolic_fem | 2 | 10 / 10 | 5.18e-09 | 1.178 / 1.066 | 1.526 / 1.737 | +13.8% | 24.1 / 30.3 |
+| parabolic_fem | 4 | 11 / 11 | 5.42e-09 | 0.878 / 0.724 | 1.413 / 1.251 | -11.4% | 41.2 / 30.6 |
+| parabolic_fem | 8 | 11 / 11 | 7.46e-09 | 0.536 / 0.435 | 0.951 / 0.662 | -30.4% | 47.4 / 44.2 |
+
+### Follow-up for the four increases
+
+Each row below covers two new ABBA blocks, four launches per build.
+Values are medians over solves. Steal is recorded once per launch.
+The ratio range compares the median total time of each candidate launch
+to that of the adjacent reference, pairing AB then BA. For cfd1 use
+arguments 1 4 paired on CPU 3. The two coarse policies are equivalent
+on one rank. For the other rows use policy 1 with two solves per launch
+at two or four ranks and one at eight. A launch that failed before the
+solver started due to an existing PRRTE session directory was excluded
+and the entire block repeated with isolated temporary directories.
+
+| Matrix | Ranks | Solves per build | Iterations old / new | Setup s old / new | Total s old / new | Steal % old / new | Range of paired ratios |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| cfd1 | 1 | 16 | 76 / 76 | 0.422 / 0.447 | 2.466 / 2.567 | 31.5 / 29.8 | 0.87–1.10 |
+| cfd2 | 4 | 8 | 221 / 221 | 0.618 / 0.753 | 7.726 / 7.899 | 44.0 / 41.7 | 0.90–1.23 |
+| parabolic_fem | 2 | 8 | 10 / 10 | 0.719 / 0.839 | 1.164 / 1.344 | 25.5 / 33.6 | 0.49–1.90 |
+| cfd2 | 8 | 4 | 198 / 198 | 3.626 / 1.457 | 45.380 / 24.739 | 64.9 / 57.6 | 0.46–1.15 |
+
+All four ranges straddle 1. The initial 80.1% increase for cfd2 on four
+ranks shrank to 2.2% in this follow-up. The eight-rank direction reversed.
+For cfd1 the median process CPU times were 2.396 / 2.471 s. The median
+total minus setup per sample was 1.881 / 1.887 s. Medians of components
+do not sum to the median total. The remaining increases are unresolved.
+Neither monotone strong scaling nor absence of regressions is established.
+The high steal fractions include file input, so they cannot be subtracted
+from the solver times to infer uncontended performance.
+
+### Block GCR numerical check
+
+GCC 14.2 with -O3 -march=native -ffp-contract=fast reproduced a failure
+at block size 3 where two residuals differed by 7.73e-19. The original
+test passed with contraction disabled. The revised test evaluates each
+kernel against a separate row formula, scaling the error bound by the
+absolute RHS plus the absolute products. This gives no absolute slack for
+the zero load. All six block sizes passed with one and four threads and
+both contraction settings, retaining the solver tolerance of 1e-8.

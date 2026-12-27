@@ -45,3 +45,34 @@ divisors of the worker count in both orders and checks convergence. On cfd1
 one rank with four threads took 3.690/3.652 s, two with two took 3.000/2.141 s,
 four with one took 2.074/1.802 s. Only affinity was visible in this VM.
 Repeat on an isolated host before using the result elsewhere.
+
+## Restricted Schwarz on a transient upwind grid
+
+Build the same driver with -DAMGCL_BENCH_SCHWARZ. The last argument now
+selects ILU(0) on owned rows (local), one layer of all remote neighbors
+(full), or remote connections with at least half the largest off-diagonal
+magnitude in each owned row (selective). Corrections use only owned rows.
+The solver is ordinary BiCGStab in all three cases.
+
+    mpicxx -std=c++17 -O2 -DNDEBUG -fopenmp -DAMGCL_BENCH_SCHWARZ -I. tests/mpi_transport.cpp -o transport_ras
+    python3 tests/mpi_bench_host.py -n 4 ./transport_ras 101 99 100 32 selective
+
+For 999,900 unknowns with 32-bit local columns, one thread per rank, run
+local, full, selective, selective, full, local. Each row summarizes two
+observations per mode in that order. All 24 solves passed the true residual
+and maximum absolute solution error checks. Their maxima were 9.85e-10
+and 3.92e-8 respectively. Setup is included in total time.
+
+| Ranks | Iterations local / full / selective | Median setup s | Median total s | Median guest steal % |
+|---|---:|---:|---:|---:|
+| 1 | 6 / 6 / 6 | 1.600 / 0.817 / 1.549 | 2.281 / 1.845 / 2.088 | 37 / 27 / 43 |
+| 2 | 7 / 6 / 7 | 1.223 / 1.639 / 1.107 | 2.047 / 3.349 / 1.727 | 50 / 61 / 43 |
+| 4 | 7 / 6 / 7 | 0.972 / 1.223 / 1.520 | 1.866 / 1.674 / 2.117 | 46 / 47 / 50 |
+| 8 | 8 / 6 / 7 | 0.706 / 0.926 / 0.311 | 1.969 / 1.766 / 0.836 | 56 / 50 / 43 |
+
+Full overlap kept six iterations at all four rank counts, but setup and
+communication can outweigh the reduction in iterations. Selective overlap
+had a lower measured total at eight ranks and a higher one at four.
+Even the equivalent one-rank variants showed substantial dispersion.
+These timings include contention from a concurrent pressure test on
+separate CPUs during part of the series. No automatic switch is enabled.
