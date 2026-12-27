@@ -23,5 +23,39 @@ one active exchange per pattern and Thrust with par_nosync. A CUDA event
 orders gather after previous vector accesses. Local SpMV is enqueued before
 waiting on the packing stream and starting persistent MPI transfers.
 An MPI implementation that synchronizes the entire device could negate
-the overlap. The packing step ran in simulation. The distributed path was compile-tested only. No physical GPU timings,
+the overlap. The packing step ran in simulation. The direct device-pointer MPI path remains unverified. No physical GPU timings,
 HIP runtime results or cross-device transfer tests are available.
+
+## CUDA MPI halo regression
+
+With CUDA and MPI enabled, configure with `-DAMGCL_TEST_MPI_CUDA=ON`
+for pinned staging. Add `-DAMGCL_TEST_GPU_AWARE_MPI=ON` to build the
+direct-halo variant. Use a CUDA-aware MPI installation for a direct run.
+
+```sh
+cmake --build build --target test_mpi_cuda_staging test_cuda_direct_halo
+mpiexec -n 2 ./build/tests/test_mpi_cuda_staging
+mpiexec -n 4 ./build/tests/test_mpi_cuda_staging
+mpiexec -n 4 ./build/tests/test_cuda_direct_halo --require-direct
+```
+
+Both executables compare every output row in FP32 and FP64 against exact
+integer-valued results over five changing inputs and two beta values.
+The ring has simultaneous imports and exports. The second case has
+one receiver, one sender and, at four ranks, two isolated ranks. Two rows
+reference the same ghost to exercise duplicate remote columns.
+
+Without `--require-direct`, `device halo 0` means the active test used
+host buffers on at least one rank. The direct variant can fall back when
+Open MPI reports no CUDA support. The flag rejects a single-rank run or
+any rank using host staging. The check uses AMGCL's existing runtime
+capability query and cannot certify GPU placement, peer access or RDMA.
+The test prints the selected device ID per rank.
+
+With NVCC 13.0.88, Open MPI 5.0.7 and vgpu 0.2.3 (one simulated H100
+per process), the pinned staging variant passed at 1, 2, 4 and 8 ranks.
+The GPU-aware asynchronous build passed at 2 and 4 ranks using the
+host fallback (device halo 0). Requiring direct communication on two
+ranks exited with status 2 in both builds, as intended.
+These tests exercise host-side MPI and simulated device operations. They
+provide no physical GPU timing, device-transfer or overlap measurements.

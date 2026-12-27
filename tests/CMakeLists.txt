@@ -140,9 +140,12 @@ endif()
 if (TARGET mpi_target)
     add_executable(mpi_pressure_modes EXCLUDE_FROM_ALL mpi_pressure_modes.cpp)
     target_link_libraries(mpi_pressure_modes amgcl mpi_target)
-    foreach(name schur coupled_rebuild adaptive_solver pressure_shift)
+    foreach(name schur coupled_rebuild adaptive_solver pressure_shift level_profile)
         add_executable(test_mpi_${name} test_mpi_${name}.cpp)
         target_link_libraries(test_mpi_${name} amgcl mpi_target)
+        if (name STREQUAL "level_profile")
+            target_compile_definitions(test_mpi_level_profile PRIVATE AMGCL_MPI_LEVEL_PROFILE)
+        endif()
         foreach(np 1 2 4)
             add_test(NAME test_mpi_${name}_np${np}
                 COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
@@ -190,7 +193,7 @@ if (TARGET cuda_target)
             target_compile_definitions(test_cuda_direct_halo PRIVATE AMGCL_GPU_AWARE_MPI AMGCL_CUDA_ASYNC_HALO)
             add_test(NAME test_cuda_direct_halo COMMAND ${MPIEXEC_EXECUTABLE}
                 ${MPIEXEC_NUMPROC_FLAG} 2 ${MPIEXEC_PREFLAGS}
-                $<TARGET_FILE:test_cuda_direct_halo> ${MPIEXEC_POSTFLAGS})
+                $<TARGET_FILE:test_cuda_direct_halo> ${MPIEXEC_POSTFLAGS} --require-direct)
         endif()
         add_executable(test_mpi_cuda_staging test_mpi_cuda_staging.cu)
         target_link_libraries(test_mpi_cuda_staging amgcl cuda_target mpi_target)

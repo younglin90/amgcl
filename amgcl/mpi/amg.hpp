@@ -40,6 +40,12 @@ THE SOFTWARE.
 #include <amgcl/detail/cycle.hpp>
 #include <amgcl/value_type/interface.hpp>
 #include <amgcl/mpi/util.hpp>
+#ifdef AMGCL_MPI_LEVEL_PROFILE
+#  include <amgcl/mpi/level_profile.hpp>
+#  define AMGCL_MPI_LEVEL_SCOPE(p) level_profile::scope phase_timer(p)
+#else
+#  define AMGCL_MPI_LEVEL_SCOPE(p) ((void)0)
+#endif
 #include <amgcl/mpi/distributed_matrix.hpp>
 #include <amgcl/mpi/inner_product.hpp>
 #include <amgcl/mpi/coarsening/detail/galerkin.hpp>
@@ -279,6 +285,26 @@ class amg {
         const matrix& system_matrix() const {
             return *system_matrix_ptr();
         }
+#ifdef AMGCL_MPI_LEVEL_PROFILE
+        /// No collective calls. Inactive ranks may have fewer levels.
+        std::vector<level_profile> level_profiles() const {
+            std::vector<level_profile> result;
+            result.reserve(levels.size());
+            for (const auto &l : levels) {
+                result.push_back(l.profile);
+                auto &p = result.back();
+                p.local_rows = l.local_rows;
+                p.global_rows = l.nrows;
+                p.global_nnz = l.nnz;
+                p.active_ranks = l.active_procs;
+            }
+            return result;
+        }
+
+        void clear_level_profiles() const {
+            for (const auto &l : levels) l.profile = level_profile();
+        }
+#endif
     private:
         struct subcomm {
             MPI_Comm handle = MPI_COMM_NULL;
@@ -292,6 +318,10 @@ class amg {
         struct level {
             ptrdiff_t nrows, nnz;
             int active_procs;
+#ifdef AMGCL_MPI_LEVEL_PROFILE
+            mutable level_profile profile;
+            ptrdiff_t local_rows = 0;
+#endif
 
             std::shared_ptr<matrix>       A, P, R;
 
@@ -318,6 +348,10 @@ class amg {
                   f(Backend::create_vector(a->loc_rows(), bprm)),
                   u(Backend::create_vector(a->loc_rows(), bprm))
             {
+                AMGCL_MPI_LEVEL_SCOPE(profile.setup);
+#ifdef AMGCL_MPI_LEVEL_PROFILE
+                local_rows = a->loc_rows();
+#endif
                 const std::vector<ptrdiff_t> &rows = *a->row_partition();
                 active_procs = 0;
                 for(size_t i = 1; i < rows.size(); ++i)
@@ -353,6 +387,7 @@ class amg {
             std::shared_ptr<matrix> step_down(Coarsening &C, const Repartition &repart,
                     const params &prm, const backend_params &bprm)
             {
+                AMGCL_MPI_LEVEL_SCOPE(profile.coarsen);
                 AMGCL_TIC("transfer operators");
                 std::tie(P, R) = C.transfer_operators(*A);
 
@@ -408,6 +443,10 @@ class amg {
                     const backend_params &bprm
                     )
             {
+                AMGCL_MPI_LEVEL_SCOPE(profile.rebuild);
+#ifdef AMGCL_MPI_LEVEL_PROFILE
+                local_rows = A->loc_rows();
+#endif
                 // The coarse operator is not sorted by the matrix product,
                 // and some smoothers (e.g. ILU) rely on the sorted rows.
                 sort_rows(*A);
@@ -571,6 +610,7 @@ class amg {
         template <class Vec1, class Vec2>
         void pre_relax(const level &lvl, const Vec1 &rhs, Vec2 &x, bool zero_guess) const
         {
+            AMGCL_MPI_LEVEL_SCOPE(lvl.profile.pre);
             size_t i = 0;
             if (zero_guess) {
                 if (prm.npre) {
@@ -623,11 +663,13 @@ class amg {
                     if (zero_guess) backend::clear(x);
 
                     AMGCL_TIC("direct solver");
+                    AMGCL_MPI_LEVEL_SCOPE(lvl->profile.direct);
                     (*lvl->solve)(rhs, x);
                     AMGCL_TOC("direct solver");
                 } else {
                     AMGCL_TIC("relax");
                     pre_relax(*lvl, rhs, x, zero_guess);
+                    AMGCL_MPI_LEVEL_SCOPE(lvl->profile.post);
                     for (size_t i = 0; i < prm.npost; ++i) lvl->relax->apply_post(*lvl->A, rhs, x, *lvl->t);
                     AMGCL_TOC("relax");
                 }
@@ -637,23 +679,32 @@ class amg {
                     const bool x_is_zero = zero_guess && j == 0 && prm.npre == 0;
 
                     if (x_is_zero) {
+                        AMGCL_MPI_LEVEL_SCOPE(lvl->profile.restriction);
                         restrict_rhs(*lvl, rhs, *nxt->f);
                     } else {
                         AMGCL_TIC("relax");
                         pre_relax(*lvl, rhs, x, zero_guess && j == 0);
                         AMGCL_TOC("relax");
 
-                        backend::residual(rhs, *lvl->A, x, *lvl->t);
+                        {
+                            AMGCL_MPI_LEVEL_SCOPE(lvl->profile.residual);
+                            backend::residual(rhs, *lvl->A, x, *lvl->t);
+                        }
+                        AMGCL_MPI_LEVEL_SCOPE(lvl->profile.restriction);
 
                         backend::spmv(math::identity<scalar_type>(), *lvl->R, *lvl->t, math::zero<scalar_type>(), *nxt->f);
                     }
 
                     coarse_correction(nxt, kappa);
 
-                    backend::spmv(math::identity<scalar_type>(), *lvl->P, *nxt->u,
-                            x_is_zero ? math::zero<scalar_type>() : math::identity<scalar_type>(), x);
+                    {
+                        AMGCL_MPI_LEVEL_SCOPE(lvl->profile.prolongation);
+                        backend::spmv(math::identity<scalar_type>(), *lvl->P, *nxt->u,
+                                x_is_zero ? math::zero<scalar_type>() : math::identity<scalar_type>(), x);
+                    }
 
                     AMGCL_TIC("relax");
+                    AMGCL_MPI_LEVEL_SCOPE(lvl->profile.post);
                     for(size_t i = 0; i < prm.npost; ++i)
                         lvl->relax->apply_post(*lvl->A, rhs, x, *lvl->t);
                     AMGCL_TOC("relax");
@@ -703,4 +754,5 @@ std::ostream& operator<<(std::ostream &os, const amg<B, C, R, D, I> &a)
 } // namespace mpi
 } // namespace amgcl
 
+#undef AMGCL_MPI_LEVEL_SCOPE
 #endif

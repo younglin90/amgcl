@@ -1,0 +1,130 @@
+"""Same-host Linux regression checks for pressure_single and mpi_pressure_modes."""
+import argparse
+import json
+import math
+import os
+import platform
+from pathlib import Path
+import statistics
+import subprocess
+import sys
+
+# A fresh supervisor per rank avoids cumulative high-water marks across launches.
+MEASURE = """
+import resource, subprocess, sys
+p = subprocess.run(sys.argv[1:])
+print('AMGCL_RSS_KIB', resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss, file=sys.stderr)
+sys.exit(p.returncode)
+"""
+median = statistics.median
+
+
+def parse(stdout, stderr, ranks):
+    rss = [int(s.split()[1]) for s in stderr.splitlines() if s.startswith("AMGCL_RSS_KIB ")]
+    if len(rss) != max(1, ranks) or min(rss) <= 0:
+        raise ValueError("missing or invalid per-process RSS")
+    samples = []
+    for i, line in enumerate(stdout.strip().splitlines()):
+        row = line.rsplit(None, 7) if ranks else line.split()
+        if ranks:
+            if len(row) != 8 or row[1] != "1":
+                raise ValueError("expected MPI adaptive pressure output")
+            it, residual, seconds = row[2:5]
+        else:
+            if len(row) != 5 or int(row[0]) != i:
+                raise ValueError("expected pressure_single output")
+            it, residual, seconds = row[1:4]
+        it, residual, seconds = int(it), float(residual), float(seconds)
+        if not (0 < it <= 300 and 0 <= residual <= 1e-8):
+            raise ValueError(f"invalid solve: iterations={it}, true residual={residual}")
+        if not (math.isfinite(seconds) and seconds > 0):
+            raise ValueError("invalid elapsed time")
+        samples.append(dict(iterations=it, residual=residual, seconds=seconds))
+    if len(samples) != (1 if ranks else 3):
+        raise ValueError("incomplete solve output")
+    return dict(samples=samples, rss_kib=max(rss),
+                seconds=median(s["seconds"] for s in samples),
+                iterations=max(s["iterations"] for s in samples))
+
+
+def compare(pairs):
+    if len(pairs) < 6:
+        raise ValueError("at least six pairs required")
+    before, after = zip(*pairs)
+    summary = {}
+    failures = []
+    for key in ("iterations", "seconds", "rss_kib"):
+        a, b = (median(x[key] for x in group) for group in (before, after))
+        summary[key] = {"base": a, "candidate": b}
+        if key == "iterations" and b - a > max(2, .05 * a):
+            failures.append(key)
+        if key == "rss_kib" and b - a > max(4096, .15 * a):
+            failures.append(key)
+    ratios = [b["seconds"] / a["seconds"] for a, b in pairs]
+    ratio = median(ratios)
+    spread = median(abs(x - ratio) for x in ratios) / ratio
+    slow = sum(x > 1.20 for x in ratios)
+    if spread > .15 or min(summary["seconds"].values()) < .05:
+        timing = "inconclusive"
+    elif ratio > 1.20 and slow >= math.ceil(.8 * len(pairs)):
+        timing = "regression"
+        failures.append("seconds")
+    elif ratio > 1.20 or summary["seconds"]["candidate"] > 1.20 * summary["seconds"]["base"]:
+        timing = "inconclusive"
+    else:
+        timing = "within_budget"
+    summary.update(timing=timing, median_ratio=ratio, relative_mad=spread,
+                   slow_pairs=slow, failures=failures)
+    return summary
+
+
+def run(binary, matrix, ranks):
+    cmd = [sys.executable, "-c", MEASURE, str(binary.resolve()), str(matrix.resolve())]
+    if ranks:
+        cmd = ["mpiexec", "--bind-to", "none", "-n", str(ranks)] + cmd + ["1"]
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+    if p.returncode:
+        raise RuntimeError(f"{binary} failed ({p.returncode}): {p.stdout[-500:]} {p.stderr[-500:]}")
+    return parse(p.stdout, p.stderr, ranks)
+
+
+def main():
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("base", type=Path)
+    cli.add_argument("candidate", type=Path)
+    cli.add_argument("matrix", type=Path)
+    cli.add_argument("report", type=Path)
+    cli.add_argument("--ranks", type=int, default=0, help="0 for pressure_single")
+    cli.add_argument("--blocks", type=int, default=3, help="number of ABBA blocks")
+    args = cli.parse_args()
+    if args.ranks < 0 or args.blocks < 3 or not sys.platform.startswith("linux"):
+        cli.error("requires Linux, nonnegative ranks and at least three blocks")
+    os.environ.update(OMP_NUM_THREADS="1", OMP_DYNAMIC="FALSE", OMP_WAIT_POLICY="PASSIVE",
+                      OPENBLAS_NUM_THREADS="1", UCX_VFS_ENABLE="n")
+    report = dict(matrix=str(args.matrix), ranks=args.ranks, host=platform.platform(),
+                  affinity=sorted(os.sched_getaffinity(0)), omp_threads=1,
+                  base=os.getenv("BASE_SHA"), candidate=os.getenv("GITHUB_SHA"),
+                  warmup=[], pairs=[])
+    try:
+        for exe in (args.base, args.candidate):
+            report["warmup"].append(run(exe, args.matrix, args.ranks))
+        for _ in range(args.blocks):
+            for order in ((0, 1), (1, 0)):
+                pair = [None, None]
+                for i in order:
+                    pair[i] = run((args.base, args.candidate)[i], args.matrix, args.ranks)
+                report["pairs"].append(pair)
+        summary = report["summary"] = compare(report["pairs"])
+        print(json.dumps(summary, sort_keys=True))
+        if summary["timing"] == "inconclusive":
+            print("::warning::Timing inconclusive. Inspect raw paired samples.")
+        return int(bool(summary["failures"]))
+    except (ValueError, OSError, RuntimeError, subprocess.TimeoutExpired) as e:
+        report["error"] = str(e)
+        raise
+    finally:
+        args.report.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
+
+
+if __name__ == "__main__":
+    sys.exit(main())
