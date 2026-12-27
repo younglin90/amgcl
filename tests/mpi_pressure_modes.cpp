@@ -10,6 +10,8 @@
 #include <amgcl/solver/cg.hpp>
 #include <iostream>
 #include <cstdlib>
+#include <ctime>
+#include <string>
 #include <cmath>
 #include <limits>
 #include <amgcl/io/mm.hpp>
@@ -26,9 +28,14 @@ int main(int argc, char **argv) {
     typedef amgcl::solver::cg<B,mpi::inner_product> CG;
     mpi::init init(&argc,&argv);
     mpi::communicator comm(MPI_COMM_WORLD);
-    if(argc<3 || argc>4) return 2;
-    int repeat=argc==4 ? std::atoi(argv[3]) : 1;
-    if(repeat<1) return 2;
+    if(argc<3 || argc>5) return 2;
+    const bool paired = argc==5 && std::string(argv[4])=="paired";
+#ifdef AMGCL_REFERENCE_ILU
+    if (paired) return 2;
+#endif
+    if(argc==5 && !paired) return 2;
+    int repeat=argc>=4 ? std::atoi(argv[3]) : 1;
+    if(repeat<1 || (paired && (repeat%4 || !std::atoi(argv[2])))) return 2;
     std::vector<ptrdiff_t> ptr,col;
     std::vector<double> val;
     amgcl::io::mm_reader mm(argv[1]);
@@ -42,7 +49,10 @@ int main(int argc, char **argv) {
         for(auto j=ptr[i];j<ptr[i+1];++j) rhs[i]+=val[j]*exact[col[j]];
     for(int run=0;run<repeat;++run) {
 
+        // In paired mode use ABBA to reduce sensitivity to host drift.
+        const bool use_policy = !paired || run%4==1 || run%4==2;
         MPI_Barrier(comm);
+        const auto cpu_start = paired ? std::clock() : std::clock_t();
         const double start=MPI_Wtime();
         std::vector<ptrdiff_t> order,inv;
 #ifndef AMGCL_LEGACY_PARTITION
@@ -80,6 +90,10 @@ int main(int argc, char **argv) {
         mpi::inner_product dot(comm);
         AMG::params p;
         p.coarse_enough=500;
+#ifndef AMGCL_REFERENCE_ILU
+        if (use_policy && std::atoi(argv[2]))
+            p.repart = AMG::params::repart_params::pressure(comm.size, !order.empty());
+#endif
         p.relax.damping_iters=12;
         p.relax.adaptive_damping=std::atoi(argv[2])!=0;
         p.coarsening.estimate_spectral_radius=true;
@@ -89,13 +103,20 @@ int main(int argc, char **argv) {
         options.maxiter=300;
         CG cg(rows,options,B::params(),dot);
         auto ans=cg(P.system_matrix(),P,b,x);
-        double time=comm.reduce(MPI_MAX,MPI_Wtime()-start);
+        const double elapsed = MPI_Wtime()-start;
+        const double cpu = paired ? comm.reduce(MPI_SUM,
+                double(std::clock()-cpu_start)/CLOCKS_PER_SEC) : 0;
+        double time=comm.reduce(MPI_MAX,elapsed);
         setup=comm.reduce(MPI_MAX,setup);
         be::residual(b,P.system_matrix(),x,r);
         double rel=std::sqrt(dot(r,r)/dot(b,b));
         auto edges=comm.reduce(MPI_SUM,cut);
         double prep=comm.reduce(MPI_MAX,partition);
-        if(!comm.rank) std::cout<<argv[1]<<" "<<argv[2]<<" "<<std::get<0>(ans)<<" "<<rel<<" "<<time<<" "<<setup<<" "<<prep<<" "<<edges<<std::endl;
+        if (!comm.rank) {
+            std::cout<<argv[1]<<" "<<argv[2]<<" "<<std::get<0>(ans)<<" "<<rel<<" "<<time<<" "<<setup<<" "<<prep<<" "<<edges;
+            if (paired) std::cout<<" "<<use_policy<<" "<<cpu/time;
+            std::cout<<std::endl;
+        }
         if(!(rel<=1e-8)) return 1;
     }
 }

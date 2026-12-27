@@ -33,17 +33,31 @@ int main(int argc, char **argv) {
         ptr.push_back(col.size());
     }
     mpi::inner_product dot(comm);
-    for(bool active : {false,true}) for(int target : {0,500}) {
+    auto pressure = AMG::params::repart_params::pressure(comm.size);
+    if (comm.size >= 8) {
+        auto reordered = AMG::params::repart_params::pressure(comm.size, true);
+        AMG::params defaults;
+        if (reordered.target_rows != defaults.repart.target_rows ||
+                reordered.min_per_proc != defaults.repart.min_per_proc) return 6;
+    }
+    if (comm.size < 4) {
+        AMG::params defaults;
+        if (pressure.min_per_proc != defaults.repart.min_per_proc ||
+                pressure.target_rows != defaults.repart.target_rows) return 4;
+    } else if (pressure.target_rows <= pressure.min_per_proc) return 5;
+
+    for(bool active : {false,true}) for(int target : {0,500,-1}) {
         AMG::params p;
         p.coarse_enough=32;
         p.repart.min_per_proc=1500;
         p.repart.target_rows=target;
+        if (target < 0) p.repart = pressure;
         p.active_communicators=active;
         AMG P(comm,std::tie(rows,ptr,col,val),p);
         const auto &A=P.system_matrix();
         // Inspect the mapping directly. Even the small 3-rank CTest case
         // must move the full domain to one leader without dropping rows.
-        if (comm.size > 1 && comm.size <= 8 && N % comm.size == 0) {
+        if ((target >= 0 || comm.size >= 4) && comm.size > 1 && comm.size <= 8 && N % comm.size == 0) {
             mpi::partition::merge<B> merge(p.repart);
             auto map = merge(A);
             const auto &part = *map->col_partition();

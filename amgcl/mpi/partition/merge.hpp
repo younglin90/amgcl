@@ -68,6 +68,22 @@ struct merge {
         /// Select leaders by row count instead of a fixed number of ranks.
         ptrdiff_t target_rows;
 
+        /// Coarse-grid policy for scalar pressure systems. Apply before
+        /// user overrides, leaving generic AMG and small teams unchanged.
+        static params pressure(int ranks, bool reordered = false) {
+            params p;
+            // A successful pressure reordering already removed at least half
+            // the cut. Avoid a second aggressive redistribution on wide teams.
+            if (ranks >= 8 && reordered) return p;
+            if (ranks >= 4) {
+                // Trade small halo exchanges for larger local ILU blocks.
+                // Count rows globally when choosing the number of leaders.
+                p.min_per_proc = 1400;
+                p.target_rows = ranks >= 8 ? 2048 : 4096;
+            }
+            return p;
+        }
+
         params() :
             enable(true), min_per_proc(200), shrink_ratio(8), target_rows(0)
         {}
