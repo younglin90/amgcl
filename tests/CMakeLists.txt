@@ -65,6 +65,7 @@ add_amgcl_test(test_ilu0_setup        test_ilu0_setup.cpp)
 add_amgcl_test(test_complex_krylov    test_complex_krylov.cpp)
 add_amgcl_test(test_sparse_products   test_sparse_products.cpp)
 add_amgcl_test(test_smoothed_aggr_emin test_smoothed_aggr_emin.cpp)
+add_amgcl_test(test_initial_guess     test_initial_guess.cpp)
 
 # The macro is defined for this target only; all other tests use the default path.
 add_amgcl_test(test_deterministic_reductions test_deterministic_reductions.cpp)
@@ -179,7 +180,7 @@ if (TARGET mpi_target)
         "OMPI_MCA_rmaps_base_oversubscribe=1"
         "PRTE_MCA_rmaps_default_mapping_policy=:oversubscribe"
         )
-    foreach(name spmv rebuild krylov coarsening direct preconditioners)
+    foreach(name spmv rebuild krylov coarsening direct preconditioners initial_guess)
         add_executable(test_mpi_${name} test_mpi_${name}.cpp)
         target_link_libraries(test_mpi_${name} amgcl mpi_target)
         foreach(np 1 3)
