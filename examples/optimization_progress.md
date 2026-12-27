@@ -44,7 +44,7 @@ does not count as a pass.
 | 35 | MPI and OpenMP tuning | In progress | cfd1, four workers, forward/reverse 1x4, 2x2 and 4x1. See mpi_transport.md. |
 | 36 | OpenMP team reuse | In progress | Single and eight RHS measured at 1/2/3/4/8 threads, all converged in 40 sweeps. See host_batch.md. |
 | 37 | Triangular solve scheduling | In progress | Independent residue classes reduced barrier cost on structured factors. Validated against serial substitution. Serial sometimes faster. |
-| 38 | Small-level serial dispatch | In progress | 2048-row scalar schedule used one worker for 1/2/3/4/8 requested. Hierarchy tuning pending. |
+| 38 | Small-level serial dispatch | In progress | 2048-row scalar schedule used one worker for 1/2/3/4/8 requested. An optional session-wide cap reduced multi-worker regions from 1758 to 9 on the 128 by 128 vortex. See cfd_sequence.md. Hardware-specific crossover pending. |
 | 39 | SIMD | In progress | Interleaved SIMD lanes, eight RHS. Single-vector CSR and SIMD SELL tested in 24 CG solves. See pressure_cache.md. |
 | 40 | Thread load balancing | In progress | Weighted partition tested including dynamic teams. Mixed timings on three large matrices. See pressure_cache.md. |
 | 41 | Shared memory halo | In progress | Opt-in shared windows, MPI fallback, 1/2/4/8 passed. Multi-node untested. |
@@ -66,7 +66,7 @@ does not count as a pass.
 | 57 | Coupled flow systems | In progress | Manufactured three-variable flow, 6912 DOF, four preconditioners passed. Pivoted solves also passed on ex40 and Goodwin_127 with manufactured loads. See coupled_flow.md and nonsymmetric_direct.md. |
 | 58 | Million to ten-million row systems | In progress | 1M and 10M numerical tests passed. See mpi_transport.md for timing limits. |
 | 59 | Multi-node 16/32/64 ranks | In progress | Placement validation and 2-rank smoke passed. Single-host rejected in full mode. 16/32/64 ranks on distinct hosts pending. |
-| 60 | CI regression checks | In progress | All five hosted jobs and pressure checks passed on 9efb4a3 and a25e72d. Five CI jobs and the baseline pressure regression passed on 9721ffe. See cfd_sequence.md for new vortex checks. |
+| 60 | CI regression checks | In progress | All five hosted jobs and pressure checks passed on 9efb4a3 and a25e72d. Five CI jobs and the baseline pressure regression passed on 9721ffe. All five CI jobs and the pressure regression also passed on a1192ef. |
 
 ## Reproduction and outstanding checks
 

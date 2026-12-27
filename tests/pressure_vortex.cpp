@@ -1,5 +1,6 @@
 // Periodic staggered-grid Taylor-Green projection with a uniform drift.
 // Arguments are cells per side, time steps and pressure history length.
+// An optional fourth argument sets the session rows per OpenMP thread.
 #include <amgcl/solver/cfd_session.hpp>
 #include <chrono>
 #include <cmath>
@@ -8,7 +9,7 @@
 #include <cstdlib>
 
 int main(int argc,char **argv) {
-    if(argc!=4) return 2;
+    if(argc!=4 && argc!=5) return 2;
     const int n=std::atoi(argv[1]), steps=std::atoi(argv[2]), hist=std::atoi(argv[3]);
     if(n<16 || n>8192 || steps<1 || hist<0 || hist>8) return 2;
     using V=std::vector<double>;
@@ -41,6 +42,11 @@ int main(int argc,char **argv) {
     S::params cfg;
     cfg.constant_nullspace=true;
     cfg.history=hist;
+    if(argc==5) {
+        const int grain=std::atoi(argv[4]);
+        if(grain<0) return 2;
+        cfg.session_rows_per_thread=grain;
+    }
     unsigned long long iterations=0;
     double worst=0,div=0;
     using Clock=std::chrono::steady_clock;

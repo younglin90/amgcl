@@ -169,3 +169,39 @@ history 3 had the lowest observed median in this sweep. The history
 feature predates these revisions. This test adds a physical trajectory
 with feedback from prior steps, but does not validate a production case
 or a time-dependent matrix.
+
+## Limiting OpenMP teams across a session
+
+Set params.session_rows_per_thread to a positive row count to limit
+OpenMP work during set_matrix and solve, including history projection,
+Krylov vector operations and preconditioner setup. For example, 65536
+uses at most one thread below 131072 rows and two at 131072 rows.
+The limit is floor(rows / grain), bounded below by one and above by the
+caller's current maximum. The default zero keeps the original behavior.
+The independent rows_per_thread setting still applies within AMG levels.
+The session restores the calling task's previous limit on exit, including
+exceptions. This option has no effect in builds without OpenMP.
+
+The earlier per-level control left many short parallel regions in the
+outer solver. A separate GCC runtime probe counted GOMP_parallel calls
+requesting multiple workers, including work outside the timed solver.
+With history length three, four requested threads and passive waiting,
+the 64 by 64 case had 558 such calls and the 128 by 128 case had 1758.
+Limiting the session reduced both counts to nine. These are requests
+for parallel regions, not counts of operating system thread creations.
+
+Run pressure_vortex 64 8 3 0 and pressure_vortex 64 8 3 65536 to
+compare. Timings below exclude the probe. GCC -O2 with OMP_NUM_THREADS=4,
+OMP_WAIT_POLICY=PASSIVE and the same four logical CPUs, three ABBA
+blocks per row. Each median covers six integrations including setup.
+
+| Side | Steps | Total iterations both | Default s | Limited s | Default range s | Limited range s |
+|---:|---:|---:|---:|---:|---:|---:|
+| 64 | 8 | 25 | 0.1497 | 0.0335 | 0.113–0.182 | 0.024–0.083 |
+| 128 | 16 | 54 | 0.6942 | 0.2604 | 0.502–1.205 | 0.155–0.359 |
+
+An additional 48 integrations covered one and four requested threads,
+64, 128 and 256 cells per side, with history lengths zero and three.
+Counts matched in each comparison. Residual, divergence and velocity
+checks passed. Single-thread timings varied even when both modes used
+identical team sizes. This shared VM cannot establish a universal crossover.

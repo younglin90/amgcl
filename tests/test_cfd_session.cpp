@@ -17,11 +17,26 @@ int main(int argc,char **argv) {
         V v{1,-1,-1,1};
         A K(2,2,p,c,v);
         S::params q; q.adaptive_damping=true; q.constant_nullspace=true;
+        q.session_rows_per_thread=4096;
+#ifdef _OPENMP
+        const int original=omp_get_max_threads();
+#endif
         S solve(K,q);
+#ifdef _OPENMP
+        check(omp_get_max_threads()==original);
+#endif
         check(solve.solve({1,-1},x).converged && std::abs(x[0]-.5)<1e-10);
         bool caught=false;
         try { solve.solve({1,0},x); } catch(const std::runtime_error&) { caught=true; }
         check(caught);
+#ifdef _OPENMP
+        check(omp_get_max_threads()==original);
+#endif
+        check(solve.set_matrix(K)==S::reused);
+        check(solve.solve({0,0},x).converged);
+#ifdef _OPENMP
+        check(omp_get_max_threads()==original);
+#endif
         K.val[0]=2; K.val[3]=4; K.val[1]=0.2;
         q.constant_nullspace=false; q.spd=false; q.equilibrate=true;
         q.algorithm=S::flexible; q.shift=1e-6;

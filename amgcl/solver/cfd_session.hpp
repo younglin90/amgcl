@@ -1,6 +1,9 @@
 #ifndef AMGCL_SOLVER_CFD_SESSION_HPP
 #define AMGCL_SOLVER_CFD_SESSION_HPP
 #include <algorithm>
+#ifdef _OPENMP
+#  include <omp.h>
+#endif
 #include <cmath>
 #include <cstdint>
 #include <deque>
@@ -34,6 +37,8 @@ public:
         double reuse_threshold = 0;
         size_t partial_rows = 0;
         bool retain_history = false;
+        // Opt in to limiting setup and outer Krylov work as well as AMG.
+        unsigned session_rows_per_thread = 0;
     };
     struct result {
         unsigned iterations = 0, replacements = 0;
@@ -57,6 +62,9 @@ public:
 
     // Transfer operators are only reused on a matching sparsity pattern.
     update set_matrix(const pressure::matrix &A) {
+#ifdef _OPENMP
+        session_team team(n,cfg.session_rows_per_thread);
+#endif
         precondition(A.nrows==n && A.ncols==n && A.ptr && A.ptr[0]==0 &&
                 size_t(A.ptr[n])==A.nnz, "invalid CSR shape");
         bool same=op && op->nnz==A.nnz && std::equal(A.ptr,A.ptr+n+1,op->ptr);
@@ -159,6 +167,9 @@ public:
     }
 
     result solve(const vector &b, vector &x) {
+#ifdef _OPENMP
+        session_team team(n,cfg.session_rows_per_thread);
+#endif
         precondition(pc && b.size()==n && &b!=&x,"invalid CFD session RHS");
         const double norm=detail::scaled_norm(b);
         precondition(std::isfinite(norm),"nonfinite RHS norm");
@@ -263,6 +274,24 @@ public:
                     ? backend::bytes(*anchor) : 0);
     }
 private:
+#ifdef _OPENMP
+    // Restore the calling task's team limit on normal and exceptional exits.
+    struct session_team {
+        int previous = 0;
+        session_team(size_t rows, unsigned grain) {
+            if (!grain) return;
+            const int limit = omp_get_max_threads();
+            const size_t workers = (std::max)(size_t(1), rows / grain);
+            if (workers < static_cast<size_t>(limit)) {
+                previous = limit;
+                omp_set_num_threads(static_cast<int>(workers));
+            }
+        }
+        ~session_team() { if (previous) omp_set_num_threads(previous); }
+        session_team(const session_team&) = delete;
+        session_team& operator=(const session_team&) = delete;
+    };
+#endif
     params cfg;
     size_t n;
     std::shared_ptr<matrix> op, anchor;
