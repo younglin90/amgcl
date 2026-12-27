@@ -171,7 +171,7 @@ void check(double tol) {
     for(bool lower : {true, false}) {
         std::vector<pattern> problems;
         problems.push_back(grid(32, 24, 24, lower)); // blocks of rows
-        problems.push_back(grid(37, 25, 21, lower)); // the last one is incomplete
+        problems.push_back(grid(37, 25, 21, lower)); // blocks of different size
         problems.push_back(grid(2000, 9, 3, lower)); // few blocks in a level
         problems.push_back(scattered(3000, lower));
         for(int n : {1, 2, 9, 33}) problems.push_back(scattered(n, lower));
@@ -212,6 +212,10 @@ BOOST_AUTO_TEST_CASE(storage) {
 
         for(int ntasks : {1, 3, 4}) {
             detail::level_schedule levels(A, true, ntasks);
+            if (n == 3000)
+                BOOST_CHECK(!levels.has_blocks());
+            else if (ntasks == 1)
+                BOOST_CHECK(levels.has_blocks());
 
             std::vector<ptrdiff_t> level(n, -1), lane(n, -1), step(n, -1);
             ptrdiff_t lanes = 0, full = 0;

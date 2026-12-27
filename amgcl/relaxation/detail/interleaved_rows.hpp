@@ -86,8 +86,9 @@ class interleaved_rows {
         };
 
         /**
-         * The matrix rows of the similar size are put together, unless they are
-         * in the blocks already. size(i) returns the size of the i-th row.
+         * The blocks with the same number of rows are put together, as well as
+         * the single rows of similar size. size(i) returns the size of the i-th
+         * row.
          */
         template <class RowSize>
         interleaved_rows(const level_schedule &levels, int task, int ntasks, RowSize &&size) {
@@ -95,11 +96,9 @@ class interleaved_rows {
                 ptrdiff_t beg, rows, size;
 
                 bool operator<(const block &b) const {
-                    return size < b.size || (size == b.size && beg < b.beg);
+                    return std::tie(rows, size, beg) < std::tie(b.rows, b.size, b.beg);
                 }
             };
-
-            const bool scattered = levels.block_size() == 1;
 
             std::vector<group> grp;
             std::vector<Index> fst;
@@ -115,18 +114,16 @@ class interleaved_rows {
                 std::tie(pos, end) = levels.split(lev, task, ntasks);
 
                 blk.clear();
-                while(pos < end) {
+                for(; pos < end; ++pos) {
                     block b;
-                    std::tie(b.beg, b.rows) = levels.block_at(pos);
-                    b.size = scattered ? static_cast<ptrdiff_t>(size(b.beg)) : 0;
+                    std::tie(b.beg, b.rows) = levels[pos];
+                    b.size = b.rows == 1 ? static_cast<ptrdiff_t>(size(b.beg)) : 0;
                     blk.push_back(b);
-                    pos += b.rows;
                 }
 
-                if (scattered && max_lanes > 1) std::sort(blk.begin(), blk.end());
+                if (max_lanes > 1) std::sort(blk.begin(), blk.end());
 
                 for(size_t i = 0, n = blk.size(); i < n; ) {
-                    // The last block of a matrix may have less rows
                     size_t m = 1;
                     while(m < max_lanes && i + m < n && blk[i + m].rows == blk[i].rows) ++m;
 
