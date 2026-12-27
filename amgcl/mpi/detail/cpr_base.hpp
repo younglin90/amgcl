@@ -233,16 +233,16 @@ class cpr_base {
         }
 
         /// Updates everything for the new values of the system matrix.
+        /** Returns false if the nonzero pattern has changed in any of the processes. */
         template <class Weights>
-        void rebuild(std::shared_ptr<matrix> K,
+        bool rebuild(std::shared_ptr<matrix> K,
                 const typename PPrecond::params &pprm,
                 const typename SPrecond::params &sprm,
                 int block_size, size_t active_rows,
                 const Weights &weights, const backend_params &bprm)
         {
-            comm.check(K->loc_rows() == static_cast<ptrdiff_t>(n) && pattern_hash(*K) == pattern,
-                    "CPR: the nonzero pattern of the matrix has changed, "
-                    "rebuild() is not possible. Create a new preconditioner.");
+            const int same = K->loc_rows() == static_cast<ptrdiff_t>(n) && pattern_hash(*K) == pattern;
+            if (!comm.reduce(MPI_MIN, same)) return false;
 
             AMGCL_TIC("rebuild");
             std::shared_ptr<build_matrix_p> fpp;
@@ -261,6 +261,8 @@ class cpr_base {
 
             Fpp = backend_type_p::copy_matrix(fpp, bprm);
             AMGCL_TOC("rebuild");
+
+            return true;
         }
 
     private:
