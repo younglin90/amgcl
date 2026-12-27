@@ -50,6 +50,7 @@ THE SOFTWARE.
 #include <amgcl/mpi/relaxation/as_preconditioner.hpp>
 #include <amgcl/mpi/distributed_matrix.hpp>
 #include <amgcl/mpi/util.hpp>
+#include <amgcl/mpi/detail/rebuild.hpp>
 
 namespace amgcl {
 namespace runtime {
@@ -168,6 +169,29 @@ class preconditioner {
                 default:
                     std::cerr << "rebuild is a noop unless the preconditioner is AMG" << std::endl;
                     return;
+            }
+        }
+
+        /// Rebuilds the preconditioner in place, if that is possible.
+        /**
+         * Returns false and changes nothing for the single-level relaxation,
+         * for AMG without allow_rebuild, and for the nested solvers with one of
+         * those as a preconditioner.
+         */
+        template <class Matrix>
+        bool try_rebuild(
+                const Matrix &A,
+                const backend_params &bprm = backend_params()
+                )
+        {
+            switch (_class) {
+                case precond_class::amg:
+                    return amgcl::detail::rebuild_in_place<AMG>::apply(
+                            *static_cast<AMG*>(handle), A, bprm);
+                case precond_class::nested:
+                    return static_cast<Nested*>(handle)->precond().try_rebuild(A, bprm);
+                default:
+                    return false;
             }
         }
 

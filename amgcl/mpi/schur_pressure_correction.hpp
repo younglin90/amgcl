@@ -32,7 +32,9 @@ THE SOFTWARE.
  */
 
 #include <algorithm>
+#include <cstdint>
 #include <memory>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -41,6 +43,7 @@ THE SOFTWARE.
 #include <amgcl/backend/detail/mixing.hpp>
 #include <amgcl/mpi/inner_product.hpp>
 #include <amgcl/mpi/distributed_matrix.hpp>
+#include <amgcl/mpi/detail/rebuild.hpp>
 
 namespace amgcl {
 namespace mpi {
@@ -218,15 +221,296 @@ class schur_pressure_correction {
         }
 
         void init(const backend_params &bprm) {
-            using std::tie;
-            using std::make_tuple;
-            using std::shared_ptr;
             using std::make_shared;
 
             amgcl::precondition(prm.type >= 1 && prm.type <= 3,
                     "Unsupported type of mpi::schur_pressure_correction");
             amgcl::precondition(prm.adjust_p >= 0 && prm.adjust_p <= 2,
                     "Unsupported adjust_p in mpi::schur_pressure_correction");
+
+            const ptrdiff_t n = K->loc_rows();
+            pattern = detail::pattern_hash(*K);
+
+            // Count pressure and flow variables.
+            AMGCL_TIC("count pressure/flow vars");
+            ptrdiff_t np, nu;
+            std::vector<ptrdiff_t> idx = unknowns(n, np, nu);
+            AMGCL_TOC("count pressure/flow vars");
+
+            std::shared_ptr<matrix> Kuu, Kpp;
+            std::tie(Kuu, Kpp) = split(idx, np, nu, bprm);
+
+            AMGCL_TIC("usolver")
+            U = make_shared<USolver>(comm, Kuu, prm.usolver, bprm);
+            AMGCL_TOC("usolver")
+            AMGCL_TIC("psolver")
+            P = make_shared<PSolver>(comm, Kpp, prm.psolver, bprm);
+            AMGCL_TOC("psolver")
+
+            AMGCL_TIC("other");
+            rhs_u = backend_type::create_vector(nu, bprm);
+            rhs_p = backend_type::create_vector(np, bprm);
+
+            u = backend_type::create_vector(nu, bprm);
+            p = backend_type::create_vector(np, bprm);
+
+            tmp = backend_type::create_vector(nu, bprm);
+
+            // Scatter/Gather matrices
+            AMGCL_TIC("scatter/gather");
+            auto x2u = std::make_shared<build_matrix>();
+            auto x2p = std::make_shared<build_matrix>();
+            auto u2x = std::make_shared<build_matrix>();
+            auto p2x = std::make_shared<build_matrix>();
+
+            x2u->set_size(nu, n, true);
+            x2p->set_size(np, n, true);
+            u2x->set_size(n, nu, true);
+            p2x->set_size(n, np, true);
+
+            {
+                ptrdiff_t x2u_head = 0, x2u_idx = 0;
+                ptrdiff_t x2p_head = 0, x2p_idx = 0;
+                ptrdiff_t u2x_head = 0, u2x_idx = 0;
+                ptrdiff_t p2x_head = 0, p2x_idx = 0;
+
+                for(ptrdiff_t i = 0; i < n; ++i) {
+                    if (prm.pmask[i]) {
+                        x2p->ptr[++x2p_idx] = ++x2p_head;
+                        ++p2x_head;
+                    } else {
+                        x2u->ptr[++x2u_idx] = ++x2u_head;
+                        ++u2x_head;
+                    }
+
+                    p2x->ptr[++p2x_idx] = p2x_head;
+                    u2x->ptr[++u2x_idx] = u2x_head;
+                }
+            }
+
+            x2u->set_nonzeros();
+            x2p->set_nonzeros();
+            u2x->set_nonzeros();
+            p2x->set_nonzeros();
+
+            {
+                ptrdiff_t x2u_head = 0;
+                ptrdiff_t x2p_head = 0;
+                ptrdiff_t u2x_head = 0;
+                ptrdiff_t p2x_head = 0;
+
+                for(ptrdiff_t i = 0; i < n; ++i) {
+                    ptrdiff_t j = idx[i];
+
+                    if (prm.pmask[i]) {
+                        x2p->col[x2p_head] = i;
+                        x2p->val[x2p_head] = math::identity<value_type>();
+                        ++x2p_head;
+
+                        p2x->col[p2x_head] = j;
+                        p2x->val[p2x_head] = math::identity<value_type>();
+                        ++p2x_head;
+                    } else {
+                        x2u->col[x2u_head] = i;
+                        x2u->val[x2u_head] = math::identity<value_type>();
+                        ++x2u_head;
+
+                        u2x->col[u2x_head] = j;
+                        u2x->val[u2x_head] = math::identity<value_type>();
+                        ++u2x_head;
+                    }
+                }
+            }
+
+            this->x2u = backend_type::copy_matrix(x2u, bprm);
+            this->x2p = backend_type::copy_matrix(x2p, bprm);
+            this->u2x = backend_type::copy_matrix(u2x, bprm);
+            this->p2x = backend_type::copy_matrix(p2x, bprm);
+            AMGCL_TOC("scatter/gather");
+        }
+
+        /// Rebuild the preconditioner for the new values of the system matrix.
+        /**
+         * Extracts the matrix subblocks again, and updates both of the nested
+         * solvers. AMG with allow_rebuild set reuses its transfer operators,
+         * and any other nested preconditioner is created anew.
+         *
+         * The nonzero pattern and the distribution of the matrix should not
+         * change. Otherwise std::runtime_error is thrown by each of the
+         * processes, and the preconditioner stays as it was.
+         */
+        template <class Matrix>
+        void rebuild(
+                const Matrix &A,
+                const backend_params &bprm = backend_params()
+                )
+        {
+            rebuild(std::make_shared<matrix>(comm, A, backend::rows(A)), bprm);
+        }
+
+        void rebuild(
+                std::shared_ptr<matrix> A,
+                const backend_params &bprm = backend_params()
+                )
+        {
+            comm.check(A->loc_rows() == K->loc_rows() && detail::pattern_hash(*A) == pattern,
+                    "schur_pressure_correction: the nonzero pattern of the matrix has changed, "
+                    "rebuild() is not possible. Create a new preconditioner.");
+
+            AMGCL_TIC("rebuild");
+            K = A;
+
+            ptrdiff_t np, nu;
+            std::vector<ptrdiff_t> idx = unknowns(K->loc_rows(), np, nu);
+
+            std::shared_ptr<matrix> Kuu, Kpp;
+            std::tie(Kuu, Kpp) = split(idx, np, nu, bprm);
+
+            AMGCL_TIC("usolver");
+            amgcl::detail::rebuild_or_create(U, Kuu, bprm, [&]() {
+                    return std::make_shared<USolver>(comm, Kuu, prm.usolver, bprm); });
+            AMGCL_TOC("usolver");
+            AMGCL_TIC("psolver");
+            amgcl::detail::rebuild_or_create(P, Kpp, bprm, [&]() {
+                    return std::make_shared<PSolver>(comm, Kpp, prm.psolver, bprm); });
+            AMGCL_TOC("psolver");
+            AMGCL_TOC("rebuild");
+        }
+
+        const USolver& usolver() const { return *U; }
+        const PSolver& psolver() const { return *P; }
+
+        std::shared_ptr<matrix> system_matrix_ptr() const {
+            return K;
+        }
+
+        const matrix& system_matrix() const {
+            return *K;
+        }
+
+        template <class Vec1, class Vec2>
+        void apply(const Vec1 &rhs, Vec2 &&x) const {
+            const auto one = math::identity<scalar_type>();
+            const auto zero = math::zero<scalar_type>();
+
+            AMGCL_TIC("split variables");
+            backend::spmv(one, *x2u, rhs, zero, *rhs_u);
+            backend::spmv(one, *x2p, rhs, zero, *rhs_p);
+            AMGCL_TOC("split variables");
+
+            if (prm.type == 1) {
+                // Ai u = rhs_u
+                AMGCL_TIC("solve U");
+                backend::clear(*u);
+                report("U1", (*U)(*rhs_u, *u));
+                AMGCL_TOC("solve U");
+
+                // rhs_p -= Kpu u
+                AMGCL_TIC("solve P");
+                backend::spmv(-one, *Kpu, *u, one, *rhs_p);
+
+                // S p = rhs_p
+                backend::clear(*p);
+                report("P", (*P)(*this, *rhs_p, *p));
+                AMGCL_TOC("solve P");
+
+                // rhs_u -= Kup p
+                AMGCL_TIC("Update U");
+                backend::spmv(-one, *Kup, *p, one, *rhs_u);
+
+                // Ai u = rhs_u
+                backend::clear(*u);
+                report("U2", (*U)(*rhs_u, *u));
+                AMGCL_TOC("Update U");
+            } else if (prm.type == 2) {
+                // S p = rhs_p
+                AMGCL_TIC("solve P");
+                backend::clear(*p);
+                report("P", (*P)(*this, *rhs_p, *p));
+                AMGCL_TOC("solve P");
+
+                // Ai u = fu - Kup p
+                AMGCL_TIC("solve U");
+                backend::spmv(-one, *Kup, *p, one, *rhs_u);
+                backend::clear(*u);
+                report("U", (*U)(*rhs_u, *u));
+                AMGCL_TOC("solve U");
+            } else if (prm.type == 3) {
+                // Kuu u = rhs_u
+                AMGCL_TIC("solve U");
+                backend::clear(*u);
+                report("U", (*U)(*rhs_u, *u));
+                AMGCL_TOC("solve U");
+
+                // -S p = rhs_p
+                AMGCL_TIC("solve P");
+                backend::clear(*p);
+                report("P", (*P)(*this, *rhs_p, *p));
+                AMGCL_TOC("solve P");
+            }
+
+            AMGCL_TIC("merge variables");
+            backend::spmv(one, *u2x, *u, zero, x);
+            backend::spmv(prm.type == 3 ? -one : one, *p2x, *p, one, x);
+            AMGCL_TOC("merge variables");
+        }
+
+        template <class Alpha, class Vec1, class Beta, class Vec2>
+        void spmv(Alpha alpha, const Vec1 &x, Beta beta, Vec2 &y) const {
+            const auto one = math::identity<scalar_type>();
+            const auto zero = math::zero<scalar_type>();
+
+            // y = beta y + alpha S x, where S = Kpp - Kpu Kuu^-1 Kup
+            AMGCL_TIC("matrix-free spmv");
+            if (prm.adjust_p == 1) {
+                backend::spmv(alpha, P->system_matrix(), x, beta, y);
+                backend::vmul(alpha, *Ld, x, one, y);
+            } else if (prm.adjust_p == 2) {
+                backend::spmv(alpha, *Lm, x, beta, y);
+            } else {
+                backend::spmv(alpha, P->system_matrix(), x, beta, y);
+            }
+
+            backend::spmv(one, *Kup, x, zero, *tmp);
+
+            if (prm.approx_schur) {
+                backend::vmul(one, *M, *tmp, zero, *u);
+            } else {
+                backend::clear(*u);
+                (*U)(*tmp, *u);
+            }
+            backend::spmv(-alpha, *Kpu, *u, one, y);
+            AMGCL_TOC("matrix-free spmv");
+        }
+    private:
+        typedef comm_pattern<backend_type> CommPattern;
+        communicator comm;
+        std::uint64_t pattern;
+
+        std::shared_ptr<bmatrix>  x2p, x2u, p2x, u2x;
+        std::shared_ptr<matrix> K, Kpu, Kup, Lm;
+        std::shared_ptr<vector>  rhs_u, rhs_p, u, p, tmp;
+        std::shared_ptr<typename backend_type::matrix_diagonal> M, Ld;
+
+        std::shared_ptr<USolver> U;
+        std::shared_ptr<PSolver> P;
+
+        // Numbers of the unknowns in the corresponding (flow or pressure) block.
+        std::vector<ptrdiff_t> unknowns(ptrdiff_t n, ptrdiff_t &np, ptrdiff_t &nu) const {
+            std::vector<ptrdiff_t> idx(n);
+            np = nu = 0;
+            for(ptrdiff_t i = 0; i < n; ++i)
+                idx[i] = (prm.pmask[i] ? np++ : nu++);
+            return idx;
+        }
+
+        // Splits the system matrix K into the subblocks and moves it to the
+        // backend. Stores everything that depends on the values of the matrix
+        // except for the nested solvers, and returns the matrices for those.
+        std::tuple<std::shared_ptr<matrix>, std::shared_ptr<matrix>>
+        split(const std::vector<ptrdiff_t> &idx, ptrdiff_t np, ptrdiff_t nu, const backend_params &bprm)
+        {
+            using std::make_shared;
 
             auto _K_loc = K->local();
             auto _K_rem = K->remote();
@@ -235,15 +519,6 @@ class schur_pressure_correction {
             build_matrix &K_rem = *_K_rem;
 
             ptrdiff_t n = K->loc_rows();
-
-            // Count pressure and flow variables.
-            AMGCL_TIC("count pressure/flow vars");
-            std::vector<ptrdiff_t> idx(n);
-            ptrdiff_t np = 0, nu = 0;
-
-            for(ptrdiff_t i = 0; i < n; ++i)
-                idx[i] = (prm.pmask[i] ? np++ : nu++);
-            AMGCL_TOC("count pressure/flow vars");
 
             AMGCL_TIC("setup communication");
             // We know what points each of our neighbors needs from us;
@@ -486,211 +761,11 @@ class schur_pressure_correction {
             Kpu->move_to_backend(bprm);
             Kup->move_to_backend(bprm);
 
-            AMGCL_TIC("usolver")
-            U = make_shared<USolver>(comm, Kuu, prm.usolver, bprm);
-            AMGCL_TOC("usolver")
-            AMGCL_TIC("psolver")
-            P = make_shared<PSolver>(comm, Kpp, prm.psolver, bprm);
-            AMGCL_TOC("psolver")
-
-            AMGCL_TIC("other");
-            rhs_u = backend_type::create_vector(nu, bprm);
-            rhs_p = backend_type::create_vector(np, bprm);
-
-            u = backend_type::create_vector(nu, bprm);
-            p = backend_type::create_vector(np, bprm);
-
-            tmp = backend_type::create_vector(nu, bprm);
-
             if (prm.approx_schur)
                 M = backend_type::copy_vector(Kuu_dia, bprm);
 
-            // Scatter/Gather matrices
-            AMGCL_TIC("scatter/gather");
-            auto x2u = std::make_shared<build_matrix>();
-            auto x2p = std::make_shared<build_matrix>();
-            auto u2x = std::make_shared<build_matrix>();
-            auto p2x = std::make_shared<build_matrix>();
-
-            x2u->set_size(nu, n, true);
-            x2p->set_size(np, n, true);
-            u2x->set_size(n, nu, true);
-            p2x->set_size(n, np, true);
-
-            {
-                ptrdiff_t x2u_head = 0, x2u_idx = 0;
-                ptrdiff_t x2p_head = 0, x2p_idx = 0;
-                ptrdiff_t u2x_head = 0, u2x_idx = 0;
-                ptrdiff_t p2x_head = 0, p2x_idx = 0;
-
-                for(ptrdiff_t i = 0; i < n; ++i) {
-                    if (prm.pmask[i]) {
-                        x2p->ptr[++x2p_idx] = ++x2p_head;
-                        ++p2x_head;
-                    } else {
-                        x2u->ptr[++x2u_idx] = ++x2u_head;
-                        ++u2x_head;
-                    }
-
-                    p2x->ptr[++p2x_idx] = p2x_head;
-                    u2x->ptr[++u2x_idx] = u2x_head;
-                }
-            }
-
-            x2u->set_nonzeros();
-            x2p->set_nonzeros();
-            u2x->set_nonzeros();
-            p2x->set_nonzeros();
-
-            {
-                ptrdiff_t x2u_head = 0;
-                ptrdiff_t x2p_head = 0;
-                ptrdiff_t u2x_head = 0;
-                ptrdiff_t p2x_head = 0;
-
-                for(ptrdiff_t i = 0; i < n; ++i) {
-                    ptrdiff_t j = idx[i];
-
-                    if (prm.pmask[i]) {
-                        x2p->col[x2p_head] = i;
-                        x2p->val[x2p_head] = math::identity<value_type>();
-                        ++x2p_head;
-
-                        p2x->col[p2x_head] = j;
-                        p2x->val[p2x_head] = math::identity<value_type>();
-                        ++p2x_head;
-                    } else {
-                        x2u->col[x2u_head] = i;
-                        x2u->val[x2u_head] = math::identity<value_type>();
-                        ++x2u_head;
-
-                        u2x->col[u2x_head] = j;
-                        u2x->val[u2x_head] = math::identity<value_type>();
-                        ++u2x_head;
-                    }
-                }
-            }
-
-            this->x2u = backend_type::copy_matrix(x2u, bprm);
-            this->x2p = backend_type::copy_matrix(x2p, bprm);
-            this->u2x = backend_type::copy_matrix(u2x, bprm);
-            this->p2x = backend_type::copy_matrix(p2x, bprm);
-            AMGCL_TOC("scatter/gather");
+            return std::make_tuple(Kuu, Kpp);
         }
-
-        std::shared_ptr<matrix> system_matrix_ptr() const {
-            return K;
-        }
-
-        const matrix& system_matrix() const {
-            return *K;
-        }
-
-        template <class Vec1, class Vec2>
-        void apply(const Vec1 &rhs, Vec2 &&x) const {
-            const auto one = math::identity<scalar_type>();
-            const auto zero = math::zero<scalar_type>();
-
-            AMGCL_TIC("split variables");
-            backend::spmv(one, *x2u, rhs, zero, *rhs_u);
-            backend::spmv(one, *x2p, rhs, zero, *rhs_p);
-            AMGCL_TOC("split variables");
-
-            if (prm.type == 1) {
-                // Ai u = rhs_u
-                AMGCL_TIC("solve U");
-                backend::clear(*u);
-                report("U1", (*U)(*rhs_u, *u));
-                AMGCL_TOC("solve U");
-
-                // rhs_p -= Kpu u
-                AMGCL_TIC("solve P");
-                backend::spmv(-one, *Kpu, *u, one, *rhs_p);
-
-                // S p = rhs_p
-                backend::clear(*p);
-                report("P", (*P)(*this, *rhs_p, *p));
-                AMGCL_TOC("solve P");
-
-                // rhs_u -= Kup p
-                AMGCL_TIC("Update U");
-                backend::spmv(-one, *Kup, *p, one, *rhs_u);
-
-                // Ai u = rhs_u
-                backend::clear(*u);
-                report("U2", (*U)(*rhs_u, *u));
-                AMGCL_TOC("Update U");
-            } else if (prm.type == 2) {
-                // S p = rhs_p
-                AMGCL_TIC("solve P");
-                backend::clear(*p);
-                report("P", (*P)(*this, *rhs_p, *p));
-                AMGCL_TOC("solve P");
-
-                // Ai u = fu - Kup p
-                AMGCL_TIC("solve U");
-                backend::spmv(-one, *Kup, *p, one, *rhs_u);
-                backend::clear(*u);
-                report("U", (*U)(*rhs_u, *u));
-                AMGCL_TOC("solve U");
-            } else if (prm.type == 3) {
-                // Kuu u = rhs_u
-                AMGCL_TIC("solve U");
-                backend::clear(*u);
-                report("U", (*U)(*rhs_u, *u));
-                AMGCL_TOC("solve U");
-
-                // -S p = rhs_p
-                AMGCL_TIC("solve P");
-                backend::clear(*p);
-                report("P", (*P)(*this, *rhs_p, *p));
-                AMGCL_TOC("solve P");
-            }
-
-            AMGCL_TIC("merge variables");
-            backend::spmv(one, *u2x, *u, zero, x);
-            backend::spmv(prm.type == 3 ? -one : one, *p2x, *p, one, x);
-            AMGCL_TOC("merge variables");
-        }
-
-        template <class Alpha, class Vec1, class Beta, class Vec2>
-        void spmv(Alpha alpha, const Vec1 &x, Beta beta, Vec2 &y) const {
-            const auto one = math::identity<scalar_type>();
-            const auto zero = math::zero<scalar_type>();
-
-            // y = beta y + alpha S x, where S = Kpp - Kpu Kuu^-1 Kup
-            AMGCL_TIC("matrix-free spmv");
-            if (prm.adjust_p == 1) {
-                backend::spmv(alpha, P->system_matrix(), x, beta, y);
-                backend::vmul(alpha, *Ld, x, one, y);
-            } else if (prm.adjust_p == 2) {
-                backend::spmv(alpha, *Lm, x, beta, y);
-            } else {
-                backend::spmv(alpha, P->system_matrix(), x, beta, y);
-            }
-
-            backend::spmv(one, *Kup, x, zero, *tmp);
-
-            if (prm.approx_schur) {
-                backend::vmul(one, *M, *tmp, zero, *u);
-            } else {
-                backend::clear(*u);
-                (*U)(*tmp, *u);
-            }
-            backend::spmv(-alpha, *Kpu, *u, one, y);
-            AMGCL_TOC("matrix-free spmv");
-        }
-    private:
-        typedef comm_pattern<backend_type> CommPattern;
-        communicator comm;
-
-        std::shared_ptr<bmatrix>  x2p, x2u, p2x, u2x;
-        std::shared_ptr<matrix> K, Kpu, Kup, Lm;
-        std::shared_ptr<vector>  rhs_u, rhs_p, u, p, tmp;
-        std::shared_ptr<typename backend_type::matrix_diagonal> M, Ld;
-
-        std::shared_ptr<USolver> U;
-        std::shared_ptr<PSolver> P;
 
         // dia(D) * A
         static std::shared_ptr<build_matrix> scaled_rows(

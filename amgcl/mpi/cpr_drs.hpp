@@ -172,6 +172,35 @@ class cpr_drs : public detail::cpr_base<PPrecond, SPrecond> {
                     prm.block_size, prm.active_rows, weights(prm), bprm);
         }
 
+        /// Rebuild the preconditioner for the new values of the system matrix.
+        /**
+         * Computes the pressure matrix and the transfer operator again, and
+         * updates both of the nested preconditioners. AMG with allow_rebuild
+         * set reuses its transfer operators, and any other nested
+         * preconditioner is created anew.
+         *
+         * The nonzero pattern and the distribution of the matrix should not
+         * change. Otherwise std::runtime_error is thrown by each of the
+         * processes, and the preconditioner stays as it was.
+         */
+        template <class Matrix>
+        void rebuild(
+                const Matrix &K,
+                const backend_params &bprm = backend_params()
+                )
+        {
+            rebuild(std::make_shared<matrix>(this->comm, K, backend::rows(K)), bprm);
+        }
+
+        void rebuild(
+                std::shared_ptr<matrix> K,
+                const backend_params &bprm = backend_params()
+                )
+        {
+            Base::rebuild(K, prm.pprecond, prm.sprecond,
+                    prm.block_size, prm.active_rows, weights(prm), bprm);
+        }
+
         friend std::ostream& operator<<(std::ostream &os, const cpr_drs &p) {
             return os
                 << "CPR_DRS (two-stage preconditioner)\n"
