@@ -97,6 +97,36 @@ class RegressionTests(unittest.TestCase):
                     with self.assertRaises(SystemExit):
                         main()
 
+    @patch.dict(os.environ)
+    def test_driver_failures(self):
+        # Exercise the real Linux supervisor, parser, exit status and report
+        # writer with synthetic CPU output. No wall-clock sleeps are needed.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            old, new, report = root / "old", root / "new", root / "run.json"
+
+            def driver(path, it=10, residual="1e-9", seconds=1):
+                path.write_text("#!/bin/sh\n" + "".join(
+                    f"echo {i} {it} {residual} {seconds} 0.1\n" for i in range(3)))
+                path.chmod(0o700)
+
+            driver(old)
+            argv = ["regression", str(old), str(new), "grid", str(report)]
+            with patch("sys.argv", argv), contextlib.redirect_stdout(io.StringIO()):
+                driver(new, it=20, seconds=1.5)
+                self.assertEqual(main(), 1)
+                data = json.loads(report.read_text())
+                self.assertEqual(len(data["pairs"]), 6)
+                self.assertIn("iterations", data["summary"]["failures"])
+                self.assertIn("seconds", data["summary"]["failures"])
+                driver(new, residual="1.1e-8")
+                with self.assertRaisesRegex(ValueError, "invalid solve"):
+                    main()
+                data = json.loads(report.read_text())
+                self.assertIn("invalid solve", data["error"])
+                self.assertNotIn("summary", data)
+                self.assertEqual(data["pairs"], [])
+
     def test_noise(self):
         self.assertEqual(compare(self.pairs([1]*5+[10]))["timing"], "within_budget")
         for times in ([.5, 2]*3, [1]*2 + [1.3]*4):

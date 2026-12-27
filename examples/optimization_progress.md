@@ -7,7 +7,10 @@ does not count as a pass.
 
 ## Remaining work by primary dependency
 
-Each priority appears once, under its main pending check. A row can
+Each open priority appears once, under its main pending check.
+Two diagnostic tasks have verified coverage below. Their scope is
+measurement and regression detection. Solver speed and scalability
+are assessed separately. A row can
 have additional dependencies in the evidence table. These counts are
 neither a count of running jobs nor a certification of completion.
 
@@ -17,14 +20,14 @@ neither a count of running jobs nor a certification of completion.
 | Production data | 5 | 53, 54, 55, 56, 57 | Check real transient loads and updates against the manufactured tests. |
 | Regression or no gain | 10 | 3, 8, 9, 12, 14, 22, 25, 28, 30, 32 | Improve or reject the candidate that lost time or iterations, or failed to reduce total time. |
 | Policy refinement | 7 | 10, 15, 19, 20, 24, 27, 38 | Select the policy and include its selection cost in the comparison. |
-| Timing unresolved | 9 | 4, 5, 6, 7, 17, 33, 37, 40, 58 | Repeat matched timing where noise or workload sensitivity obscured the result. |
-| Coverage review | 14 | 1, 2, 13, 16, 18, 21, 23, 26, 31, 34, 35, 36, 39, 60 | Check existing evidence against the requested scope and fill missing coverage. |
+| Timing unresolved | 10 | 4, 5, 6, 7, 17, 33, 34, 37, 40, 58 | Repeat matched timing where noise or workload sensitivity obscured the result. |
+| Coverage review | 11 | 2, 13, 16, 18, 21, 23, 26, 31, 35, 36, 39 | Check existing evidence against the requested scope and fill missing coverage. |
 
 ## Evidence by priority
 
 | Priority | Scope | State | Evidence or dependency |
 |---:|---|---|---|
-| 1 | MPI phase profiling | In progress | Matched default and distributed cfd1 profiles. See optimization_benchmarks.md for wait attribution. |
+| 1 | MPI phase profiling | Verified | Three matrices at 1/2/4/8 ranks, 48 solves, 24 profiles. Phase shares and weighted waits reproduce level totals. See optimization_benchmarks.md for wait attribution. |
 | 2 | Benchmark controls and host interference | In progress | mpi_bench_host.py records pinning and guest steal. Pinned local pressure regression runs now record steal per CPU. Optional strict mode rejects inconclusive timing. Each Open MPI launch now has a private runtime directory. NUMA unavailable. |
 | 3 | Halo and interior SpMV overlap | In progress | Existing local SpMV overlaps exchange. Direct receive path tested on 1/2/4/8. Polling tested on 1M transport and three pressure cases. Eight-rank pressure regressed. Experimental patch withheld. |
 | 4 | Halo packing and message aggregation | In progress | Optional direct builtin receive. Point-to-point and neighbor tests passed. Mixed timings, default unchanged. |
@@ -57,7 +60,7 @@ neither a count of running jobs nor a certification of completion.
 | 31 | SpMV bandwidth | In progress | Batched eight-RHS and single-vector SpMV. Three large inputs at 1/4 threads. See host_batch.md and pressure_cache.md. |
 | 32 | Local index compression | In progress | Checked local narrowing and storage donation tests passed. Slower 10M total, opt-in only. |
 | 33 | Vector fusion | In progress | Fused residual and norm checked on 500k rows at 1/4 threads. Timing variable. |
-| 34 | RAP workspace reuse | In progress | Cached AP/RAP compared with full product on six coefficient sets, 500k rows. |
+| 34 | RAP workspace reuse | In progress | Five operators, 240 solves. Rebuild time fell in 8 of 10 conditions but total fell in 5. Eager first-rebuild storage withheld. |
 | 35 | MPI and OpenMP tuning | In progress | cfd1, four workers, forward/reverse 1x4, 2x2 and 4x1. See mpi_transport.md. |
 | 36 | OpenMP team reuse | In progress | Single and eight RHS measured at 1/2/3/4/8 threads, all converged in 40 sweeps. See host_batch.md. |
 | 37 | Triangular solve scheduling | In progress | Independent residue classes reduced barrier cost on structured factors. Validated against serial substitution. Serial sometimes faster. |
@@ -83,7 +86,7 @@ neither a count of running jobs nor a certification of completion.
 | 57 | Coupled flow systems | In progress | Four preconditioners passed at 6912 DOF. Schur workspace comparison reached 76800 DOF. Setup fell but passive four-thread totals did not improve. Pivoted solves also passed on ex40 and Goodwin_127 with manufactured loads. See coupled_flow.md and nonsymmetric_direct.md. |
 | 58 | Million to ten-million row systems | In progress | 1M and 10M numerical tests passed. See mpi_transport.md for timing limits. |
 | 59 | Multi-node 16/32/64 ranks | In progress | Placement validation and 2-rank smoke passed. Single-host rejected in full mode. 16/32/64 ranks on distinct hosts pending. |
-| 60 | CI regression checks | In progress | All five hosted jobs and pressure checks passed on 9efb4a3 and a25e72d. Five CI jobs and the baseline pressure regression passed on 9721ffe. The same checks passed on a1192ef and 8108a93. |
+| 60 | CI regression checks | Verified | CPU and two-rank pressure CI against 7c4255a passed at 7c9c1bd. Synthetic failing drivers confirmed rejection of bad residuals, time and iterations. All five hosted jobs and pressure checks passed on 9efb4a3 and a25e72d. Five CI jobs and the baseline pressure regression passed on 9721ffe. The same checks passed on a1192ef and 8108a93. |
 
 ## Reproduction and outstanding checks
 

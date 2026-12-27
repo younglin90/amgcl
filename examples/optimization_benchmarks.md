@@ -560,3 +560,118 @@ high-interference VM happened on unchanged code. The adaptive waiting
 trial increased the median paired time ratio on cfd1 and decreased it
 on cfd2. No change to the default or publication of the trial is justified.
 Both experimental patches remain outside master.
+
+## Galerkin structure reuse across five full rebuilds
+
+Run `test_reuse_kernels --rebuild matrix.mtx` on a real SPD matrix.
+The reference coarsener exposes only the three-argument coarse product,
+forcing the full symbolic step. The standard smoothed aggregation path
+caches AP and RAP on the first rebuild. Both keep the original transfers.
+The output includes row count, cache flag, cumulative rebuild seconds,
+total seconds, worst external residual and each solve's iterations.
+
+The load is fixed from a known vector on the initial operator. Each update
+increases all diagonal entries by 0.01%. The total includes FP64 BiCGStab
+and AMG construction, diagonal changes, five rebuilds, six zero-start
+solves and independent residual verification. It excludes input and load
+generation. Table entries are means of two observations per path in ABBA
+order on a shared VM, GCC -O2, passive OpenMP. Each pair lists full then
+cached products. This isolates the existing cache on 7c9c1bd, not a
+revision speedup.
+
+| Matrix | Threads | Iterations both | Rebuild s | Total s |
+|---|---:|---:|---:|---:|
+| cube | 1 | 26 | 0.733 / 0.628 | 1.594 / 1.474 |
+| duct | 1 | 24 | 1.078 / 0.891 | 2.325 / 2.012 |
+| cfd1 | 1 | 244 | 0.852 / 0.797 | 6.724 / 6.801 |
+| cfd2 | 1 | 365 | 1.611 / 1.446 | 15.292 / 14.829 |
+| parabolic_fem | 1 | 45 | 2.161 / 2.275 | 6.174 / 6.360 |
+| cube | 4 | 26 | 0.848 / 0.700 | 1.942 / 1.737 |
+| duct | 4 | 24 | 0.884 / 0.866 | 2.121 / 2.112 |
+| cfd1 | 4 | 244 | 0.965 / 0.925 | 5.108 / 5.208 |
+| cfd2 | 4 | 359 | 1.818 / 1.878 | 12.000 / 12.042 |
+| parabolic_fem | 4 | 45 | 1.240 / 1.187 | 3.327 / 3.173 |
+
+All 240 solves matched the per-step iteration counts and passed 1e-8.
+Rebuild time fell in eight conditions. Total time fell in five conditions.
+A separate experiment retained AP and RAP during initial construction.
+On the same five matrices at one and four threads it added 13.96 to
+36.45 MiB of initial reported workspace and increased median total time
+in six conditions. That experiment used two solves with one diagonal
+update to the first eight rows, four sequences per variant, 160 solves
+in all. It passed numerical checks but was withheld.
+
+## Pressure CI audit on 7c9c1bd
+
+[Hosted run 52186630371](https://github.com/younglin90/amgcl/actions/runs/52186630371)
+compared the same drivers with 7c4255a and 7c9c1bd headers. The six paired
+ratios per case gave the following medians. No pair exceeded the configured
+steal limit and all four classifications were within budget.
+
+| Grid | Backend | Iterations both | Base median s | Candidate median s | Median paired ratio |
+|---|---|---:|---:|---:|---:|
+| cube | CPU | 4 | 0.16405 | 0.16400 | 1.0028 |
+| cube | MPI 2 | 8 | 0.18177 | 0.18316 | 1.0106 |
+| duct | CPU | 4 | 0.23213 | 0.23297 | 0.9928 |
+| duct | MPI 2 | 9 | 0.28072 | 0.28153 | 1.0064 |
+
+The budget checks detect large changes. Passing them does not prove
+that every candidate time is lower. The Linux regression test now also
+runs synthetic driver processes through the supervisor. It verifies a
+nonzero return and saved evidence for simultaneous iteration and time
+regressions, and rejection of an invalid residual during warmup.
+
+## Phase attribution on 7c9c1bd
+
+The optional `--phases` flag on `tests/mpi_profile_summary.py` splits
+each level by solve phase. The denominator of level_fraction is total
+rank-seconds on that level. Each wait, collective and start fraction
+uses the corresponding phase's rank-seconds. Zero-duration phases
+report null ratios. max_rank refers to accumulated phase wall time.
+The slowest rank can differ across phases. Do not add their maxima.
+
+For the comparison, build tests/mpi_pressure_modes.cpp twice at -O2
+with OpenMP and AMGCL_NO_BOOST. Enable AMGCL_MPI_LEVEL_PROFILE and link
+examples/mpi_level_profile_pmpi.cpp only for the instrumented executable.
+Use one thread per MPI rank and one solve per invocation with mode 1.
+For each prefix read the rank CSV files with and without --phases.
+
+The comparison used a shared, single-host VM. Physical topology was
+unavailable. Open MPI used no binding. The first pass ran off then on.
+The reverse pass ran on then off in decreasing rank order. An optional
+UCX VFS socket was unavailable on the first pass. VFS was disabled
+for both binaries in the reverse pass. Times below are two-run means
+including setup and solve, excluding CSV output. The last two columns
+give forward and reverse percentages separately. The last column is
+the fraction of level-zero MPI wait spent prolongating corrections.
+
+| Matrix | Ranks | Steps | True residual | Seconds off / on | Level 0 wait % | Prolongation share of wait % |
+|---|---:|---:|---:|---:|---:|---:|
+| cfd1 | 1 | 76 | 7.86208e-09 | 1.081 / 1.1057 | 0.0 / 0.0 | n/a |
+| cfd1 | 2 | 83 | 9.46341e-09 | 0.6342 / 0.9221 | 7.6 / 12.4 | 13.7 / 8.7 |
+| cfd1 | 4 | 92 | 9.8264e-09 | 0.6883 / 0.8368 | 37.5 / 48.2 | 55.8 / 48.9 |
+| cfd1 | 8 | 94 | 9.31264e-09 | 0.3863 / 0.3878 | 35.6 / 34.3 | 69.7 / 55.7 |
+| cfd2 | 1 | 182 | 9.95135e-09 | 4.0488 / 4.0755 | 0.0 / 0.0 | n/a |
+| cfd2 | 2 | 141 | 9.88225e-09 | 1.8309 / 2.0428 | 5.6 / 5.4 | 14.0 / 12.9 |
+| cfd2 | 4 | 221 | 9.79511e-09 | 2.2646 / 2.0701 | 24.5 / 30.8 | 48.0 / 34.7 |
+| cfd2 | 8 | 198 | 9.87634e-09 | 1.4132 / 1.1297 | 31.7 / 28.6 | 56.3 / 69.2 |
+| parabolic_fem | 1 | 14 | 3.04315e-09 | 1.4597 / 1.3563 | 0.0 / 0.0 | n/a |
+| parabolic_fem | 2 | 10 | 5.17839e-09 | 0.7673 / 0.6807 | 3.8 / 2.8 | 5.9 / 5.5 |
+| parabolic_fem | 4 | 11 | 5.41506e-09 | 0.3988 / 0.4358 | 8.2 / 13.8 | 12.2 / 22.5 |
+| parabolic_fem | 8 | 11 | 7.4641e-09 | 0.3326 / 0.3015 | 11.8 / 11.1 | 9.8 / 15.5 |
+
+All 48 solves converged. Each matrix and rank count gave identical
+printed residuals and iteration counts across both builds and orders.
+All 24 profiles reproduced the original level totals. The sum of phase
+shares was one, and the weighted wait and collective fractions matched
+the original level fractions on every reported level.
+
+At four ranks cfd1 took 8.5% longer than at two without profiling.
+Steps rose from 83 to 92. Prolongation accounted for about half of
+finest-level wait at four ranks and at most 14% at two. This locates
+waiting in the algorithm. It does not separate late arrival from
+transport costs. At eight ranks both cfd1 and cfd2 spent over half
+of the finest-level wait in prolongation in both passes. The same
+share stayed below 16% for parabolic_fem at eight ranks. The on/off
+timing spread is too large to estimate instrumentation overhead
+reliably. Detailed JSON is generated offline and has no solver cost.
