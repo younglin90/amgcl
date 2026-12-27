@@ -41,9 +41,10 @@ struct threads {
 const int thread_counts[] = {1, 2, 3, 4, 8};
 
 // Allowed difference, in the units of the machine precision.
-// The results do not depend on the number of threads, unless the compiler uses
-// fused multiply-add instructions in some of the loops and not in the others.
-#if defined(__FMA__) || defined(__FP_FAST_FMA)
+// The results do not depend on the number of threads with deterministic
+// reductions, unless the compiler uses fused multiply-add instructions in some
+// of the loops and not in the others.
+#if !defined(AMGCL_DETERMINISTIC_REDUCTIONS) || defined(__FMA__) || defined(__FP_FAST_FMA)
 const double rounding = 100;
 #else
 const double rounding = 0;

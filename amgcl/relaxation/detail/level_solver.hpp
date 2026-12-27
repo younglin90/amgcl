@@ -47,17 +47,17 @@ namespace amgcl {
 namespace relaxation {
 namespace detail {
 
-/// Solves (I + A) x = f with lower = true, or (D^-1 + A) x = f otherwise.
+/// Tasks that process the levels of a level schedule.
 /**
- * A is strictly triangular. The levels are processed one after another, and the
- * rows of a level are split into tasks. The tasks are created for the threads
- * available in the constructor, but any number of threads may process them.
+ * Each level is split into tasks. These are created for the threads available
+ * in the constructor, but any number of threads may process them.
  */
-template <class Value, class Index, bool lower>
-class level_solver {
+template <class Task>
+class level_tasks {
     public:
-        template <class Matrix, class Vector>
-        level_solver(const level_schedule &levels, const Matrix &A, const Vector &D)
+        /// Creates Task(levels, id, ntasks, args...) for each of the threads.
+        template <class... Args>
+        level_tasks(const level_schedule &levels, const Args&... args)
             : nlev(levels.size())
         {
 #pragma omp parallel
@@ -67,29 +67,32 @@ class level_solver {
 
                 // The memory is allocated by the thread that is going to use it
                 const int id = thread_id();
-                std::unique_ptr<task> t(new task(levels, id, tasks.size(), A, D));
+                std::unique_ptr<Task> t(new Task(levels, id, tasks.size(), args...));
                 tasks[id].swap(t);
             }
         }
 
-        /// Replaces the right-hand side with the solution.
-        template <class Vector>
-        void solve(Vector &x) const {
-#pragma omp parallel
-            {
-                const int nt = team_size();
-                const int nb = tasks.size();
+        /// Calls f(task, level) for each of the tasks and levels.
+        /**
+         * The levels are processed one after another, starting from the last
+         * one if reverse is set. Should be called by all of the threads of a
+         * parallel region.
+         */
+        template <class F>
+        void for_each(bool reverse, F &&f) const {
+            const int nt = team_size();
+            const int nb = tasks.size();
 
-                for(ptrdiff_t lev = 0; lev < nlev; ++lev) {
-                    // There is a single task per thread, unless the size of the
-                    // team has changed since the setup.
-                    for(int id = thread_id(); id < nb; id += nt)
-                        tasks[id]->solve(lev, x);
+            for(ptrdiff_t k = 0; k < nlev; ++k) {
+                const ptrdiff_t lev = reverse ? nlev - 1 - k : k;
 
-                    // rows of the next level depend on the current one, so we
-                    // need to synchronize across threads at this point:
+                // There is a single task per thread, unless the size of the
+                // team has changed since the setup.
+                for(int id = thread_id(); id < nb; id += nt) f(*tasks[id], lev);
+
+                // rows of the next level depend on the current one, so we need
+                // to synchronize across threads at this point:
 #pragma omp barrier
-                }
             }
         }
 
@@ -98,6 +101,47 @@ class level_solver {
             for(const auto &t : tasks) b += t->bytes();
             return b;
         }
+
+    private:
+        ptrdiff_t nlev;
+        std::vector< std::unique_ptr<Task> > tasks;
+
+        static int team_size() {
+#ifdef _OPENMP
+            return omp_get_num_threads();
+#else
+            return 1;
+#endif
+        }
+
+        static int thread_id() {
+#ifdef _OPENMP
+            return omp_get_thread_num();
+#else
+            return 0;
+#endif
+        }
+};
+
+/// Solves (I + A) x = f with lower = true, or (D^-1 + A) x = f otherwise.
+/**
+ * A is strictly triangular.
+ */
+template <class Value, class Index, bool lower>
+class level_solver {
+    public:
+        template <class Matrix, class Vector>
+        level_solver(const level_schedule &levels, const Matrix &A, const Vector &D)
+            : tasks(levels, A, D) {}
+
+        /// Replaces the right-hand side with the solution.
+        template <class Vector>
+        void solve(Vector &x) const {
+#pragma omp parallel
+            tasks.for_each(false, [&x](const task &t, ptrdiff_t lev) { t.solve(lev, x); });
+        }
+
+        size_t bytes() const { return tasks.bytes(); }
 
     private:
         static const int max_lanes = simd_lanes<Value>::value;
@@ -178,24 +222,7 @@ class level_solver {
             }
         };
 
-        ptrdiff_t nlev;
-        std::vector< std::unique_ptr<task> > tasks;
-
-        static int team_size() {
-#ifdef _OPENMP
-            return omp_get_num_threads();
-#else
-            return 1;
-#endif
-        }
-
-        static int thread_id() {
-#ifdef _OPENMP
-            return omp_get_thread_num();
-#else
-            return 0;
-#endif
-        }
+        level_tasks<task> tasks;
 };
 
 } // namespace detail
