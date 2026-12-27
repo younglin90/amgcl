@@ -5,6 +5,7 @@
 #include <boost/test/unit_test.hpp>
 
 #include "gpu_problem.hpp"
+#include <amgcl/initial_guess.hpp>
 
 BOOST_AUTO_TEST_SUITE( test_solver_gpu )
 
@@ -95,6 +96,78 @@ BOOST_AUTO_TEST_CASE(block_values)
 
     // Uses the generic (Jacobi iterations) version of the triangular solves.
     check<cg_solver<D, D, relaxation::ilu0>, dvec>(p, A, D::params(h.h));
+}
+
+// The guess should be the same as with the builtin backend.
+template <class G, class P, class H, int B, class GMatrix, class HMatrix>
+void check_guess(const problem<B> &p, const GMatrix &A, const HMatrix &Ah, const typename G::params &bprm) {
+    const size_t n = p.size();
+
+    // Matrices in the format of the backends
+    auto ga = P::copy_matrix(std::make_shared<
+            typename amgcl::backend::builtin<typename P::value_type>::matrix>(A), bprm);
+    typename H::matrix ha(Ah);
+
+    auto f = [n](double t) {
+        std::vector<double> v(n);
+        for(size_t i = 0; i < n; ++i) v[i] = std::sin(t + 0.01 * i) + 0.3 * t * std::cos(0.001 * i);
+        return v;
+    };
+
+    for(bool symmetric : {false, true}) {
+        for(bool constant : {false, true}) {
+            typename amgcl::initial_guess<G>::params gprm;
+            typename amgcl::initial_guess<H>::params hprm;
+            gprm.M = hprm.M = 3;
+            gprm.symmetric = hprm.symmetric = symmetric;
+            gprm.constant_matrix = hprm.constant_matrix = constant;
+
+            amgcl::initial_guess<G> gg(n / B, gprm, bprm);
+            amgcl::initial_guess<H> hg(n, hprm);
+
+            for(int s = 0; s < 5; ++s) {
+                std::vector<double> hf = f(s), hx(n, 0.0), y(n);
+                dvec gf(hf.begin(), hf.end()), gx(n, 0);
+
+                BOOST_CHECK_EQUAL(gg(*ga, gf, gx), hg(ha, hf, hx));
+
+                amgcl::backend::copy(gx, y);
+                double err = 0, nrm = 1e-30;
+                for(size_t i = 0; i < n; ++i) {
+                    err = std::max(err, std::abs(y[i] - hx[i]));
+                    nrm = std::max(nrm, std::abs(hx[i]));
+                }
+                BOOST_CHECK_SMALL(err / nrm, 1e-5);
+
+                hf = f(1.7 * s + 0.5);
+                gf = dvec(hf.begin(), hf.end());
+                gg.update(gf);
+                hg.update(hf);
+            }
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(initial_guess)
+{
+    using namespace amgcl;
+    handle_holder h;
+
+    typedef GPU_BACKEND<double> D;
+    typedef GPU_BACKEND<float>  F;
+    typedef backend::builtin<double> H;
+
+    problem<1> p(20);
+    auto A = p.matrix();
+    check_guess<D, D, H>(p, A, A, D::params(h.h));
+    check_guess<D, F, H>(p, A, A, D::params(h.h));
+
+    typedef static_matrix<double, 3, 3> dblock;
+    typedef GPU_BACKEND<dblock> BD;
+
+    problem<3> q(12);
+    auto S = q.matrix();
+    check_guess<BD, BD, H>(q, adapter::block_matrix<dblock>(S), S, BD::params(h.h));
 }
 
 BOOST_AUTO_TEST_CASE(gather_scatter)
