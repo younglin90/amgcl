@@ -353,9 +353,28 @@ class schur_pressure_correction {
                 const backend_params &bprm = backend_params()
                 )
         {
-            comm.check(A->loc_rows() == K->loc_rows() && detail::pattern_hash(*A) == pattern,
+            comm.check(try_rebuild(A, bprm),
                     "schur_pressure_correction: the nonzero pattern of the matrix has changed, "
                     "rebuild() is not possible. Create a new preconditioner.");
+        }
+
+        /// Same as rebuild(), but returns false if the nonzero pattern of the matrix has changed.
+        template <class Matrix>
+        bool try_rebuild(
+                const Matrix &A,
+                const backend_params &bprm = backend_params()
+                )
+        {
+            return try_rebuild(std::make_shared<matrix>(comm, A, backend::rows(A)), bprm);
+        }
+
+        bool try_rebuild(
+                std::shared_ptr<matrix> A,
+                const backend_params &bprm = backend_params()
+                )
+        {
+            const int same = A->loc_rows() == K->loc_rows() && detail::pattern_hash(*A) == pattern;
+            if (!comm.reduce(MPI_MIN, same)) return false;
 
             AMGCL_TIC("rebuild");
             K = A;
@@ -375,6 +394,8 @@ class schur_pressure_correction {
                     return std::make_shared<PSolver>(comm, Kpp, prm.psolver, bprm); });
             AMGCL_TOC("psolver");
             AMGCL_TOC("rebuild");
+
+            return true;
         }
 
         const USolver& usolver() const { return *U; }

@@ -73,6 +73,7 @@ add_amgcl_test(test_sparse_products   test_sparse_products.cpp)
 add_amgcl_test(test_smoothed_aggr_emin test_smoothed_aggr_emin.cpp)
 add_amgcl_test(test_initial_guess     test_initial_guess.cpp)
 add_amgcl_test(test_coupled_rebuild   test_coupled_rebuild.cpp)
+add_amgcl_test(test_adaptive_solver   test_adaptive_solver.cpp)
 
 # The macro is defined for these targets only; all other tests use the default path.
 add_amgcl_test(test_deterministic_reductions test_deterministic_reductions.cpp)
@@ -102,7 +103,7 @@ if (TARGET eigen_target)
 endif()
 
 if (TARGET mpi_target)
-    foreach(name schur coupled_rebuild)
+    foreach(name schur coupled_rebuild adaptive_solver)
         add_executable(test_mpi_${name} test_mpi_${name}.cpp)
         target_link_libraries(test_mpi_${name} amgcl mpi_target)
         foreach(np 1 2 4)
