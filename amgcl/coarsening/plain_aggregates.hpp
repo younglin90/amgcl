@@ -105,6 +105,21 @@ struct plain_aggregates {
          */
         bool symmetrize;
 
+        /// Threshold for the signed definition of the strong connections.
+        /**
+         * When positive, the connections are strong if \f$-a_{ij} \geq
+         * \varepsilon_{signed} \max_k(-a_{ik})\f$, either in the row \f$i\f$, or
+         * in the row \f$j\f$ (with the values swapped). This is the definition
+         * from the classical AMG, assuming that the diagonal is positive.
+         * eps_strong and symmetrize are not used in this case.
+         *
+         * Compared to the default, the positive off-diagonal elements are never
+         * strong, and the values are compared to each other instead of the
+         * diagonal. This works better for finite elements on stretched grids,
+         * where 0.32 is a good value. The threshold is the same on all levels.
+         */
+        float eps_signed;
+
         /// Find the aggregates in parallel.
         /**
          * The variables are split into blocks of consecutive ones, and each of
@@ -138,21 +153,23 @@ struct plain_aggregates {
          */
         bool mis2;
 
-        params() : eps_strong(0.08f), symmetrize(false), parallel(false), mis2(false) {}
+        params() : eps_strong(0.08f), symmetrize(false), eps_signed(0), parallel(false), mis2(false) {}
 
 #ifndef AMGCL_NO_BOOST
         params(const boost::property_tree::ptree &p)
             : AMGCL_PARAMS_IMPORT_VALUE(p, eps_strong),
               AMGCL_PARAMS_IMPORT_VALUE(p, symmetrize),
+              AMGCL_PARAMS_IMPORT_VALUE(p, eps_signed),
               AMGCL_PARAMS_IMPORT_VALUE(p, parallel),
               AMGCL_PARAMS_IMPORT_VALUE(p, mis2)
         {
-            check_params(p, {"eps_strong", "symmetrize", "parallel", "mis2", "block_size"});
+            check_params(p, {"eps_strong", "symmetrize", "eps_signed", "parallel", "mis2", "block_size"});
         }
 
         void get(boost::property_tree::ptree &p, const std::string &path) const {
             AMGCL_PARAMS_EXPORT_VALUE(p, path, eps_strong);
             AMGCL_PARAMS_EXPORT_VALUE(p, path, symmetrize);
+            AMGCL_PARAMS_EXPORT_VALUE(p, path, eps_signed);
             AMGCL_PARAMS_EXPORT_VALUE(p, path, parallel);
             AMGCL_PARAMS_EXPORT_VALUE(p, path, mis2);
         }
@@ -198,6 +215,9 @@ struct plain_aggregates {
         /* 1. Get strong connections */
         auto dia = diagonal(A);
 
+        const bool signed_strength = prm.eps_signed > 0;
+        if (signed_strength) find_signed_connections(A, *dia, prm.eps_signed);
+
         // Sum of the distances from the diagonal to the outermost strong
         // connection over the rows.
         ptrdiff_t reach = 0;
@@ -208,7 +228,7 @@ struct plain_aggregates {
 
             ptrdiff_t beg = A.ptr[i], end = A.ptr[i+1];
 
-            for(ptrdiff_t j = beg; j < end; ++j) {
+            for(ptrdiff_t j = beg; j < end && !signed_strength; ++j) {
                 ptrdiff_t c = A.col[j];
                 value_type v = A.val[j];
 
@@ -260,6 +280,43 @@ struct plain_aggregates {
     }
 
     private:
+        // Strong connections according to the signed definition.
+        template <class Matrix, class Diagonal>
+        void find_signed_connections(const Matrix &A, const Diagonal &dia, float eps_signed) {
+            typedef typename backend::value_type<Matrix>::type value_type;
+            typedef typename math::scalar_of<value_type>::type scalar_type;
+
+            const ptrdiff_t n = backend::rows(A);
+            std::vector<char> strong(strong_connection.size());
+
+            // The criterion for the row itself comes first.
+#pragma omp parallel
+            {
+#pragma omp for
+                for(ptrdiff_t i = 0; i < n; ++i) {
+                    const ptrdiff_t beg = A.ptr[i], end = A.ptr[i+1];
+
+                    detail::signed_strength<scalar_type> s(detail::signed_value(dia[i]), eps_signed);
+                    for(ptrdiff_t j = beg; j < end; ++j)
+                        if (static_cast<ptrdiff_t>(A.col[j]) != i) s.add(detail::signed_value(A.val[j]));
+
+                    for(ptrdiff_t j = beg; j < end; ++j)
+                        strong[j] = static_cast<ptrdiff_t>(A.col[j]) != i && s(detail::signed_value(A.val[j]));
+                }
+
+#pragma omp for
+                for(ptrdiff_t i = 0; i < n; ++i) {
+                    for(ptrdiff_t j = A.ptr[i], e = A.ptr[i+1]; j < e; ++j) {
+                        strong_connection[j] = strong[j];
+                        if (strong[j] || static_cast<ptrdiff_t>(A.col[j]) == i) continue;
+
+                        const ptrdiff_t k = detail::find_element(A, A.col[j], i);
+                        if (k >= 0) strong_connection[j] = strong[k];
+                    }
+                }
+            }
+        }
+
         // Number of blocks that are aggregated independently of each other.
         /*
          * Aggregates do not cross the boundaries of the blocks, so those get a

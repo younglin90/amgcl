@@ -148,7 +148,7 @@ std::shared_ptr<Matrix> device_tentative_prolongation(
 {
     if (prm.aggr.block_size == 1 && prm.nullspace.cols == 0) {
         AMGCL_TIC("aggregates");
-        device_aggregates aggr(A, prm.aggr.eps_strong, prm.aggr.symmetrize);
+        device_aggregates aggr(A, prm.aggr.eps_strong, prm.aggr.symmetrize, prm.aggr.eps_signed);
         AMGCL_TOC("aggregates");
 
         strong_connection.swap(aggr.strong_connection);
@@ -202,7 +202,7 @@ struct device_transfer< coarsening::smoothed_aggregation<Backend> > {
         }
 
         AMGCL_TIC("smoothing");
-        P = product(*prolongation_smoother(A, strong_connection, omega), *P);
+        P = product(*prolongation_smoother(A, strong_connection, omega, prm.distributed_lumping), *P);
         AMGCL_TOC("smoothing");
 
         return std::make_tuple(P, transpose(*P));

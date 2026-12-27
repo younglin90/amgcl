@@ -21,6 +21,7 @@
 #include <amgcl/coarsening/aggregation.hpp>
 #include <amgcl/coarsening/smoothed_aggregation.hpp>
 #include <amgcl/coarsening/smoothed_aggr_emin.hpp>
+#include <amgcl/relaxation/gauss_seidel.hpp>
 #include <amgcl/relaxation/ilu0.hpp>
 #include <amgcl/relaxation/spai0.hpp>
 #include <amgcl/solver/bicgstab.hpp>
@@ -277,9 +278,214 @@ BOOST_AUTO_TEST_CASE(test_blocks)
     BOOST_CHECK(c.strong_connection == s.strong_connection);
 }
 
+typedef amgcl::backend::builtin<double> Backend;
+
+// Trilinear elements for the Laplace operator on a grid that is s times finer in
+// the direction of the last axis. Some of the off-diagonal elements are positive.
+problem stretched_elements(ptrdiff_t m, double s) {
+    problem p(m, 0);
+    p.ptr.assign(1, 0);
+    p.col.clear();
+    p.val.clear();
+
+    const double h[] = {1, 1, 1 / s};
+    auto K = [&](int d, ptrdiff_t k) { return (k ? -1.0 : 2.0) / h[d]; };
+    auto M = [&](int d, ptrdiff_t k) { return (k ? 1.0 : 4.0) * h[d] / 6; };
+
+    for(ptrdiff_t k = 0; k < m; ++k)
+    for(ptrdiff_t j = 0; j < m; ++j)
+    for(ptrdiff_t i = 0; i < m; ++i) {
+        for(ptrdiff_t c = std::max<ptrdiff_t>(k - 1, 0); c <= std::min(k + 1, m - 1); ++c)
+        for(ptrdiff_t b = std::max<ptrdiff_t>(j - 1, 0); b <= std::min(j + 1, m - 1); ++b)
+        for(ptrdiff_t a = std::max<ptrdiff_t>(i - 1, 0); a <= std::min(i + 1, m - 1); ++a) {
+            const ptrdiff_t x = a - i, y = b - j, z = c - k;
+            p.col.push_back((c * m + b) * m + a);
+            p.val.push_back(K(0,x) * M(1,y) * M(2,z) + M(0,x) * K(1,y) * M(2,z) + M(0,x) * M(1,y) * K(2,z));
+        }
+        p.ptr.push_back(p.col.size());
+    }
+    return p;
+}
+
+BOOST_AUTO_TEST_CASE(test_signed_definition)
+{
+    const float eps = 0.32f;
+
+    std::vector<problem> problems;
+    problems.push_back(problem(12, 0));
+    problems.push_back(problem(12, 10));
+    problems.push_back(problem(12, 1e4, false).drop(1e-2));
+    problems.push_back(stretched_elements(10, 1));
+    problems.push_back(stretched_elements(10, 5));
+
+    for(const problem &p : problems) {
+        std::vector< std::vector<double> > D(p.n, std::vector<double>(p.n, 0));
+        std::vector<double> m(p.n, 0);
+        for(ptrdiff_t i = 0; i < p.n; ++i) {
+            for(ptrdiff_t j = p.ptr[i]; j < p.ptr[i+1]; ++j) {
+                D[i][p.col[j]] = p.val[j];
+                if (p.col[j] != i) m[i] = std::max(m[i], -p.val[j]);
+            }
+        }
+
+        auto strong = [&](ptrdiff_t i, ptrdiff_t j) { return D[i][j] < 0 && -D[i][j] >= eps * m[i]; };
+
+        plain_aggregates::params prm;
+        prm.eps_signed = eps;
+
+        for(int nt : {1, 4}) {
+            threads scope(nt);
+            const plain_aggregates a(p.get(), prm);
+
+            size_t wrong = 0;
+            for(ptrdiff_t i = 0; i < p.n; ++i) {
+                bool any = false;
+                for(ptrdiff_t j = p.ptr[i]; j < p.ptr[i+1]; ++j) {
+                    const ptrdiff_t c = p.col[j];
+                    const bool s = c != i && (strong(i, c) || strong(c, i));
+                    if (s != static_cast<bool>(a.strong_connection[j])) ++wrong;
+                    any = any || s;
+                }
+                if (any != (a.id[i] >= 0)) ++wrong;
+            }
+            BOOST_CHECK_EQUAL(wrong, 0);
+
+            // The sign of the diagonal does not matter, neither does the value type.
+            const plain_aggregates b(p.get<double>([](ptrdiff_t, ptrdiff_t, double v) { return -v; }), prm);
+            BOOST_CHECK(a.strong_connection == b.strong_connection);
+            BOOST_CHECK(a.id == b.id);
+
+            typedef std::complex<double> cmplx;
+            const plain_aggregates c(p.get<cmplx>([](ptrdiff_t, ptrdiff_t, double v) { return cmplx(v, 0.1); }), prm);
+            BOOST_CHECK(a.strong_connection == c.strong_connection);
+
+            typedef amgcl::static_matrix<double, 2, 2> block;
+            const plain_aggregates d(p.get<block>([](ptrdiff_t, ptrdiff_t, double v) {
+                        block x = v * amgcl::math::identity<block>();
+                        x(0,1) = 1;
+                        return x;
+                    }), prm);
+            BOOST_CHECK(a.strong_connection == d.strong_connection);
+
+            // Pointwise matrix. There is a coupling between the unknowns.
+            std::vector<ptrdiff_t> ptr(1, 0), col;
+            std::vector<double> val;
+            for(ptrdiff_t i = 0; i < p.n; ++i) {
+                for(int k = 0; k < 2; ++k) {
+                    for(ptrdiff_t j = p.ptr[i]; j < p.ptr[i+1]; ++j) {
+                        for(int l = 0; l < 2; ++l) {
+                            if (l != k && p.col[j] != i) continue;
+                            col.push_back(2 * p.col[j] + l);
+                            val.push_back((l == k ? 1 : 0.1) * p.val[j]);
+                        }
+                    }
+                    ptr.push_back(col.size());
+                }
+            }
+
+            pointwise_aggregates::params pprm;
+            pprm.eps_signed = eps;
+            pprm.block_size = 2;
+            const pointwise_aggregates e(crs<double>(2 * p.n, 2 * p.n, ptr, col, val), pprm, 1);
+
+            wrong = 0;
+            for(ptrdiff_t i = 0; i < 2 * p.n; ++i)
+                if (a.id[i / 2] >= 0 && e.id[i] != 2 * a.id[i / 2] + i % 2) ++wrong;
+            BOOST_CHECK_EQUAL(e.count, 2 * a.count);
+            BOOST_CHECK_EQUAL(wrong, 0);
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(test_distributed_lumping)
+{
+    typedef amgcl::static_matrix<double, 2, 2> block;
+    using amgcl::coarsening::detail::distributed_lumping;
+
+    {
+        // The usual lumping would give -1 on the diagonal.
+        distributed_lumping<double> l;
+        l.keep_diagonal(4);
+        l.keep(-3);
+        l.keep(1);
+        l.drop(-2);
+        l.drop(-3);
+        BOOST_CHECK(l.required());
+        BOOST_CHECK_CLOSE(l(4),   4 - 2.5,  1e-10);
+        BOOST_CHECK_CLOSE(l(-3), -3 - 1.875, 1e-10);
+        BOOST_CHECK_CLOSE(l(1),   1 - 0.625, 1e-10);
+
+        l.drop(5);
+        BOOST_CHECK(!l.required());
+    }
+
+    {
+        distributed_lumping<double> l;
+        l.keep_diagonal(-4);
+        l.keep(3);
+        l.drop(2);
+        BOOST_CHECK(l.required());
+        l.drop(-2);
+        BOOST_CHECK(!l.required());
+    }
+
+    {
+        const block d = 4.0 * amgcl::math::identity<block>(), o = -1.0 * amgcl::math::identity<block>();
+        distributed_lumping<block> l;
+        l.keep_diagonal(d);
+        l.keep(o);
+        l.drop(o);
+        BOOST_CHECK(l.required());
+        const block s = l(d) + l(o);
+        BOOST_CHECK_CLOSE(s(0,0), 2.0, 1e-10);
+        BOOST_CHECK_CLOSE(l(d)(1,1), 4 - 0.8, 1e-10);
+        BOOST_CHECK_EQUAL(s(0,1), 0.0);
+    }
+
+    // The rows of the prolongation are made with the filtered matrix. When all
+    // unknowns are aggregated, their sums are 1 - omega (row sum) / (diagonal).
+    typedef amgcl::coarsening::smoothed_aggregation< amgcl::backend::builtin<double> > SA;
+    const problem p = problem(12, 1e4).stretch(12, 0.05);
+    const crs<double> A = p.get();
+    const float eps = 0.3f;
+
+    size_t changed = 0;
+    for(bool distribute : {false, true}) {
+        SA::params prm;
+        prm.aggr.eps_strong = eps;
+        prm.aggr.symmetrize = true;
+        prm.distributed_lumping = distribute;
+        const pointwise_aggregates a(A, prm.aggr, 1);
+        SA C(prm);
+        auto P = std::get<0>(C.transfer_operators(A));
+
+        size_t wrong = 0;
+        for(ptrdiff_t i = 0; i < p.n; ++i) {
+            double dia = 0, dropped = 0, total = 0, sum = 0;
+            bool skip = false;
+            for(ptrdiff_t j = p.ptr[i]; j < p.ptr[i+1]; ++j) {
+                sum += p.val[j];
+                if (p.col[j] == i) { dia = p.val[j]; total += std::abs(p.val[j]); }
+                else if (a.strong_connection[j]) { total += std::abs(p.val[j]); }
+                else dropped += p.val[j];
+                if ((a.strong_connection[j] || p.col[j] == i) && a.id[p.col[j]] < 0) skip = true;
+            }
+            if (skip) continue;
+
+            const double d = distribute && dropped < 0 ? dia * (1 + dropped / total) : dia + dropped;
+            double s = 0;
+            for(auto r = P->row_begin(i); r; ++r) s += r.value();
+            // Aggregates are not affected by the lumping.
+            if (std::abs(s - (1 - 2.0 / 3 * sum / d)) > 1e-5) ++wrong;
+            if (distribute && dropped < 0) ++changed;
+        }
+        BOOST_CHECK_EQUAL(wrong, 0);
+    }
+    BOOST_CHECK_GT(changed, 100);
+}
+
 template <template <class> class Coarsening, template <class> class Relaxation>
-size_t iterations(const problem &p, bool symmetrize, bool mis2 = false) {
-    typedef amgcl::backend::builtin<double> Backend;
+size_t iterations(const problem &p, bool symmetrize, bool mis2 = false, float eps_signed = 0) {
     typedef amgcl::make_solver<
         amgcl::amg<Backend, Coarsening, Relaxation>,
         amgcl::solver::bicgstab<Backend>
@@ -290,6 +496,7 @@ size_t iterations(const problem &p, bool symmetrize, bool mis2 = false) {
     prm.precond.coarse_enough = 500;
     prm.precond.coarsening.aggr.symmetrize = symmetrize;
     prm.precond.coarsening.aggr.mis2       = mis2;
+    prm.precond.coarsening.aggr.eps_signed = eps_signed;
 
     Solver solve(std::tie(p.n, p.ptr, p.col, p.val), prm);
 
@@ -342,6 +549,23 @@ BOOST_AUTO_TEST_CASE(test_convergence)
         const size_t s = iterations<smoothed_aggregation, spai0>(p, true);
         BOOST_CHECK_EQUAL(s, n);
     }
+
+    {
+        // Finite elements on a stretched grid.
+        const problem p = stretched_elements(32, 30);
+        const size_t n = iterations<smoothed_aggregation, gauss_seidel>(p, false);
+        const size_t s = iterations<smoothed_aggregation, gauss_seidel>(p, false, false, 0.32f);
+        const size_t m = iterations<smoothed_aggregation, gauss_seidel>(p, false, true,  0.32f);
+        BOOST_TEST_MESSAGE("stretched grid: " << n << " / " << s << " / " << m);
+        BOOST_CHECK_LE(2 * s, n);
+        BOOST_CHECK_LE(2 * m, n);
+    }
+
+    {
+        const problem p(40, 100);
+        const size_t s = iterations<smoothed_aggregation, ilu0>(p, false, false, 0.32f);
+        BOOST_CHECK_LE(s, 10);
+    }
 }
 
 #ifndef AMGCL_NO_BOOST
@@ -353,10 +577,23 @@ BOOST_AUTO_TEST_CASE(test_parameters)
 
     p.put("symmetrize", true);
     BOOST_CHECK(plain_aggregates::params(p).symmetrize);
+    BOOST_CHECK_EQUAL(plain_aggregates::params(p).eps_signed, 0.0f);
+
+    p.put("eps_signed", 0.5);
+    BOOST_CHECK_EQUAL(plain_aggregates::params(p).eps_signed, 0.5f);
+
+    typedef amgcl::coarsening::smoothed_aggregation<Backend> SA;
+    BOOST_CHECK(!SA::params().distributed_lumping);
+    boost::property_tree::ptree a;
+    a.put("distributed_lumping", true);
+    a.put("aggr.eps_signed", 0.5);
+    BOOST_CHECK(SA::params(a).distributed_lumping);
+    BOOST_CHECK_EQUAL(SA::params(a).aggr.eps_signed, 0.5f);
 
     boost::property_tree::ptree q;
     pointwise_aggregates::params(p).get(q, "");
     BOOST_CHECK(q.get<bool>("symmetrize"));
+    BOOST_CHECK_EQUAL(q.get<float>("eps_signed"), 0.5f);
 }
 #endif
 

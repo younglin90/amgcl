@@ -169,6 +169,29 @@ parameters:
          system matrix does not change. The parameter is also supported by the
          distributed (MPI) coarsening, and during the setup on a GPU.
 
+      .. cpp:member:: float eps_signed = 0
+
+         Threshold for the signed definition of the strong connections. When
+         positive, :math:`i` and :math:`j` are considered to be connected if
+         :math:`-a_{ij} \geq \varepsilon_{signed} \max_{k \neq i}(-a_{ik})`, or if
+         :math:`-a_{ji} \geq \varepsilon_{signed} \max_{k \neq j}(-a_{jk})`,
+         assuming that the diagonal is positive. The ``eps_strong`` and
+         ``symmetrize`` parameters are not used in this case. The positive
+         off-diagonal elements are never strong, and the threshold is the same
+         on all levels.
+
+         This works much better than the default for hexahedral finite elements
+         on stretched grids, where the coarsening should only be performed in
+         the direction of the short edges. The threshold should be greater than
+         0.25 there: 0.32 is a good value [SiTS26]_. The gains are smaller for
+         tetrahedral elements. The relaxation should be robust as well, for
+         example :cpp:class:`amgcl::relaxation::gauss_seidel`,
+         :cpp:class:`amgcl::relaxation::chebyshev`, or
+         :cpp:class:`amgcl::relaxation::ilu0`. With ``block_size`` greater than
+         one, the traces of the blocks are used. The parameter is also
+         supported by the distributed (MPI) coarsening, and during the setup on
+         a GPU.
+
       .. cpp:member:: bool parallel = false
 
          Find the aggregates in parallel. The variables are split into wide
@@ -320,6 +343,17 @@ Smoothed Aggregation
 
          The number of power iterations to apply for the spectral radius
          estimation. Use Gershgorin disk theorem when ``power_iters = 0``.
+
+      .. cpp:member:: bool distributed_lumping = false
+
+         The weak connections in the definition of :math:`A^F` above are lumped
+         to the diagonal. This may make the diagonal small, or even change its
+         sign, when the sum of the weak connections is negative. With this
+         option such a sum is distributed between all of the remaining elements
+         of the row in proportion to their magnitudes [SiTS26]_. This preserves
+         the signs, and does not change the sum over the row. The option is a
+         safeguard for large values of the strength thresholds, and seldom
+         makes any difference with the recommended ones.
 
 Smoothed Aggregation with Energy Minimization
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

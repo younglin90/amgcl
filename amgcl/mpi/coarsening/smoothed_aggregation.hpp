@@ -37,6 +37,7 @@ THE SOFTWARE.
 #include <amgcl/backend/builtin.hpp>
 #include <amgcl/util.hpp>
 #include <amgcl/coarsening/detail/galerkin.hpp>
+#include <amgcl/coarsening/detail/strength.hpp>
 #include <amgcl/mpi/util.hpp>
 #include <amgcl/mpi/distributed_matrix.hpp>
 #include <amgcl/mpi/coarsening/detail/galerkin.hpp>
@@ -69,8 +70,13 @@ struct smoothed_aggregation {
         // estimation. Use Gershgorin disk theorem when power_iters = 0.
         int power_iters;
 
+        // Distributed lumping of the weak connections, see
+        // amgcl::coarsening::smoothed_aggregation::params.
+        bool distributed_lumping;
+
         params()
-            : relax(1.0f), estimate_spectral_radius(false), power_iters(0)
+            : relax(1.0f), estimate_spectral_radius(false), power_iters(0),
+              distributed_lumping(false)
         { }
 
 #ifndef AMGCL_NO_BOOST
@@ -78,9 +84,10 @@ struct smoothed_aggregation {
             : AMGCL_PARAMS_IMPORT_CHILD(p, aggr),
               AMGCL_PARAMS_IMPORT_VALUE(p, relax),
               AMGCL_PARAMS_IMPORT_VALUE(p, estimate_spectral_radius),
-              AMGCL_PARAMS_IMPORT_VALUE(p, power_iters)
+              AMGCL_PARAMS_IMPORT_VALUE(p, power_iters),
+              AMGCL_PARAMS_IMPORT_VALUE(p, distributed_lumping)
         {
-            check_params(p, {"aggr", "relax", "estimate_spectral_radius", "power_iters"});
+            check_params(p, {"aggr", "relax", "estimate_spectral_radius", "power_iters", "distributed_lumping"});
         }
 
         void get(boost::property_tree::ptree &p, const std::string &path) const {
@@ -88,6 +95,7 @@ struct smoothed_aggregation {
             AMGCL_PARAMS_EXPORT_VALUE(p, path, relax);
             AMGCL_PARAMS_EXPORT_VALUE(p, path, estimate_spectral_radius);
             AMGCL_PARAMS_EXPORT_VALUE(p, path, power_iters);
+            AMGCL_PARAMS_EXPORT_VALUE(p, path, distributed_lumping);
         }
 #endif
     } prm;
@@ -161,19 +169,35 @@ struct smoothed_aggregation {
             for(ptrdiff_t j = A_rem.ptr[i], e = A_rem.ptr[i+1]; j < e; ++j)
                 if (!S_rem.val[j]) dia_f += A_rem.val[j];
 
+            amgcl::coarsening::detail::distributed_lumping<value_type> lump;
+            if (prm.distributed_lumping) {
+                for(ptrdiff_t j = A_loc.ptr[i], e = A_loc.ptr[i+1]; j < e; ++j) {
+                    if (A_loc.col[j] == i)  lump.keep_diagonal(A_loc.val[j]);
+                    else if (S_loc.val[j])  lump.keep(A_loc.val[j]);
+                    else                    lump.drop(A_loc.val[j]);
+                }
+
+                for(ptrdiff_t j = A_rem.ptr[i], e = A_rem.ptr[i+1]; j < e; ++j) {
+                    if (S_rem.val[j]) lump.keep(A_rem.val[j]);
+                    else              lump.drop(A_rem.val[j]);
+                }
+            }
+            const bool distribute = prm.distributed_lumping && lump.required();
+            if (distribute) dia_f = lump(lump.dia);
+
             dia_f = -omega * math::inverse(dia_f);
 
             for(ptrdiff_t j = A_loc.ptr[i], e = A_loc.ptr[i+1]; j < e; ++j) {
                 if (A_loc.col[j] == i) {
                     Af_loc.val[loc_head++] = (1 - omega) * math::identity<value_type>();
                 } else if(S_loc.val[j]) {
-                    Af_loc.val[loc_head++] = dia_f * A_loc.val[j];
+                    Af_loc.val[loc_head++] = dia_f * (distribute ? lump(A_loc.val[j]) : A_loc.val[j]);
                 }
             }
 
             for(ptrdiff_t j = A_rem.ptr[i], e = A_rem.ptr[i+1]; j < e; ++j) {
                 if (S_rem.val[j]) {
-                    Af_rem.val[rem_head++] = dia_f * A_rem.val[j];
+                    Af_rem.val[rem_head++] = dia_f * (distribute ? lump(A_rem.val[j]) : A_rem.val[j]);
                 }
             }
         }

@@ -42,6 +42,7 @@ THE SOFTWARE.
 #include <amgcl/coarsening/detail/galerkin.hpp>
 #include <amgcl/coarsening/pointwise_aggregates.hpp>
 #include <amgcl/coarsening/tentative_prolongation.hpp>
+#include <amgcl/coarsening/detail/strength.hpp>
 #include <amgcl/util.hpp>
 
 namespace amgcl {
@@ -101,7 +102,23 @@ struct smoothed_aggregation {
         // estimation. Use Gershgorin disk theorem when power_iters = 0.
         int power_iters;
 
-        params() : relax(1.0f), estimate_spectral_radius(false), power_iters(0) { }
+        /// Distributed lumping of the weak connections.
+        /**
+         * The weak connections in the definition of \f$A^F\f$ are lumped to the
+         * diagonal. This may make the diagonal small, or even change its sign,
+         * when the sum of the weak connections is negative. With this option
+         * such a sum is distributed between all of the remaining elements of the
+         * row in proportion to their magnitudes, which preserves the signs (C.
+         * M. Siefert, R. S. Tuminaro, D. J. Sunderland, Improving Smoothed
+         * Aggregation AMG Robustness on Stretched Mesh Applications,
+         * arXiv:2601.20119).
+         */
+        bool distributed_lumping;
+
+        params()
+            : relax(1.0f), estimate_spectral_radius(false), power_iters(0),
+              distributed_lumping(false)
+        { }
 
 #ifndef AMGCL_NO_BOOST
         params(const boost::property_tree::ptree &p)
@@ -109,9 +126,10 @@ struct smoothed_aggregation {
               AMGCL_PARAMS_IMPORT_CHILD(p, nullspace),
               AMGCL_PARAMS_IMPORT_VALUE(p, relax),
               AMGCL_PARAMS_IMPORT_VALUE(p, estimate_spectral_radius),
-              AMGCL_PARAMS_IMPORT_VALUE(p, power_iters)
+              AMGCL_PARAMS_IMPORT_VALUE(p, power_iters),
+              AMGCL_PARAMS_IMPORT_VALUE(p, distributed_lumping)
         {
-            check_params(p, {"aggr", "nullspace", "relax", "estimate_spectral_radius", "power_iters"});
+            check_params(p, {"aggr", "nullspace", "relax", "estimate_spectral_radius", "power_iters", "distributed_lumping"});
         }
 
         void get(boost::property_tree::ptree &p, const std::string &path) const {
@@ -120,6 +138,7 @@ struct smoothed_aggregation {
             AMGCL_PARAMS_EXPORT_VALUE(p, path, relax);
             AMGCL_PARAMS_EXPORT_VALUE(p, path, estimate_spectral_radius);
             AMGCL_PARAMS_EXPORT_VALUE(p, path, power_iters);
+            AMGCL_PARAMS_EXPORT_VALUE(p, path, distributed_lumping);
         }
 #endif
     } prm;
@@ -179,6 +198,18 @@ struct smoothed_aggregation {
                         if (A.col[j] == i || !aggr.strong_connection[j])
                             dia += A.val[j];
                     }
+
+                    detail::distributed_lumping<value_type> lump;
+                    if (prm.distributed_lumping) {
+                        for(ptrdiff_t j = A.ptr[i], e = A.ptr[i+1]; j < e; ++j) {
+                            if (A.col[j] == i)                  lump.keep_diagonal(A.val[j]);
+                            else if (aggr.strong_connection[j]) lump.keep(A.val[j]);
+                            else                                lump.drop(A.val[j]);
+                        }
+                    }
+                    const bool distribute = prm.distributed_lumping && lump.required();
+                    if (distribute) dia = lump(lump.dia);
+
                     if (!math::is_zero(dia)) dia = -omega * math::inverse(dia);
 
                     for(ptrdiff_t ja = A.ptr[i], ea = A.ptr[i + 1]; ja < ea; ++ja) {
@@ -187,7 +218,7 @@ struct smoothed_aggregation {
                         const ptrdiff_t ca = A.col[ja];
                         const value_type va = (ca == i)
                             ? static_cast<value_type>(static_cast<scalar_type>(1 - omega) * math::identity<value_type>())
-                            : static_cast<value_type>(dia * A.val[ja]);
+                            : static_cast<value_type>(dia * (distribute ? lump(A.val[ja]) : static_cast<value_type>(A.val[ja])));
 
                         for(ptrdiff_t jp = P_tent->ptr[ca], ep = P_tent->ptr[ca+1]; jp < ep; ++jp)
                             row.add(P_tent->col[jp], va * P_tent->val[jp]);
