@@ -423,10 +423,30 @@ class comm_pattern {
             return !recv.val.empty();
         }
 
+#if defined(AMGCL_GPU_AWARE_MPI) && defined(AMGCL_CUDA_ASYNC_HALO)
+        template<class G, class H, class X>
+        static auto defer(G &g, H &h, const X &x, int)
+            -> decltype(g.start_pack(x,*h.buf),bool()) {
+            g.start_pack(x,*h.buf);
+            return true;
+        }
+        template<class G, class H, class X>
+        static bool defer(G&, H&, const X&, long) { return false; }
+        template<class G> static auto complete(G &g,int) -> decltype(g.finish_pack()) {
+            g.finish_pack();
+        }
+        template<class G> static void complete(G&,long) {}
+        mutable bool deferred = false;
+#endif
+
         template <class Vector>
         void start_exchange(const Vector &x) const {
             if (!requests.ready) init_requests();
 
+#if defined(AMGCL_GPU_AWARE_MPI) && defined(AMGCL_CUDA_ASYNC_HALO)
+            deferred = (!send.val.empty() || !recv.val.empty()) && defer(*gather,halo,x,0);
+            if (deferred) return;
+#endif
             // The data has to be ready before the sends are started.
             if (!send.val.empty()) halo.pack(*gather, x, send.val);
 
@@ -435,6 +455,13 @@ class comm_pattern {
 
         void finish_exchange() const {
             AMGCL_TIC("MPI Wait");
+#if defined(AMGCL_GPU_AWARE_MPI) && defined(AMGCL_CUDA_ASYNC_HALO)
+            if (deferred) {
+                complete(*gather,0);
+                requests.start();
+                deferred = false;
+            }
+#endif
             requests.wait();
             AMGCL_TOC("MPI Wait");
 

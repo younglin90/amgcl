@@ -491,8 +491,15 @@ void dispatch(std::true_type, Ops&... ops) {
     AMGCL_TOC("fused");
 }
 
+// Device backends may process the entire remaining sequence at once.
+template <class... Ops>
+struct device_batch {
+    static bool run(Ops&...) { return false; }
+};
+
 template <class Op, class... Tail>
 void dispatch(std::false_type, Op &op, Tail&... tail) {
+    if (device_batch<Op, Tail...>::run(op, tail...)) return;
     op.apply();
     fuse(tail...);
 }

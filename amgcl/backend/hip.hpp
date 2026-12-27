@@ -46,6 +46,9 @@ THE SOFTWARE.
 
 #include <amgcl/backend/builtin.hpp>
 #include <amgcl/backend/detail/thrust_ops.hpp>
+#ifdef AMGCL_GPU_FUSED_OPS
+#include <amgcl/backend/detail/thrust_fused.hpp>
+#endif
 #include <amgcl/solver/skyline_lu.hpp>
 #include <amgcl/util.hpp>
 
@@ -256,6 +259,27 @@ class hip_matrix {
                 real beta,  thrust::device_vector<real>       &y
             ) const
         {
+#ifdef AMGCL_GPU_CACHE_DESCRIPTORS
+            // This matrix already owns one mutable SpMV workspace. Reuse
+            // its vector descriptors as well, including for changing Krylov
+            // buffers. The matrix dimensions fix both descriptor sizes.
+            if (!xdesc) {
+                xdesc.reset(detail::hip_vector_description(
+                            const_cast<thrust::device_vector<real>&>(x)),
+                        backend::detail::hip_deleter());
+            } else {
+                AMGCL_CALL_HIP(hipsparseDnVecSetValues(xdesc.get(),
+                            const_cast<real*>(thrust::raw_pointer_cast(x.data()))));
+            }
+            if (!ydesc) {
+                ydesc.reset(detail::hip_vector_description(y),
+                        backend::detail::hip_deleter());
+            } else {
+                AMGCL_CALL_HIP(hipsparseDnVecSetValues(ydesc.get(),
+                            thrust::raw_pointer_cast(y.data())));
+            }
+
+#else
             std::shared_ptr<std::remove_pointer<hipsparseDnVecDescr_t>::type> xdesc(
                     detail::hip_vector_description(const_cast<thrust::device_vector<real>&>(x)),
                     backend::detail::hip_deleter()
@@ -265,6 +289,7 @@ class hip_matrix {
                     backend::detail::hip_deleter()
                     );
 
+#endif
             if (!ready_for_spmv) {
                 size_t buf_size;
 
@@ -297,7 +322,7 @@ class hip_matrix {
                             ydesc.get(),
                             detail::hip_datatype<real>(),
                             HIPSPARSE_SPMV_CSR_ALG1,
-                            thrust::raw_pointer_cast(&buf[0])
+                            thrust::raw_pointer_cast(buf.data())
                             )
                         );
 
@@ -315,7 +340,7 @@ class hip_matrix {
                         ydesc.get(),
                         detail::hip_datatype<real>(),
                         HIPSPARSE_SPMV_CSR_ALG1,
-                        thrust::raw_pointer_cast(&buf[0])
+                        thrust::raw_pointer_cast(buf.data())
                         )
                     );
         }
@@ -343,6 +368,9 @@ class hip_matrix {
         std::shared_ptr<std::remove_pointer<hipsparseSpMatDescr_t>::type> desc;
 
         mutable thrust::device_vector<char> buf;
+#ifdef AMGCL_GPU_CACHE_DESCRIPTORS
+        mutable std::shared_ptr<std::remove_pointer<hipsparseDnVecDescr_t>::type> xdesc, ydesc;
+#endif
         mutable bool ready_for_spmv = false;
 
 };

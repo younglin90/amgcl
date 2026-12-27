@@ -153,3 +153,26 @@ target_rows 2000. Iterations changed from 18 to 19 and true relative
 residuals from 9.67e-9 to 6.31e-9. The result depends on partition sizes
 and hardware. The MPI benchmark driver is tests/test_mpi_pipeline.cpp
 at d3ae1cf, with side length 256 and the overlap flag zero.
+
+### Optional experimental solvers
+
+- `amgcl/solver/pressure.hpp` provides a one-shot CPU pressure solve with
+  a zero initial guess for fully stored, real SPD matrices. A positive
+  `color_block` symmetrically reorders contiguous blocks before ILU0.
+  Set `mixed = true` to try FP32 AMG with double Krylov vectors for
+  up to half the iteration budget. A double residual check determines
+  whether to use FP64 correction. Check the returned residual against
+  the requested tolerance. Both experiments are off by default.
+- Run `test_pressure` for a generated Poisson case or pass a Matrix Market
+  file. Output columns are mode (-2 native, 0 compact, 4 colored, -1 mixed),
+  iterations, true relative residual, fallback flag and elapsed seconds.
+  With cfd1 the colored and mixed paths took 67 and 51 iterations versus
+  50 for the compact path. Neither showed a consistent speed advantage.
+- `amgcl/mpi/solver/pipelined_cg.hpp` implements an optional MPI solver for
+  real SPD problems with a fixed linear SPD preconditioner, double host
+  vectors and matching local row and column partitions. Call
+  `amgcl::mpi::solver::pipelined_cg{}(A,P,b,x)` on all ranks. The solver
+  checks the true residual at termination. The `test_mpi_pipeline` test
+  compares it to single-reduction CG. In the eight-rank fixed grouping
+  case above, pipelining increased median solve time to 23.30 ms.
+- GPU compile options and test coverage are in [GPU_EXPERIMENT.md](../GPU_EXPERIMENT.md).
