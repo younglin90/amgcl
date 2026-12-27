@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <numeric>
 #include <vector>
@@ -27,6 +28,7 @@ struct communication {
         double halo_cost = 1;
         double message_cost = 0;
         double migration_cost = 0; // amortized over expected matrix applications
+        bool sparse_frontier = false; // send newly discovered ghost offsets only
     } prm;
 
     struct metrics {
@@ -143,6 +145,16 @@ private:
         const ptrdiff_t n=A.loc_rows(), N=A.glob_rows(), base=A.loc_col_shift();
         std::vector<ptrdiff_t> perm(n,-1), front, next;
         std::vector<int> outgoing(pattern.recv.count()), incoming(pattern.send.count());
+        const bool sparse = prm.sparse_frontier;
+        std::vector<unsigned char> seen(sparse ? pattern.recv.count() : 0);
+        std::vector<ptrdiff_t> changed;
+        std::vector<MPI_Status> status(sparse ? pattern.send.nbr.size() : 0);
+        if (sparse) {
+            bool fits = true;
+            for (size_t i=0;i<pattern.recv.nbr.size();++i)
+                fits = fits && pattern.recv.ptr[i+1]-pattern.recv.ptr[i] <= (std::numeric_limits<int>::max)();
+            comm.check(fits,"BFS neighbor offsets exceed MPI count range");
+        }
         ptrdiff_t assigned=0, seed=0;
         for (unsigned round=0; assigned<N && round<prm.max_rounds; ++round) {
             const auto count=comm.reduce(MPI_SUM,ptrdiff_t(front.size()));
@@ -166,16 +178,52 @@ private:
                     next.push_back(j);
                 }
             };
-            std::fill(outgoing.begin(),outgoing.end(),0);
+            if (sparse) changed.clear();
+            else std::fill(outgoing.begin(),outgoing.end(),0);
             for (auto i:front) {
                 for (auto k=local.ptr[i]; k<local.ptr[i+1]; ++k)
                     discover(local.col[k]);
-                for (auto k=remote.ptr[i]; k<remote.ptr[i+1]; ++k)
-                    outgoing[pattern.local_index(remote.col[k])]=1;
+                for (auto k=remote.ptr[i]; k<remote.ptr[i+1]; ++k) {
+                    const auto ghost=pattern.local_index(remote.col[k]);
+                    if (!sparse) outgoing[ghost]=1;
+                    else if (!seen[ghost]) {
+                        seen[ghost]=1;
+                        changed.push_back(ghost);
+                    }
+                }
             }
-            pattern.reverse_exchange(outgoing.data(),incoming.data());
-            for (size_t i=0;i<incoming.size();++i)
-                if (incoming[i]) discover(pattern.send.col[i]);
+            if (sparse) {
+                // Each ghost needs at most one notification in a traversal.
+                // Sorted offsets preserve the dense receiver's discovery order.
+                const auto &src=pattern.send;
+                const auto &dst=pattern.recv;
+                const int tag=1004;
+                for(size_t i=0;i<src.nbr.size();++i)
+                    MPI_Irecv(incoming.data()+src.ptr[i],src.ptr[i+1]-src.ptr[i],
+                            MPI_INT,src.nbr[i],tag,comm,&src.req[i]);
+                std::sort(changed.begin(),changed.end());
+                size_t pos=0;
+                for(size_t i=0;i<dst.nbr.size();++i) {
+                    const auto first=dst.ptr[i];
+                    int count=0;
+                    while(pos<changed.size() && changed[pos]<dst.ptr[i+1])
+                        outgoing[first+count++]=static_cast<int>(changed[pos++]-first);
+                    MPI_Isend(outgoing.data()+first,count,MPI_INT,dst.nbr[i],tag,comm,&dst.req[i]);
+                }
+                if (!src.req.empty()) MPI_Waitall(src.req.size(),src.req.data(),status.data());
+                if (!dst.req.empty()) MPI_Waitall(dst.req.size(),dst.req.data(),MPI_STATUSES_IGNORE);
+                for(size_t i=0;i<src.nbr.size();++i) {
+                    int count=0;
+                    MPI_Get_count(&status[i],MPI_INT,&count);
+                    const auto first=src.ptr[i];
+                    for(int k=0;k<count;++k)
+                        discover(src.col[first+incoming[first+k]]);
+                }
+            } else {
+                pattern.reverse_exchange(outgoing.data(),incoming.data());
+                for (size_t i=0;i<incoming.size();++i)
+                    if (incoming[i]) discover(pattern.send.col[i]);
+            }
             front.swap(next);
         }
         if (assigned!=N) return {};

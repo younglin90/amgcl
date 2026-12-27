@@ -39,6 +39,21 @@ static void check_path(mpi::communicator comm, int active, bool interleaved, boo
     p.max_rounds=N;
     Policy select(p);
     auto plan=select.select(A);
+    auto sparse=p;
+    sparse.sparse_frontier=true;
+    auto compact=Policy(sparse).select(A);
+    comm.check(bool(plan)==bool(compact),"sparse BFS acceptance differs");
+    if (plan) {
+        comm.check(plan.after.cut==compact.after.cut && plan.after.halo==compact.after.halo
+                && plan.moved==compact.moved,"sparse BFS metrics differ");
+        for(bool local : {true,false}) {
+            auto a=local ? plan.I->local() : plan.I->remote();
+            auto b=local ? compact.I->local() : compact.I->remote();
+            comm.check(a->nnz==b->nnz && std::equal(a->ptr,a->ptr+n+1,b->ptr)
+                    && (!a->nnz || std::equal(a->col,a->col+a->nnz,b->col)),
+                    "sparse BFS permutation differs");
+        }
+    }
     comm.check(bool(plan)==(interleaved && active>1),"unexpected BFS decision");
     if (!plan) return;
 

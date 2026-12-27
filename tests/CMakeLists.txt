@@ -154,6 +154,8 @@ if (TARGET eigen_target)
 endif()
 
 if (TARGET mpi_target)
+    add_executable(mpi_pressure_repartition EXCLUDE_FROM_ALL mpi_pressure_repartition.cpp)
+    target_link_libraries(mpi_pressure_repartition amgcl mpi_target)
     add_executable(mpi_pressure_modes EXCLUDE_FROM_ALL mpi_pressure_modes.cpp)
     target_link_libraries(mpi_pressure_modes amgcl mpi_target)
     add_executable(mpi_pressure_profile EXCLUDE_FROM_ALL mpi_pressure_modes.cpp

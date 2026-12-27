@@ -32,9 +32,9 @@ does not count as a pass.
 | 23 | Adaptive smoothing | In progress | Optional extra symmetric sweeps below half the finest NNZ. Three large pilots passed. |
 | 24 | Cycle choice | In progress | Seven candidates on small grids. Two ILU candidates on three large grids. Calibration costs remain. |
 | 25 | Graph partitioning | In progress | Opt-in BFS and candidate comparison. External partitioners untested. |
-| 26 | Distributed reordering | In progress | Distributed permutation and inverse tested on 1/2/3/4/8 ranks. |
-| 27 | Dynamic repartitioning | In progress | Movement penalty and bounded search tested. Large CFD validation pending. |
-| 28 | Communication volume objective | In progress | 96-row interleaved path on eight ranks reduced halo from 190 to 14 entries. |
+| 26 | Distributed reordering | In progress | Dense and sparse BFS produced identical small permutation data at 1/2/3/4/8 ranks. |
+| 27 | Dynamic repartitioning | In progress | Movement penalty and bounded search tested. parabolic_fem 2/4/8, cfd1 and cfd2 4 ranks measured. See mpi_frontier.md. |
+| 28 | Communication volume objective | In progress | Eight ranks reduced halo from 190 to 14 on the interleaved path and 1816378 to 8471 on parabolic_fem. Eight-rank setup still dominates. |
 | 29 | NUMA placement | In progress | NUMA detection with affinity fallback tested. Hardware binding unverified. |
 | 30 | Cache-aware ordering | In progress | Optional cache-scored BFS / reverse ordering. Large performance pending. |
 | 31 | SpMV bandwidth | In progress | Batched eight-RHS SpMV smoke. See host_batch.md. |
@@ -66,7 +66,7 @@ does not count as a pass.
 | 57 | Coupled flow systems | In progress | Manufactured three-variable flow, 6912 DOF, four preconditioners passed. See coupled_flow.md. |
 | 58 | Million to ten-million row systems | In progress | 1M and 10M numerical tests passed. See mpi_transport.md for timing limits. |
 | 59 | Multi-node 16/32/64 ranks | In progress | Placement validation and 2-rank smoke passed. Single-host rejected in full mode. 16/32/64 ranks on distinct hosts pending. |
-| 60 | CI regression checks | In progress | Hosted pressure workflow passed on a501bef. Block GCR checked with FMA on/off. Full cross-platform CI pending. |
+| 60 | CI regression checks | In progress | All five cross-platform jobs passed on a501bef including Ubuntu 26.04 GCC. Hosted pressure check passed on 3a05d99. Later commits require separate runs. |
 
 ## Reproduction and outstanding checks
 
