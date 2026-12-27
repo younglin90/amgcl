@@ -166,6 +166,40 @@ bool lump_to_pattern(const Matrix &A, float tol, Matrix &B) {
     return bad == 0;
 }
 
+/// Lumps the small entries of the coarse matrix to its diagonal.
+/**
+ * \param B      The result of the previous call, if any. Its pattern is kept
+ *               unless any of the entries missing there exceeds ten times the
+ *               tolerance.
+ * \param reuse  B may be updated in place.
+ */
+template <typename V, typename C, typename P>
+std::shared_ptr< backend::crs<V, C, P> > lump_coarse(
+        const backend::crs<V, C, P> &A, float tol,
+        std::shared_ptr< backend::crs<V, C, P> > B = nullptr, bool reuse = false)
+{
+    if (B && !reuse) B = std::make_shared< backend::crs<V, C, P> >(*B);
+    if (B && lump_to_pattern(A, 10 * tol, *B)) return B;
+    return lump_small(A, tol);
+}
+
+/// Same for the matrices in the device memory. This is done on the host.
+template <class Matrix>
+std::shared_ptr<Matrix> lump_coarse(
+        const Matrix &A, float tol, std::shared_ptr<Matrix> B = nullptr, bool = false)
+{
+    auto H = A.to_host();
+    backend::sort_rows(*H);
+
+    decltype(H) K;
+    if (B) {
+        K = B->to_host();
+        backend::sort_rows(*K);
+    }
+
+    return std::make_shared<Matrix>(*lump_coarse(*H, tol, K, true));
+}
+
 } // namespace detail
 } // namespace coarsening
 } // namespace amgcl
