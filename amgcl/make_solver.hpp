@@ -154,6 +154,10 @@ class make_solver : public amgcl::detail::non_copyable {
          */
         template <class Vec1, class Vec2>
         std::tuple<size_t, scalar_type> operator()(const Vec1 &rhs, Vec2 &&x) const {
+            static_assert(
+                    !backend::approximate_matrix<typename Precond::backend_type>::value,
+                    "The preconditioner stores a rounded copy of the system matrix. "
+                    "Pass the matrix to the solver explicitly: solve(A, rhs, x)");
             return S(P, rhs, x);
         }
 
@@ -184,7 +188,7 @@ class make_solver : public amgcl::detail::non_copyable {
         template <class Vec1, class Vec2>
         void apply(const Vec1 &rhs, Vec2 &&x) const {
             backend::clear(x);
-            (*this)(rhs, x);
+            S(P, rhs, x);
         }
 
         /// Returns reference to the constructed preconditioner.
