@@ -314,7 +314,7 @@ class ilu_solve< backend::builtin<value_type, col_type, ptr_type> > {
                 // worth it unless these come in blocks.
                 const bool pays_off = num_threads() > 1 ?
                     levels.pays_off(work, num_threads()) :
-                    simd_lanes<value_type>::value > 1 && levels.block_size() > 1;
+                    simd_lanes<value_type>::value > 1 && levels.has_blocks();
 
                 if (!pays_off) {
                     this->A = matrix;
