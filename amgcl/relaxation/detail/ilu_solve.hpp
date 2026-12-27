@@ -32,12 +32,14 @@ THE SOFTWARE.
  *         incomplete LU factorization.
  */
 
+#include <atomic>
 #include <limits>
 #include <memory>
 
 #include <amgcl/backend/interface.hpp>
 #include <amgcl/backend/builtin.hpp>
 #include <amgcl/backend/builtin_hybrid.hpp>
+#include <amgcl/relaxation/detail/ilu0_sweep.hpp>
 #include <amgcl/relaxation/detail/level_solver.hpp>
 #include <amgcl/relaxation/detail/level_schedule.hpp>
 #include <amgcl/util.hpp>
@@ -99,6 +101,18 @@ class ilu_solve {
             t2(Backend::create_vector(backend::rows(*L), bprm))
         {}
 
+        /// For the ILU0 factors of A.
+        template <class Matrix>
+        ilu_solve(
+                const Matrix&,
+                std::shared_ptr<build_matrix> L,
+                std::shared_ptr<build_matrix> U,
+                std::shared_ptr<backend::numa_vector<value_type> > D,
+                const params &prm = params(),
+                const backend_params &bprm = backend_params()
+                ) : ilu_solve(L, U, D, prm, bprm)
+        {}
+
         template <class Vector>
         void solve(Vector &x) {
             vector *y0 = t1.get();
@@ -115,6 +129,14 @@ class ilu_solve {
                 backend::residual(*y0, *U, x, *y1);
                 backend::vmul(prm.damping, *D, *y1, (1-prm.damping), x);
             }
+        }
+
+        /// x = x + damping * (LU)^-1 (rhs - A x). Overwrites tmp.
+        template <class Matrix, class VectorRHS, class VectorX, class VectorTMP>
+        void relax(scalar_type damping, const Matrix &A, const VectorRHS &rhs, VectorX &x, VectorTMP &tmp) {
+            backend::residual(rhs, A, x, tmp);
+            solve(tmp);
+            backend::axpby(damping, tmp, math::identity<scalar_type>(), x);
         }
 
         size_t bytes() const {
@@ -185,34 +207,60 @@ class ilu_solve< backend::builtin<value_type, col_type, ptr_type> > {
                 std::shared_ptr<backend::numa_vector<value_type> > D,
                 const params &prm = params(),
                 const backend_params& bprm = backend_params()
-                ) : prm(prm)
+                ) : prm(prm), sweep_matrix(0)
         {
-            if(prm.iters == 0)
-            {
-                if (prm.serial)
-                    serial_init(L, U, D);
-                else
-                    parallel_init(L, U, D);
-            }
-            else
-            {
-                serial_init(L, U, D);
-                t1 = Backend::create_vector(backend::rows(*L), bprm);
-                t2 = Backend::create_vector(backend::rows(*L), bprm);
-            }
+            init(L, U, D, bprm);
+        }
+
+        /// For the ILU0 factors of A.
+        /**
+         * If the factorization has only changed the diagonal of A, and the
+         * parallel version is used, then relax() computes the residual and
+         * solves the triangular systems at the same time.
+         */
+        template <class Matrix>
+        ilu_solve(
+                const Matrix &A,
+                std::shared_ptr<build_matrix> L,
+                std::shared_ptr<build_matrix> U,
+                std::shared_ptr<backend::numa_vector<value_type> > D,
+                const params &prm = params(),
+                const backend_params& bprm = backend_params()
+                ) : prm(prm), sweep_matrix(0)
+        {
+            if (!init_sweep(A, *L, *U, *D)) init(L, U, D, bprm);
         }
 
         template <class Vector>
         void solve(Vector &x) {
             if(prm.iters == 0)
             {
-                if (prm.serial)
+                if (small_sweep)
+                    small_sweep->solve(x);
+                else if (large_sweep)
+                    large_sweep->solve(x);
+                else if (prm.serial)
                     serial_solve(x);
                 else
                     parallel_solve(x);
             }
             else
                 solve_jacobi(x);
+        }
+
+        /// x = x + damping * (LU)^-1 (rhs - A x). Overwrites tmp.
+        template <class Matrix, class VectorRHS, class VectorX, class VectorTMP>
+        void relax(scalar_type damping, const Matrix &A, const VectorRHS &rhs, VectorX &x, VectorTMP &tmp) {
+            if (damping == math::identity<scalar_type>() && has_sweep_for(A)) {
+                if (small_sweep)
+                    small_sweep->relax(rhs, x, tmp);
+                else
+                    large_sweep->relax(rhs, x, tmp);
+            } else {
+                backend::residual(rhs, A, x, tmp);
+                solve(tmp);
+                backend::axpby(damping, tmp, math::identity<scalar_type>(), x);
+            }
         }
 
         size_t bytes() const {
@@ -224,6 +272,9 @@ class ilu_solve< backend::builtin<value_type, col_type, ptr_type> > {
 
             if (lower) b += lower->bytes();
             if (upper) b += upper->bytes();
+
+            if (small_sweep) b += small_sweep->bytes();
+            if (large_sweep) b += large_sweep->bytes();
 
             if(t1) b += backend::bytes(*t1);
             if(t2) b += backend::bytes(*t2);
@@ -247,6 +298,152 @@ class ilu_solve< backend::builtin<value_type, col_type, ptr_type> > {
         std::shared_ptr<matrix_diagonal> D;
 
         std::shared_ptr<vector> t1, t2;
+
+        // Replaces the triangular solvers for the matrices without fill-in. As
+        // there, the row numbers are stored as int whenever possible.
+        std::unique_ptr< ilu0_sweep<value_type, int> >       small_sweep;
+        std::unique_ptr< ilu0_sweep<value_type, ptrdiff_t> > large_sweep;
+
+        // The matrix these were created for. Only used to check if relax() gets
+        // the same one, the matrix may not exist any more.
+        const build_matrix *sweep_matrix;
+
+        bool has_sweep_for(const build_matrix &A) const { return sweep_matrix == &A; }
+
+        template <class Matrix>
+        bool has_sweep_for(const Matrix&) const { return false; }
+
+        void init(
+                std::shared_ptr<build_matrix>    L,
+                std::shared_ptr<build_matrix>    U,
+                std::shared_ptr<matrix_diagonal> D,
+                const backend_params &bprm
+                )
+        {
+            if(prm.iters == 0)
+            {
+                if (prm.serial)
+                    serial_init(L, U, D);
+                else
+                    parallel_init(L, U, D);
+            }
+            else
+            {
+                serial_init(L, U, D);
+                t1 = Backend::create_vector(backend::rows(*L), bprm);
+                t2 = Backend::create_vector(backend::rows(*L), bprm);
+            }
+        }
+
+        // Levels are only useful when these are wide enough for the threads.
+        // A single thread only gains from processing several rows at once. This
+        // requires jumping between the rows, which is not worth it unless these
+        // come in blocks.
+        static bool pays_off(const level_schedule &levels, const build_matrix &A) {
+            const double work = 1.0 * backend::nonzeros(A) + 4.0 * backend::rows(A);
+
+            return num_threads() > 1 ?
+                levels.pays_off(work, num_threads()) :
+                simd_lanes<value_type>::value > 1 && levels.has_blocks();
+        }
+
+        // Replaces the values of L if successful.
+        template <class Matrix>
+        bool init_sweep(const Matrix&,
+                build_matrix&, const build_matrix&, const matrix_diagonal&)
+        {
+            return false;
+        }
+
+#ifndef AMGCL_DETERMINISTIC_REDUCTIONS
+        // This is only used if it pays off, and that depends on the number of
+        // threads. The rounding errors are not the same as without it.
+        bool init_sweep(const build_matrix &A,
+                build_matrix &L, const build_matrix &U, const matrix_diagonal &D)
+        {
+            if (prm.iters || prm.serial) return false;
+
+            matrix_diagonal a(D.size(), false);
+            if (!only_diagonal_changed(A, L, U, D, a)) return false;
+
+            const level_schedule levels(A, true, num_threads());
+            if (!pays_off(levels, L) || !levels.reversible(U)) return false;
+
+            restore(A, L);
+
+            if (D.size() <= static_cast<size_t>((std::numeric_limits<int>::max)()))
+                small_sweep.reset(new ilu0_sweep<value_type, int>(levels, L, a, U, D));
+            else
+                large_sweep.reset(new ilu0_sweep<value_type, ptrdiff_t>(levels, L, a, U, D));
+
+            sweep_matrix = &A;
+            return true;
+        }
+#endif
+
+        // Checks if L_ij = a_ij D_j below the diagonal, and U_ij = a_ij above.
+        // Also extracts the diagonal.
+        static bool only_diagonal_changed(const build_matrix &A, const build_matrix &L,
+                const build_matrix &U, const matrix_diagonal &D, matrix_diagonal &a)
+        {
+            const ptrdiff_t n = D.size();
+            std::atomic<bool> changed(false);
+
+#pragma omp parallel for
+            for(ptrdiff_t i = 0; i < n; ++i) {
+                if (changed.load(std::memory_order_relaxed)) continue;
+
+                ptrdiff_t l = L.ptr[i], u = U.ptr[i];
+                int diagonals = 0;
+                bool same = true;
+
+                for(ptrdiff_t j = A.ptr[i], e = A.ptr[i+1]; j < e; ++j) {
+                    const ptrdiff_t c = A.col[j];
+
+                    if (c == i) {
+                        a[i] = A.val[j];
+                        ++diagonals;
+                    } else if (c < i) {
+                        same = same && found(L, l, L.ptr[i+1], c, A.val[j] * D[c]);
+                    } else {
+                        same = same && found(U, u, U.ptr[i+1], c, A.val[j]);
+                    }
+                }
+
+                if (!same || diagonals != 1) changed = true;
+            }
+
+            return !changed;
+        }
+
+        // Replaces L_ij with a_ij.
+        static void restore(const build_matrix &A, build_matrix &L) {
+            const ptrdiff_t n = backend::rows(L);
+
+#pragma omp parallel for
+            for(ptrdiff_t i = 0; i < n; ++i) {
+                ptrdiff_t k = A.ptr[i];
+                for(ptrdiff_t j = L.ptr[i], e = L.ptr[i+1]; j < e; ++j, ++k) {
+                    while(static_cast<ptrdiff_t>(A.col[k]) != static_cast<ptrdiff_t>(L.col[j])) ++k;
+                    L.val[j] = A.val[k];
+                }
+            }
+        }
+
+        // Checks if the next nonzero in the row is v in the given column. Zeros
+        // are not stored in the factors.
+        static bool found(const build_matrix &M, ptrdiff_t &pos, ptrdiff_t end,
+                ptrdiff_t c, const value_type &v)
+        {
+            if (math::is_zero(v)) return pos == end || M.col[pos] != c;
+            if (pos == end || M.col[pos] != c) return false;
+
+            // The value is the same, but the compiler may have rounded it in a
+            // different way.
+            const scalar_type eps = 4 * std::numeric_limits<scalar_type>::epsilon();
+            const value_type d = M.val[pos++] - v;
+            return math::norm(d) <= eps * math::norm(v);
+        }
 
         void serial_init(
                 std::shared_ptr<build_matrix>    L,
@@ -307,16 +504,7 @@ class ilu_solve< backend::builtin<value_type, col_type, ptr_type> > {
                 const build_matrix &A = *matrix;
                 const ptrdiff_t n = backend::rows(A);
 
-                const double work = 1.0 * backend::nonzeros(A) + 4.0 * n;
-
-                // A single thread only gains from processing several rows at
-                // once. This requires jumping between the rows, which is not
-                // worth it unless these come in blocks.
-                const bool pays_off = num_threads() > 1 ?
-                    levels.pays_off(work, num_threads()) :
-                    simd_lanes<value_type>::value > 1 && levels.has_blocks();
-
-                if (!pays_off) {
+                if (!pays_off(levels, A)) {
                     this->A = matrix;
                     if (!lower) dia = diagonal;
                 } else if (n <= (std::numeric_limits<int>::max)()) {

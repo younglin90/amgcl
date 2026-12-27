@@ -36,7 +36,7 @@ THE SOFTWARE.
 #include <utility>
 #include <vector>
 
-#include <amgcl/backend/interface.hpp>
+#include <amgcl/backend/builtin.hpp>
 #include <amgcl/util.hpp>
 
 namespace amgcl {
@@ -89,6 +89,43 @@ class level_schedule {
             const ptrdiff_t end = std::min(beg + chunk, size);
 
             return std::make_pair(start[level] + beg, start[level] + end);
+        }
+
+        /// Checks if the levels may be processed in the reverse order as well.
+        /**
+         * The schedule is for the lower triangle of the matrix. In the reverse
+         * order it works for the upper triangle when each of the rows only
+         * depends on the rows of the following levels, or on the following rows
+         * of the same block. This is so if the sparsity pattern is symmetric.
+         */
+        template <class Matrix>
+        bool reversible(const Matrix &A) const {
+            const ptrdiff_t n = backend::rows(A);
+
+            // Levels and blocks of the rows
+            backend::numa_vector<ptrdiff_t> level(n, false), block(n, false);
+#pragma omp parallel for
+            for(ptrdiff_t l = 0; l < nlev; ++l) {
+                for(ptrdiff_t p = start[l]; p < start[l+1]; ++p) {
+                    const ptrdiff_t b = order[p];
+                    const ptrdiff_t e = bounds.empty() ? b + 1 : bounds[b + 1];
+                    for(ptrdiff_t i = first(b); i < e; ++i) {
+                        level[i] = l;
+                        block[i] = b;
+                    }
+                }
+            }
+
+            ptrdiff_t bad = 0;
+#pragma omp parallel for reduction(+:bad)
+            for(ptrdiff_t i = 0; i < n; ++i) {
+                for(ptrdiff_t j = A.ptr[i], e = A.ptr[i+1]; j < e; ++j) {
+                    const ptrdiff_t c = A.col[j];
+                    if (c > i && level[c] <= level[i] && block[c] != block[i]) ++bad;
+                }
+            }
+
+            return !bad;
         }
 
         /// Checks if the levels are wide enough to be split between threads.
