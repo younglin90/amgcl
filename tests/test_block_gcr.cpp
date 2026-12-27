@@ -1,6 +1,7 @@
 #include <amgcl/backend/host_operator.hpp>
 #include <amgcl/solver/block_gcr.hpp>
 #include <iostream>
+#include <limits>
 int main(){
     using H=amgcl::backend::host_operator<>;
     using G=amgcl::solver::block_gcr;
@@ -30,7 +31,26 @@ int main(){
             G::vector y(n),z(n);
             amgcl::backend::residual(b[j],op,x[j],y);
             amgcl::backend::residual(b[j],*A,x[j],z);
-            if(y!=z) return 3;
+            // The blocked and CSR kernels may contract different multiply-adds.
+            // Check each against the row formula, including tiny and zero loads.
+            for(int i=0;i<n;++i) {
+                long double ref=b[j][i], scale=std::abs(ref);
+                for(int k=p[i];k<p[i+1];++k) {
+                    const long double term=static_cast<long double>(v[k])*x[j][c[k]];
+                    ref-=term;
+                    scale+=std::abs(term);
+                }
+                const long double bound=(2*(p[i+1]-p[i])+1)*
+                    std::numeric_limits<double>::epsilon()*scale;
+                if(!(std::abs(y[i]-ref)<=bound && std::abs(z[i]-ref)<=bound)) {
+                    std::cerr<<"block "<<d<<" rhs "<<j<<" row "<<i
+                        <<" blocked "<<y[i]<<" csr "<<z[i]<<" reference "<<ref
+                        <<" bound "<<bound<<"\n";
+                    return 3;
+                }
+            }
+            using amgcl::solver::detail::scaled_norm;
+            if(!(scaled_norm(y)<=solver.tol*scaled_norm(b[j]))) return 4;
         }
         std::cout<<d<<" "<<result.steps<<" "<<result.relative[0]<<" "<<result.relative[2]<<"\n";
     }
