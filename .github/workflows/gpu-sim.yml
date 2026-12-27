@@ -80,6 +80,7 @@ jobs:
           vgpu run ./examples/solver_cuda -n 32 -p solver.type=gmres -p precond.relax.type=ilu0
           vgpu run ./examples/solver_cuda -n 32 -p solver.type=bicgstabl -p precond.relax.type=damped_jacobi
           vgpu run ./examples/solver_cuda -n 32 -p solver.type=idrs -p precond.relax.type=iluk
+          vgpu run ./examples/solver_cuda -n 32 -p solver.type=bicgstab -p precond.coarsening.type=lair -p precond.relax.type=fc_jacobi -p precond.npre=0
 
       # Block values, mixed precision, 64bit indices, and the cuSPARSE ILU(0)
       - name: Backend tests
@@ -94,6 +95,7 @@ jobs:
           vgpu run ./examples/solver_cuda_device_setup -n 32
           vgpu run ./examples/solver_cuda_device_setup -n 32 -p precond.coarsening.type=aggregation -p precond.relax.type=chebyshev
           vgpu run ./examples/solver_cuda_device_setup -n 32 -p precond.coarsening.type=ruge_stuben -p precond.relax.type=ilu0
+          vgpu run ./examples/solver_cuda_device_setup -n 32 -p solver.type=bicgstab -p precond.coarsening.type=lair -p precond.relax.type=fc_jacobi -p precond.npre=0
 
       # The two coupled-system examples need input files, so a small
       # two-unknowns-per-node system (2D grid, 4608 unknowns) is generated.

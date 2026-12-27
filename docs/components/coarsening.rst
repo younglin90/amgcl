@@ -91,6 +91,37 @@ Local approximate ideal restriction (lAIR)
          Interpolate from the strongest coarse neighbor only. This is cheaper
          and sufficient for advection-dominated problems.
 
+      .. cpp:member:: float drop_r = 0
+
+         Drop tolerance for the restriction. An entry is removed when
+         :math:`|r_{ij}| < \varepsilon_R \max_k|r_{ik}|`. The coarse point of the
+         row is always kept. Is not supported with MPI.
+
+      .. cpp:member:: float drop_a = 0
+
+         Drop tolerance for the coarse matrices. An off-diagonal entry is removed
+         and added to the diagonal, which preserves the row sums, when
+         :math:`|a_{ij}| < \varepsilon_A \max_k|a_{ik}|`. ``rebuild()`` keeps the
+         set of the removed entries selected during its first call, unless one of
+         them exceeds ten times the tolerance. Is not supported with MPI.
+
+   The method converges best when combined with the F-F-C Jacobi relaxation
+   (:cpp:class:`amgcl::relaxation::fc_jacobi`) after the coarse correction, and
+   no relaxation before it. Removal of the small entries reduces the operator
+   complexity, and is necessary with the larger values of ``eps_strong``. For
+   example, the following runtime parameters are suitable for
+   convection-dominated problems::
+
+       precond.coarsening.type=lair
+       precond.coarsening.drop_r=0.05
+       precond.coarsening.drop_a=0.01
+       precond.relax.type=fc_jacobi
+       precond.npre=0
+
+   When both convection and diffusion are significant (the cell Peclet number is
+   about 10), ``eps_strong=0.5`` together with ``one_point=true`` may be faster.
+   Do not use these two for diffusion-dominated problems.
+
 Aggregation-based coarsening
 ----------------------------
 
@@ -123,6 +154,20 @@ parameters:
          :math:`i` and :math:`j` are considered to be connected to each other
          if :math:`\frac{a_{ij}^2}{a_{ii}a_{jj}} > \varepsilon_{strong}` with
          fixed :math:`0 < \varepsilon_{strong} < 1`.
+
+      .. cpp:member:: bool symmetrize = false
+
+         Replace :math:`|a_{ij}|` with :math:`(|a_{ij}| + |a_{ji}|) / 2` in the
+         definition above [BMMR10]_. When the matrix is not symmetric, a
+         variable may be strongly connected to another one, but not the other
+         way around. This is always so for the upwind discretization of a
+         convection-dominated problem. The aggregates are small in this case,
+         the coarse matrices are expensive, and the solver takes many
+         iterations or does not converge. The option usually solves this, and is
+         recommended for any nonsymmetric problem. The outcome is the same for
+         symmetric matrices. Only the choice of the connections is affected: the
+         system matrix does not change. The parameter is also supported by the
+         distributed (MPI) coarsening, and during the setup on a GPU.
 
       .. cpp:member:: bool parallel = false
 

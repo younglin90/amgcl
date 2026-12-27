@@ -238,6 +238,64 @@ BOOST_AUTO_TEST_CASE(aggregates)
     BOOST_CHECK_LT(h.count, 2 * d.count);
 }
 
+// Strong connections and aggregates of a nonsymmetric matrix.
+template <typename real>
+void test_strength(const host_matrix<real> &A) {
+    std::vector<char> plain;
+
+    for(bool symmetrize : {false, true}) {
+        coarsening::plain_aggregates::params prm;
+        prm.mis2       = true;
+        prm.symmetrize = symmetrize;
+        coarsening::plain_aggregates h(A, prm);
+        backend::device_aggregates   d(backend::device_csr<real>(A), prm.eps_strong, symmetrize);
+
+        std::vector<char> strong(A.nnz);
+        std::vector<ptrdiff_t> id(A.nrows);
+        thrust::copy(d.strong_connection.begin(), d.strong_connection.end(), strong.begin());
+        thrust::copy(d.id.begin(), d.id.end(), id.begin());
+
+        BOOST_CHECK_EQUAL(d.count, h.count);
+        BOOST_CHECK(id == h.id);
+        BOOST_CHECK(strong == h.strong_connection);
+
+        // Make sure that the option makes a difference here.
+        BOOST_CHECK(plain != strong);
+        plain = strong;
+    }
+}
+
+BOOST_AUTO_TEST_CASE(symmetrized_strength)
+{
+    typedef static_matrix<double, 3, 3> block;
+
+    problem<1> p(16);
+    // Upwinding, and a few connections that are missing in one of the rows.
+    std::vector<ptrdiff_t> ptr(1, 0), col;
+    std::vector<double> val;
+    for(ptrdiff_t i = 0; i < static_cast<ptrdiff_t>(p.size()); ++i) {
+        for(ptrdiff_t j = p.ptr[i]; j < p.ptr[i+1]; ++j) {
+            if (p.col[j] > i && (i + p.col[j]) % 13 == 0) continue;
+            col.push_back(p.col[j]);
+            val.push_back(p.col[j] > i ? 0.02 * (1 + i % 9) * p.val[j] : p.val[j]);
+        }
+        ptr.push_back(col.size());
+    }
+
+    host_matrix<double> A(p.size(), p.size(), ptr, col, val);
+    backend::sort_rows(A);
+    test_strength<double>(A);
+
+    std::vector<block> bval(val.size());
+    for(size_t j = 0; j < val.size(); ++j) {
+        bval[j] = val[j] * math::identity<block>();
+        bval[j](0,1) = 0.1 * val[j];
+    }
+    host_matrix<block> B(p.size(), p.size(), ptr, col, bval);
+    backend::sort_rows(B);
+    test_strength<block>(B);
+}
+
 BOOST_AUTO_TEST_CASE(transfer_operators)
 {
     // Pointwise aggregation is performed on the host, so that the operators

@@ -5,10 +5,12 @@ Bibliography
 .. [ABHT03] Adams, M., Brezina, M., Hu, J., & Tuminaro, R. (2003). `Parallel multigrid smoothing: polynomial versus Gauss–Seidel <https://doi.org/10.1016/S0021-9991(03)00194-3>`_. Journal of Computational Physics, 188(2), 593-610.
 .. [Alex00] A. Alexandrescu, Modern C++ design: generic programming and design patterns applied, AddisonWesley, 2001.
 .. [AnCD15] Anzt, Hartwig, Edmond Chow, and Jack Dongarra. `Iterative sparse triangular solves for preconditioning <https://doi.org/10.1007/978-3-662-48096-0_50>`_. European Conference on Parallel Processing. Springer Berlin Heidelberg, 2015.
+.. [AuCW21] Austin, Anthony P., Noel Chalmers, and Tim Warburton. `Initial guesses for sequences of linear systems in a GPU-accelerated incompressible flow solver <https://arxiv.org/abs/2009.10863>`_. SIAM Journal on Scientific Computing (2021).
 .. [BaJM05] Baker, A. H., Jessup, E. R., & Manteuffel, T. (2005). `A technique for accelerating the convergence of restarted GMRES <https://doi.org/10.1137/S0895479803422014>`_. SIAM Journal on Matrix Analysis and Applications, 26(4), 962-984.
 .. [Barr94] Barrett, Richard, et al. `Templates for the solution of linear systems: building blocks for iterative methods <https://www.netlib.org/templates/templates.pdf>`_. Vol. 43. Siam, 1994.
 .. [BeGL05] Benzi, Michele, Gene H. Golub, and Jörg Liesen. `Numerical solution of saddle point problems <https://doi.org/10.1017/S0962492904000212>`_. Acta numerica 14 (2005): 1-137.
 .. [BeDO12] Bell, Nathan, Steven Dalton, and Luke N. Olson. `Exposing fine-grained parallelism in algebraic multigrid methods <https://doi.org/10.1137/110838844>`_. SIAM Journal on Scientific Computing 34.4 (2012): C123-C152.
+.. [BMMR10] Brezina, M., Manteuffel, T., McCormick, S., Ruge, J., & Sanders, G. (2010). `Towards adaptive smoothed aggregation (αSA) for nonsymmetric problems <https://doi.org/10.1137/080727336>`_. SIAM Journal on Scientific Computing, 32(1), 14-39.
 .. [BrGr02] Bröker, Oliver, and Marcus J. Grote. `Sparse approximate inverse smoothers for geometric and algebraic multigrid <https://doi.org/10.1016/S0168-9274(01)00110-6>`_. Applied numerical mathematics 41.1 (2002): 61-80.
 .. [BrMH85] Brandt, A., McCormick, S., & Huge, J. (1985). Algebraic multigrid (AMG) for sparse matrix equations. Sparsity and its Applications, 257.
 .. [BrCC15] Brown, Geoffrey L., David A. Collins, and Zhangxin Chen. `Efficient preconditioning for algebraic multigrid and red-black ordering in adaptive-implicit black-oil simulations <https://doi.org/10.2118/173231-MS>`_. SPE Reservoir Simulation Symposium. Society of Petroleum Engineers, 2015.
@@ -22,6 +24,7 @@ Bibliography
 .. [Demi21] Demidov, D. E. `Partial Reuse AMG Setup Cost Amortization Strategy for the Solution of Non-Steady State Problems <https://doi.org/10.1134/S1995080221110093>`_. Lobachevskii Journal of Mathematics 42.11 (2021): 2530-2536.
 .. [Demi22] Demidov, Denis. `Efficient solution of 3D elasticity problems with smoothed aggregation algebraic multigrid and block arithmetics <https://arxiv.org/abs/2202.09056>`_. arXiv preprint arXiv:2202:09056 (2022).
 .. [ElHS08] Elman, Howard, et al. `A taxonomy and comparison of parallel block multi-level preconditioners for the incompressible Navier–Stokes equations <https://doi.org/10.1016/j.jcp.2007.09.026>`_. Journal of Computational Physics 227.3 (2008): 1790-1808.
+.. [Fisc98] Fischer, Paul F. `Projection techniques for iterative solution of Ax = b with successive right-hand sides <https://ntrs.nasa.gov/citations/19940020363>`_. Computer Methods in Applied Mechanics and Engineering 163.1-4 (1998): 193-204.
 .. [Fokk96] Fokkema, Diederik R. "Enhanced implementation of BiCGstab (l) for solving linear systems of equations." Universiteit Utrecht. Mathematisch Instituut, 1996.
 .. [FrVu01] Frank, Jason, and Cornelis Vuik. `On the construction of deflation-based preconditioners <https://doi.org/10.1137/S1064827500373231>`_. SIAM Journal on Scientific Computing 23.2 (2001): 442-462.
 .. [GhKK12] P. Ghysels, P. Kłosiewicz, and W. Vanroose. `Improving the arithmetic intensity of multigrid with the help of polynomial smoothers <https://doi.org/10.1002/nla.1808>`_.  Numer. Linear Algebra Appl. 2012;19:253-267.
@@ -29,6 +32,7 @@ Bibliography
 .. [GmHJ15] Gmeiner, Björn, et al. `A quantitative performance study for Stokes solvers at the extreme scale <https://doi.org/10.1016/j.jocs.2016.06.006>`_. Journal of Computational Science 17 (2016): 509-521.
 .. [Grie14] Gries, Sebastian, et al. `Preconditioning for efficiently applying algebraic multigrid in fully implicit reservoir simulations <https://doi.org/10.2118/163608-PA>`_. SPE Journal 19.04 (2014): 726-736.
 .. [GrHu97] Grote, Marcus J., and Thomas Huckle. `Parallel preconditioning with sparse approximate inverses <https://doi.org/10.1137/S1064827594276552>`_. SIAM Journal on Scientific Computing 18.3 (1997): 838-853.
+.. [GuKR24] Guido, Margherita, Daniel Kressner, and Paolo Ricci. `Subspace acceleration for a sequence of linear systems and application to plasma simulation <https://arxiv.org/abs/2309.02156>`_. Journal of Scientific Computing (2024).
 .. [Meye05] S. Meyers, Effective C++: 55 specific ways to improve your programs and designs, Pearson Education, 2005.
 .. [MiKu03] Mittal, R. C., and A. H. Al-Kurdi. `An efficient method for constructing an ILU preconditioner for solving large sparse nonsymmetric linear systems by the GMRES method <https://doi.org/10.1016/S0898-1221(03)00154-8>`_. Computers & Mathematics with applications 45.10-11 (2003): 1757-1772.
 .. [PaSa75] Paige, Christopher C., and Michael A. Saunders. `Solution of sparse indefinite systems of linear equations <https://doi.org/10.1137/0712047>`_. SIAM Journal on Numerical Analysis 12.4 (1975): 617-629.
