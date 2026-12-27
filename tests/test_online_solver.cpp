@@ -510,7 +510,8 @@ BOOST_AUTO_TEST_CASE(special_cases)
 
     typedef amgcl::online_solver<FakeSolver> Online;
 
-    BOOST_CHECK_THROW(Online(std::vector<FakeSolver::params>()), std::runtime_error);
+    std::vector<FakeSolver::params> nothing;
+    BOOST_CHECK_THROW(Online solve(nothing), std::runtime_error);
     {
         Online solve({fake_config(0, 0)});
         BOOST_CHECK_THROW(solve(p.rhs, x), std::runtime_error); // no matrix
