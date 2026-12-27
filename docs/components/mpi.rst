@@ -20,7 +20,7 @@ Relaxation         All of the smoothers from :doc:`relaxation`
 Direct solvers     ``skyline_lu``, ``eigen_splu``, ``pastix`` (5 or 6),
                    ``cudss``
 Coupled solvers    ``mpi::make_solver``, ``mpi::make_block_solver``,
-                   ``mpi::deflated_solver``
+                   ``mpi::deflated_solver``, ``mpi::adaptive_solver``
 Null-space         ``mpi::coarsening::rigid_body_modes``
 Repartitioning     ``merge``, ``parmetis``, ``ptscotch``
 =================  ============================================================

@@ -169,7 +169,27 @@ class cpr : public detail::cpr_base<PPrecond, SPrecond> {
                 const backend_params &bprm = backend_params()
                 )
         {
-            Base::rebuild(K, prm.pprecond, prm.sprecond,
+            this->comm.check(try_rebuild(K, bprm),
+                    "CPR: the nonzero pattern of the matrix has changed, "
+                    "rebuild() is not possible. Create a new preconditioner.");
+        }
+
+        /// Same as rebuild(), but returns false if the nonzero pattern of the matrix has changed.
+        template <class Matrix>
+        bool try_rebuild(
+                const Matrix &K,
+                const backend_params &bprm = backend_params()
+                )
+        {
+            return try_rebuild(std::make_shared<matrix>(this->comm, K, backend::rows(K)), bprm);
+        }
+
+        bool try_rebuild(
+                std::shared_ptr<matrix> K,
+                const backend_params &bprm = backend_params()
+                )
+        {
+            return Base::rebuild(K, prm.pprecond, prm.sprecond,
                     prm.block_size, prm.active_rows, weights(prm), bprm);
         }
 

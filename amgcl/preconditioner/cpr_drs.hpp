@@ -228,9 +228,28 @@ class cpr_drs {
                 const backend_params &bprm = backend_params()
                 )
         {
-            precondition(backend::rows(*K) == n && detail::pattern_hash(*K) == pattern,
+            precondition(try_rebuild(K, bprm),
                     "CPR: the nonzero pattern of the matrix has changed, "
                     "rebuild() is not possible. Create a new preconditioner.");
+        }
+
+        /// Same as rebuild(), but returns false if the nonzero pattern of the matrix has changed.
+        template <class Matrix>
+        bool try_rebuild(
+                const Matrix &K,
+                const backend_params &bprm = backend_params()
+                )
+        {
+            return try_rebuild(std::make_shared<build_matrix>(K), bprm);
+        }
+
+        bool try_rebuild(
+                std::shared_ptr<build_matrix> K,
+                const backend_params &bprm = backend_params()
+                )
+        {
+            if (backend::rows(*K) != n || detail::pattern_hash(*K) != pattern)
+                return false;
 
             AMGCL_TIC("rebuild");
             std::shared_ptr<build_matrix_p> fpp, App;
@@ -247,6 +266,8 @@ class cpr_drs {
 
             Fpp = backend_type_p::copy_matrix(fpp, bprm);
             AMGCL_TOC("rebuild");
+
+            return true;
         }
 
         const PPrecond& pprecond() const { return *P; }

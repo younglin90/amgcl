@@ -5,6 +5,7 @@
 #include <boost/test/unit_test.hpp>
 
 #include "gpu_problem.hpp"
+#include <amgcl/adaptive_solver.hpp>
 #include <amgcl/initial_guess.hpp>
 
 BOOST_AUTO_TEST_SUITE( test_solver_gpu )
@@ -235,5 +236,59 @@ BOOST_AUTO_TEST_CASE(cudss)
     close(ref, check<cg_solver<DB, DB, relaxation::spai0>, dvec>(pb, Ab, DB::params(h.h)));
 }
 #endif
+
+BOOST_AUTO_TEST_CASE(adaptive_solver)
+{
+    // The same decisions, and about the same number of iterations as on the CPU.
+    using namespace amgcl;
+    handle_holder h;
+
+    typedef GPU_BACKEND<double> D;
+    typedef GPU_BACKEND<float>  F;
+    typedef backend::builtin<double> H;
+
+    typedef amgcl::adaptive_solver<cg_solver<H, H, relaxation::spai0>> HS;
+    typedef amgcl::adaptive_solver<cg_solver<D, D, relaxation::spai0>> DS;
+    typedef amgcl::adaptive_solver<cg_solver<F, D, relaxation::spai0>> FS;
+
+    problem<1> p(20);
+    const auto A = p.matrix();
+    const size_t n = backend::rows(A);
+
+    HS::params hprm; DS::params dprm; FS::params fprm;
+    hprm.setup_cost   = dprm.setup_cost   = fprm.setup_cost   = 4;
+    hprm.rebuild_cost = dprm.rebuild_cost = fprm.rebuild_cost = 1;
+    hprm.schedule.max_reuse = dprm.schedule.max_reuse = fprm.schedule.max_reuse = 2;
+    hprm.solver.precond.allow_rebuild = true;
+    dprm.solver.precond.allow_rebuild = true;
+    fprm.solver.precond.allow_rebuild = true;
+
+    HS hs(hprm);
+    DS ds(dprm, D::params(h.h));
+    FS fs(fprm, D::params(h.h));
+
+    for(int step = 0; step < 6; ++step) {
+        backend::crs<double> K(A);
+        for(size_t i = 0; i < n; ++i)
+            for(auto j = K.ptr[i]; j < K.ptr[i+1]; ++j)
+                if (static_cast<size_t>(K.col[j]) == i) K.val[j] *= 1 + 0.01 * step * (i % 5);
+
+        std::vector<double> f(n, 1.0), x(n, 0.0);
+        const size_t ref = std::get<0>(hs(K, f, x));
+
+        dvec gf(f.begin(), f.end()), gx(n, 0);
+        close(ref, std::get<0>(ds(K, gf, gx)));
+        BOOST_CHECK_EQUAL(ds.last().action, hs.last().action);
+
+        dvec y(n, 0);
+        close(ref, std::get<0>(fs(K, gf, y)));
+        BOOST_CHECK_EQUAL(fs.last().action, hs.last().action);
+
+        std::vector<double> r(n);
+        backend::copy(gx, x);
+        backend::residual(f, K, x, r);
+        BOOST_CHECK_SMALL(std::sqrt(backend::inner_product(r, r) / n), 1e-6);
+    }
+}
 
 BOOST_AUTO_TEST_SUITE_END()
