@@ -261,8 +261,11 @@ struct ilu0 {
                             ptrdiff_t beg, end;
                             std::tie(beg, end) = levels->split(l, tid, nt);
 
-                            for(ptrdiff_t r = beg; r < end; ++r)
-                                process((*levels)[r], work);
+                            for(; beg < end; ++beg) {
+                                ptrdiff_t i, rows;
+                                std::tie(i, rows) = (*levels)[beg];
+                                for(; rows > 0; ++i, --rows) process(i, work);
+                            }
 
 #pragma omp barrier
                         }
@@ -284,7 +287,7 @@ struct ilu0 {
                 // Estimated time to eliminate a row. Scattered rows are not in
                 // the cache, which matters when there is not much to compute.
                 const double serial   = 16 + width * (4 + width / 4);
-                const double parallel = serial + (levels.block_size() > 1 ? 0 : 100);
+                const double parallel = serial + (levels.has_blocks() ? 0 : 100);
 
                 return parallel < serial * num_threads() &&
                     levels.pays_off(serial * n, num_threads());

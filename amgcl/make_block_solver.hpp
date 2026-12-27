@@ -5,6 +5,7 @@
 #include <amgcl/adapter/block_matrix.hpp>
 #include <amgcl/value_type/static_matrix.hpp>
 #include <amgcl/make_solver.hpp>
+#include <amgcl/detail/rebuild.hpp>
 #include <amgcl/util.hpp>
 
 namespace amgcl {
@@ -54,6 +55,17 @@ class make_block_solver {
             auto X = backend::reinterpret_as_rhs<value_type>(x);
 
             return (*S)(F, X);
+        }
+
+        /// Rebuilds the preconditioner in place for the new scalar matrix.
+        /**
+         * Returns false and changes nothing if the preconditioner does not
+         * support that.
+         */
+        template <class Matrix>
+        bool try_rebuild(const Matrix &A, const backend_params &bprm = backend_params()) {
+            return detail::rebuild_in_place<Precond>::apply(
+                    S->precond(), adapter::block_matrix<value_type>(A), bprm);
         }
 
         std::shared_ptr<typename Precond::matrix> system_matrix_ptr() const {
