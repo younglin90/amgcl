@@ -25,6 +25,8 @@ int main(int argc, char **argv) {
     typedef be::builtin<double> B;
 #ifdef AMGCL_REFERENCE_ILU
     typedef mpi::amg<B,mpi::coarsening::smoothed_aggregation<B>,mpi::relaxation::ilu0<B>> AMG;
+#elif defined(AMGCL_MPI_SPLIT_LEADERS)
+    typedef mpi::amg<B,mpi::coarsening::smoothed_aggregation<B>,mpi::relaxation::scaled_spd_ilu0<B,82>> AMG;
 #else
     typedef mpi::amg<B,mpi::coarsening::smoothed_aggregation<B>,mpi::relaxation::spd_ilu0<B>> AMG;
 #endif
@@ -35,6 +37,9 @@ int main(int argc, char **argv) {
     const bool paired = argc==5 && std::string(argv[4])=="paired";
 #ifdef AMGCL_REFERENCE_ILU
     if (paired) return 2;
+#endif
+#ifdef AMGCL_MPI_SPLIT_LEADERS
+    if (comm.size!=4 || paired || !std::atoi(argv[2])) return 2;
 #endif
     if(argc==5 && !paired) return 2;
     int repeat=argc>=4 ? std::atoi(argv[3]) : 1;
@@ -96,6 +101,9 @@ int main(int argc, char **argv) {
 #ifndef AMGCL_REFERENCE_ILU
         if (use_policy && std::atoi(argv[2]))
             p.repart = AMG::params::repart_params::pressure(comm.size, !order.empty());
+#ifdef AMGCL_MPI_SPLIT_LEADERS
+        p.repart.target_rows=2048;
+#endif
 #endif
         p.relax.damping_iters=12;
         p.relax.adaptive_damping=std::atoi(argv[2])!=0;

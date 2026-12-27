@@ -675,3 +675,99 @@ of the finest-level wait in prolongation in both passes. The same
 share stayed below 16% for parabolic_fem at eight ranks. The on/off
 timing spread is too large to estimate instrumentation overhead
 reliably. Detailed JSON is generated offline and has no solver cost.
+
+## Four-rank pressure experiment with two coarse leaders
+
+A 4-rank cfd1 profile showed 2766 coarse rows on rank 0, with no
+coarse rows on ranks 1 to 3. The default pressure policy merges domains
+below 1400 rows per rank and targets 4096 rows per leader. Reducing the
+target to 2048 split those rows into groups of 1352 and 1414. In two
+profiled runs per policy with the original 0.80 interface multiplier,
+mean accumulated finest-level prolongation wait among ranks without
+coarse rows fell from 0.118 to 0.070 s. Coarse work on the busiest rank
+fell from about 0.070 to 0.050 s. The waits include time for peers to
+reach communication and send data. This experiment does not isolate
+network latency or scheduling.
+
+Changing the split alone raised cfd1 iterations from 92 to 93. With
+the split enabled, multipliers 0.81, 0.82 and 0.83 used 92, 92 and
+91 steps respectively. At 0.84 this rose to 96. The experiment uses
+the middle of the three settings that did not raise the count. The
+setting was selected on cfd1, so cfd1 is not an independent validation
+case. No new matrix classifier or automatic selection is implied.
+
+For a four-rank adaptive pressure run, select the optional smoother
+`amgcl::mpi::relaxation::scaled_spd_ilu0<B,82>` and set
+`p.repart.target_rows=2048` after setting the pressure repartition
+parameters. The percentage applies only under the existing spectral
+and cut guards. The original `spd_ilu0<B>` uses 80 percent. Fixed
+damping is unchanged. For the test driver, compile the alternate
+executable with `-DAMGCL_MPI_SPLIT_LEADERS` and use pressure mode 1.
+The alternate driver accepts only four ranks and does not support
+the separate paired repartition test.
+
+```sh
+mpicxx -O2 -std=c++17 -DNDEBUG -fopenmp -I. tests/mpi_pressure_modes.cpp -o standard
+mpicxx -O2 -std=c++17 -DNDEBUG -fopenmp -I. -DAMGCL_MPI_SPLIT_LEADERS tests/mpi_pressure_modes.cpp -o split
+export OMP_NUM_THREADS=1 OMP_WAIT_POLICY=PASSIVE
+for exe in standard split split standard
+do
+    mpiexec --bind-to none -n 4 ./$exe cfd1.mtx 1 3
+done
+```
+
+The measured builds used GCC -O2 and AMGCL_NO_BOOST on Open MPI 5.
+Each launch solved three times, giving six observations per executable.
+One shared VM, CPU set 0 to 3, no per-rank binding. Both columns
+include partitioning, setup and solve. All 60 true residuals passed.
+
+| Matrix | Steps both | True residual standard / split | Standard median s | Split median s | Change |
+|---|---:|---:|---:|---:|---:|
+| cfd1 | 92 | 9.8264e-09 / 8.58133e-09 | 0.7401 | 0.5860 | -20.8% |
+| cfd2 | 221 | 9.79511e-09 / 9.79511e-09 | 2.2043 | 2.0745 | -5.9% |
+| parabolic_fem | 11 | 5.41506e-09 / 5.41506e-09 | 0.4301 | 0.4138 | -3.8% |
+| cube | 8 | 6.50931e-09 / 6.50931e-09 | 0.1292 | 0.1266 | -2.0% |
+| duct | 9 | 3.64705e-09 / 3.64705e-09 | 0.2376 | 0.2233 | -6.0% |
+
+Only cfd1 changed its printed residual. For example cfd2 already used
+two active leaders on the first coarse grid. In an earlier runtime
+prototype cfd1 improved by 8.3% but cfd2 and cube median times increased
+by about 4.4%. The observed differences on the other four matrices
+should not be taken as consistent speedups. The runtime prototype was
+discarded. The compiled default driver retained byte-identical .text
+and .rodata sections versus the 73b921f headers in the tested GCC build.
+This check does not extend to other compilers.
+
+### Default path against 7c4255a
+
+Same current driver, native headers from each revision, one launch
+per executable in ABBA order, mode 1, one OpenMP worker per rank.
+Seconds are means of two observations. CPU affinity was restricted
+to the first N virtual CPUs for N ranks. No individual rank binding.
+These short comparisons check convergence and report observed timing
+on a shared host. They cannot certify a universal absence of regressions.
+
+| Matrix | Ranks | Steps both | Residual both | 7c4255a s | Default s |
+|---|---:|---:|---:|---:|---:|
+| cfd1 | 1 | 76 | 7.86208e-09 | 1.2954 | 1.3797 |
+| cfd1 | 2 | 83 | 9.46341e-09 | 0.7456 | 0.6653 |
+| cfd1 | 4 | 92 | 9.8264e-09 | 0.7805 | 0.8223 |
+| cfd1 | 8 | 94 | 9.31264e-09 | 0.4281 | 0.4963 |
+| cfd2 | 1 | 182 | 9.95135e-09 | 4.2759 | 4.3950 |
+| cfd2 | 2 | 141 | 9.88225e-09 | 1.8841 | 1.7791 |
+| cfd2 | 4 | 221 | 9.79511e-09 | 1.8550 | 2.0277 |
+| cfd2 | 8 | 198 | 9.87634e-09 | 1.5595 | 1.3000 |
+| parabolic_fem | 1 | 14 | 3.04315e-09 | 1.5047 | 1.4209 |
+| parabolic_fem | 2 | 10 | 5.17839e-09 | 0.7681 | 0.6831 |
+| parabolic_fem | 4 | 11 | 5.41506e-09 | 0.4874 | 0.4729 |
+| parabolic_fem | 8 | 11 | 7.4641e-09 | 0.2746 | 0.3508 |
+
+Three slower cases were rerun with the pressure regression supervisor.
+Each revision had one warmup, followed by six measured pairs. All
+residuals passed and no iteration or peak RSS failure was detected.
+The paired median time ratios were 1.116 for cfd1 at eight ranks,
+1.079 for parabolic_fem at eight ranks and 0.971 for cfd2 at four
+ranks. Respectively 8, 7 and 1 of the 12 timed launches exceeded
+5% guest steal. All three timing comparisons against 7c4255a are
+inconclusive. The new four-rank experiment is opt-in and the tested
+default executable code is unchanged from the immediate parent.

@@ -19,6 +19,29 @@ int main(int argc, char **argv) {
     mpi::distributed_matrix<B> A(comm, std::tie(n,ptr,col,val));
     auto p = S::defaults();
     p.short_power = true;
+    if (comm.size > 1) {
+        // One row per rank forces a cut above the interface threshold.
+        ptrdiff_t rows = 1;
+        std::vector<ptrdiff_t> offsets{0}, columns;
+        std::vector<double> entries;
+        for (int j=0; j<comm.size; ++j) {
+            columns.push_back(j);
+            entries.push_back(j==comm.rank ? comm.size+1. : -1.);
+        }
+        offsets.push_back(comm.size);
+        mpi::distributed_matrix<B> cut(comm, std::tie(rows,offsets,columns,entries));
+        auto tuned = S::defaults();
+        tuned.damping = .5;
+        using Tuned = mpi::relaxation::scaled_spd_ilu0<B,82>;
+        S baseline(cut,tuned);
+        Tuned adjusted(cut,tuned);
+        tuned.adaptive_damping = false;
+        Tuned fixed_cut(cut,tuned);
+        const bool valid = std::abs(baseline.local->prm.damping-.4)<1e-14 &&
+            std::abs(adjusted.local->prm.damping-.41)<1e-14 &&
+            fixed_cut.local->prm.damping==.5;
+        if (!comm.reduce(MPI_MIN,int(valid))) return 2;
+    }
     S::Local original(*A.local(), p, B::params());
     S smoother(A, p);
     double before = original.prm.damping, after = smoother.local->prm.damping;

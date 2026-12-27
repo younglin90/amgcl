@@ -31,6 +31,7 @@ THE SOFTWARE.
  * \brief  Distributed memory incomplete LU with zero fill-in relaxation scheme.
  */
 
+#include <type_traits>
 #include <amgcl/relaxation/ilu0.hpp>
 #include <amgcl/mpi/distributed_matrix.hpp>
 
@@ -73,8 +74,12 @@ struct spd_ilu0 {
     }
     template<class P> static void shorten(P&,long) {}
     std::shared_ptr<Local> local;
+    template<unsigned InterfacePercent = 80>
     spd_ilu0(const distributed_matrix<Backend> &A, params p=defaults(),
-            const typename Backend::params &bprm = typename Backend::params()) {
+            const typename Backend::params &bprm = typename Backend::params(),
+            std::integral_constant<unsigned, InterfacePercent> = {}) {
+        static_assert(InterfacePercent > 0 && InterfacePercent <= 100,
+                "interface damping percentage must be in [1,100]");
         // mpi::amg value-initializes the ordinary ILU parameter object.
         if (!p.damping_iters) {
             p.damping_iters = 12;
@@ -113,7 +118,7 @@ struct spd_ilu0 {
             const double cut = double(remote) / (std::max)(ptrdiff_t(1), ptrdiff_t(A.glob_nonzeros()));
             // Use a larger margin for a single interface between two blocks.
             const double threshold = A.comm().size == 2 ? 0.03 : 0.02;
-            if (p.adaptive_damping && cut > threshold) local->prm.damping *= 0.8;
+            if (p.adaptive_damping && cut > threshold) local->prm.damping *= InterfacePercent / 100.0;
         }
     }
     template<class... Args> void apply_pre(Args&&... args) const {
@@ -126,6 +131,16 @@ struct spd_ilu0 {
         local->apply_pre_zero(std::forward<Args>(args)...);
     }
     size_t bytes() const { return local->bytes(); }
+};
+
+/// Select the interface multiplier without changing the local ILU parameters.
+template<class Backend, unsigned Percent>
+struct scaled_spd_ilu0 : spd_ilu0<Backend> {
+    using base = spd_ilu0<Backend>;
+    scaled_spd_ilu0(const distributed_matrix<Backend> &A,
+            const typename base::params &p = base::defaults(),
+            const typename Backend::params &bprm = typename Backend::params())
+        : base(A, p, bprm, std::integral_constant<unsigned, Percent>()) {}
 };
 
 } // namespace
