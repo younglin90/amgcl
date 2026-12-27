@@ -1,0 +1,47 @@
+#include <amgcl/solver/pressure_tuner.hpp>
+#include <cmath>
+#include <iostream>
+
+#include <amgcl/io/mm.hpp>
+int main(int argc, char **argv) {
+    if(argc != 2) return 2;
+    using tune = amgcl::solver::pressure_tuner;
+    using M = tune::matrix;
+    amgcl::io::mm_reader mm(argv[1]);
+    if(!mm.rows() || mm.rows()!=mm.cols()) return 2;
+    const ptrdiff_t N=mm.rows();
+    std::vector<ptrdiff_t> p,c;
+    std::vector<double> v,x(N),r(N),b(N);
+    mm(p,c,v);
+    for(ptrdiff_t i=0;i<N;i++) x[i]=1+std::sin(.013*i);
+    M A(N,N,p,c,v);
+    amgcl::backend::spmv(1.,A,x,0.,b);
+
+    tune::options o;
+    o.rhs_count=10;
+    o.maxiter=600;
+    o.restart=50;
+    o.candidates={
+        {amgcl::cycle_kind::standard,1,500,true,0,true,false},
+        {amgcl::cycle_kind::standard,1,500,true,0,true,true}
+    };
+    const auto start=tune::clock::now();
+    tune T(A,b,o);
+
+    for (const auto &t : T.trials) {
+        std::cout << t.config.cycle << " " << t.config.sweeps << " " << t.config.direct
+                  << " " << t.config.extra_coarse << " " << t.config.drop << " " << t.stats.levels
+                  << " " << t.stats.transfer_nnz << " " << t.stats.dropped
+                  << " " << t.complexity << " " << t.iterations << " " << t.residual
+                  << " " << t.setup << " " << t.solve << " " << t.rejection << std::endl;
+    }
+    std::fill(b.begin(),b.end(),1.);
+    const double rel = T.solve(b,x);
+    amgcl::backend::residual(b,A,x,r);
+    const double true_rel = std::sqrt(amgcl::backend::inner_product(r,r) / N);
+    std::cout << "best " << T.best << " calibration " << T.calibration
+              << " second rhs " << true_rel << " total "
+              << std::chrono::duration<double>(tune::clock::now()-start).count() << std::endl;
+    if (!(rel <= o.tolerance && true_rel <= o.tolerance)) return 5;
+
+}

@@ -29,7 +29,9 @@ struct host_batch {
         rows(A,[&](size_t i) {
             T s[K]={};
             accumulate(A,i,x.data(),s);
+#if defined(_OPENMP) && _OPENMP >= 201307 && !defined(_MSC_VER)
 #pragma omp simd
+#endif
             for (unsigned k=0;k<K;++k)
                 y[K*i+k]=alpha*s[k]+(beta==0 ? T(0) : beta*y[K*i+k]);
         });
@@ -41,7 +43,9 @@ struct host_batch {
         rows(A,[&](size_t i) {
             T s[K]={};
             accumulate(A,i,x.data(),s);
+#if defined(_OPENMP) && _OPENMP >= 201307 && !defined(_MSC_VER)
 #pragma omp simd
+#endif
             for (unsigned k=0;k<K;++k) r[K*i+k]=b[K*i+k]-s[k];
         });
     }
@@ -63,7 +67,9 @@ struct host_batch {
                     T s[K]={};
                     accumulate(A,i,in,s);
                     const T d=omega*inv[i];
+#if defined(_OPENMP) && _OPENMP >= 201307 && !defined(_MSC_VER)
 #pragma omp simd
+#endif
                     for (unsigned k=0;k<K;++k)
                         out[K*i+k]=in[K*i+k]+d*(b[K*i+k]-s[k]);
                 }
@@ -100,11 +106,15 @@ struct host_batch {
             T *dst=x+K*i;
             for (auto j=A.ptr[i]; j<A.ptr[i+1]; ++j) {
                 const T a=A.val[j], *src=x+K*size_t(A.col[j]);
+#if defined(_OPENMP) && _OPENMP >= 201307 && !defined(_MSC_VER)
 #pragma omp simd
+#endif
                 for (unsigned k=0;k<K;++k) dst[k]-=a*src[k];
             }
             if (!lower) {
+#if defined(_OPENMP) && _OPENMP >= 201307 && !defined(_MSC_VER)
 #pragma omp simd
+#endif
                 for (unsigned k=0;k<K;++k) dst[k]*=D[i];
             }
         }
@@ -217,7 +227,9 @@ private:
     static void accumulate(const matrix &A,size_t i,const T *x,T *s) {
         for (auto j=A.ptr[i];j<A.ptr[i+1];++j) {
             const T a=A.val[j], *src=x+K*size_t(A.col[j]);
+#if defined(_OPENMP) && _OPENMP >= 201307 && !defined(_MSC_VER)
 #pragma omp simd
+#endif
             for (unsigned k=0;k<K;++k) s[k]+=a*src[k];
         }
     }

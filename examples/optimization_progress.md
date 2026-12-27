@@ -7,13 +7,13 @@ does not count as a pass.
 
 | Priority | Scope | State | Evidence or dependency |
 |---:|---|---|---|
-| 1 | MPI phase profiling | In progress | Per-level timers, CSV and PMPI interception. Poisson smoke 1/2/4/8 passed. CFD overhead pending. |
+| 1 | MPI phase profiling | In progress | Matched default and distributed cfd1 profiles. See optimization_benchmarks.md for wait attribution. |
 | 2 | Benchmark controls and host interference | In progress | mpi_bench_host.py records pinning and guest steal. Two unit tests and noncontiguous affinity check passed. NUMA unavailable. |
 | 3 | Halo and interior SpMV overlap | In progress | Existing local SpMV overlaps exchange. Direct receive path tested on 1/2/4/8. Progress experiments pending. |
 | 4 | Halo packing and message aggregation | In progress | Optional direct builtin receive. Point-to-point and neighbor tests passed. Mixed timings, default unchanged. |
-| 5 | Wait and synchronization reduction | In progress | Shared host path uses one nonblocking barrier. Wait time analysis pending. |
-| 6 | Global reduction fusion | Local trial | Pipelined CG fuses startup norms. 256x256 grid passed on 1/2/4/8. Timings variable. |
-| 7 | Pipelined CG | Local trial | Poisson CG true relative residual below 9.67e-9 across 1/2/4/8. CFD comparison pending. |
+| 5 | Wait and synchronization reduction | In progress | PMPI profiles show heavy wait at 4/8 ranks. MPI yield experiment inconclusive. |
+| 6 | Global reduction fusion | In progress | Pipelined CG fuses startup norms. 256x256 grid passed on 1/2/4/8. Timings variable. |
+| 7 | Pipelined CG | In progress | Paired 128 by 128 Poisson trial, 16 solves per method and rank. Eight-rank timing inconclusive. |
 | 8 | Pipelined BiCGStab | In progress | 1M transport 24 iterations on 1/2/4/8. Four-rank regression. See mpi_transport.md. |
 | 9 | Active coarse communicators | In progress | Cost merge with active communicators passed 1/2/4/8 smoke. CFD speed open. |
 | 10 | Cost-aware rank merging | In progress | Opt-in message and value cost model. See mpi_cost_merge.md. |
@@ -24,13 +24,13 @@ does not count as a pass.
 | 15 | Adaptive damping | In progress | No default switch after cfd1 comparison. Adaptive selection open. |
 | 16 | Overlapping Schwarz | In progress | Restricted and summed one-layer ILU corrections, Thomas reference tests passed. |
 | 17 | Selective overlap | In progress | Strong coupling selection and asymmetric overlap tested. Large timing pending. |
-| 18 | Adaptive pivot repair | Local trial | Optional scale-dependent SPD pivot floor. FP32/64 CG at three scales, OMP 1/4 passed. Larger tests open. |
-| 19 | Coarse correction | Local trial | Pressure tuner compares V, limited W and K coarse corrections. |
-| 20 | Coarse solver selection | Local trial | Direct vs smoother tested on 1024-row pressure grid. |
-| 21 | Operator complexity | Local trial | Operator complexity and rejection tested. See pressure_tuner.md. |
-| 22 | Interpolation sparsification | Local trial | Constant-preserving interpolation drop tested, 5840 to 5548 transfer entries. |
-| 23 | Adaptive smoothing | Local trial | One and two sweeps compared. Per-level adaptation pending. |
-| 24 | Cycle choice | Local trial | Pilot calibration on 45 small solves passed. End-to-end impact open. |
+| 18 | Adaptive pivot repair | In progress | SPD pivot floor. FP32/64 at three scales passed. cfd1 counts unchanged for two positive settings. |
+| 19 | Coarse correction | In progress | FP64 FGMRES pilot with V, limited W and K cycles. See pressure_tuner.md. |
+| 20 | Coarse solver selection | In progress | Direct vs smoother tested on 1024 rows. Larger direct thresholds tested with ILU. |
+| 21 | Operator complexity | In progress | Complexity cap rejects over-budget hierarchies. Small and large pilots measured. |
+| 22 | Interpolation sparsification | In progress | Interpolation row sums, R=P transpose and coarse coverage checked. Dropping hurt cfd1 iterations. |
+| 23 | Adaptive smoothing | In progress | Optional extra symmetric sweeps below half the finest NNZ. Three large pilots passed. |
+| 24 | Cycle choice | In progress | Seven candidates on small grids. Two ILU candidates on three large grids. Calibration costs remain. |
 | 25 | Graph partitioning | In progress | Opt-in BFS and candidate comparison. External partitioners untested. |
 | 26 | Distributed reordering | In progress | Distributed permutation and inverse tested on 1/2/3/4/8 ranks. |
 | 27 | Dynamic repartitioning | In progress | Movement penalty and bounded search tested. Large CFD validation pending. |
@@ -49,16 +49,16 @@ does not count as a pass.
 | 40 | Thread load balancing | In progress | Weighted thread partition tested including dynamic teams. Timing pending. |
 | 41 | Shared memory halo | In progress | Opt-in shared windows, MPI fallback, 1/2/4/8 passed. Multi-node untested. |
 | 42 | CPU topology | In progress | Three layout unit checks and affinity fallback passed. No physical topology visible. |
-| 43 | GPU AMG setup | Open | GPU hardware required |
-| 44 | GPU sparse formats | Open | GPU hardware required |
-| 45 | GPU kernel fusion | Open | GPU hardware required |
-| 46 | GPU triangular solves | Open | GPU hardware required |
-| 47 | CUDA Graph | Open | GPU hardware required |
+| 43 | GPU AMG setup | Local trial | Region-constrained device setup passed virtual H100. Physical testing pending. |
+| 44 | GPU sparse formats | Local trial | SELL and CSR fallback FP32/64 passed simulation. Real BSR comparison pending. |
+| 45 | GPU kernel fusion | Local trial | Fused device residual tested in simulation. Physical timing pending. |
+| 46 | GPU triangular solves | Local trial | cuSPARSE cached descriptors passed host-emulated FP32/64 tests. Physical timing pending. |
+| 47 | CUDA Graph | Local trial | Two CUDA graph replays for SELL in simulation. Full cycle and hardware pending. |
 | 48 | CUDA-aware MPI | In progress | Virtual CUDA staging pass 1/2/4/8. Direct physical path blocked. |
 | 49 | Multi-GPU | In progress | Simulated CUDA MPI ranks tested. Multiple physical GPUs required. |
-| 50 | GPU coarse placement | Open | GPU hardware required |
-| 51 | Level precision | In progress | Prototype under development. Physical GPU required. |
-| 52 | Residual-triggered precision recovery | In progress | Prototype under development. Physical GPU required. |
+| 50 | GPU coarse placement | Local trial | 36 simulated coarse placement solves passed. Hardware transfer cost unknown. |
+| 51 | Level precision | Local trial | Mixed coarse precision passed simulator tests. Real GPU verification pending. |
+| 52 | Residual-triggered precision recovery | Local trial | Residual-triggered fallback passed simulated checks. Real GPU verification pending. |
 | 53 | Hierarchy reuse | In progress | Bounded lagged refresh tested on repeated updates. See cfd_sequence.md. |
 | 54 | Partial rebuild | In progress | Fine-only rebuild and cumulative drift checks passed. Production updates pending. |
 | 55 | Warm starts and recycling | In progress | Reprojection reduced five-solve total from five to two iterations on 100k rows. |
@@ -66,7 +66,7 @@ does not count as a pass.
 | 57 | Coupled flow systems | In progress | Manufactured three-variable flow, 6912 DOF, four preconditioners passed. See coupled_flow.md. |
 | 58 | Million to ten-million row systems | In progress | 1M and 10M numerical tests passed. See mpi_transport.md for timing limits. |
 | 59 | Multi-node 16/32/64 ranks | In progress | Placement validation and 2-rank smoke passed. Single-host rejected in full mode. 16/32/64 ranks on distinct hosts pending. |
-| 60 | CI regression checks | In progress | 15 Python tests passed. Six paired comparisons per mode and grid, inconclusive timing. Hosted CI pending. |
+| 60 | CI regression checks | In progress | Hosted workflow passed on 078b37c. Full CI and genuine performance checks still pending. |
 
 ## Reproduction and outstanding checks
 

@@ -40,7 +40,7 @@ struct distributed_spd_ilu0 : spd_ilu0<Backend> {
         const auto &L = *A.local();
         const auto &C = A.cpat();
         std::vector<ptrdiff_t> idx(R.nnz);
-        for (ptrdiff_t j = 0; j < R.nnz; ++j) idx[j] = C.local_index(R.col[j]);
+        for (size_t j = 0; j < R.nnz; ++j) idx[j] = C.local_index(R.col[j]);
         std::vector<scalar> send(C.send.count()), recv(C.recv.count());
         backend::numa_vector<scalar> x(n, false), r(n, false), z(n, false);
         for (ptrdiff_t i = 0; i < n; ++i) {

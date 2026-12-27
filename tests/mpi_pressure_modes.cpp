@@ -9,6 +9,9 @@
 #endif
 #include <amgcl/solver/cg.hpp>
 #include <iostream>
+#ifdef AMGCL_MPI_LEVEL_PROFILE
+#include <fstream>
+#endif
 #include <cstdlib>
 #include <ctime>
 #include <string>
@@ -117,6 +120,19 @@ int main(int argc, char **argv) {
             if (paired) std::cout<<" "<<use_policy<<" "<<cpu/time;
             std::cout<<std::endl;
         }
+#ifdef AMGCL_MPI_LEVEL_PROFILE
+        // Keep serialization outside both timers. Check I/O collectively so
+        // an error on a single rank cannot strand peers in the next run.
+        bool ok=true;
+        if (const char *prefix=std::getenv("AMGCL_PROFILE_PREFIX")) {
+            std::ofstream out(std::string(prefix) + "-" + std::to_string(run)
+                + "-" + std::to_string(comm.rank) + ".csv");
+            mpi::write_level_profile(out,comm.rank,P.level_profiles());
+            out.close();
+            ok=bool(out);
+        }
+        if (!comm.reduce(MPI_MIN,int(ok))) return 3;
+#endif
         if(!(rel<=1e-8)) return 1;
     }
 }

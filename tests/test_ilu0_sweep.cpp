@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <complex>
 #include <cstddef>
+#include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <memory>
 #include <numeric>
@@ -256,7 +258,24 @@ void check(const problem &p, bool fused, double tol, double damping = 1) {
                 B->val[0] = std::numeric_limits<S>::quiet_NaN() * B->val[0];
                 x = x0;
                 R.apply_post(*B, f, x, tmp);
-                BOOST_CHECK_EQUAL(difference(x, relaxed) <= tol, fused);
+                // Under passive waiting, a narrow unblocked wavefront
+                // deliberately reads A instead of using the saved sweep.
+                // Predict that choice from the unmodified sparsity pattern.
+                bool expected = fused;
+                const char *policy = std::getenv("OMP_WAIT_POLICY");
+                if (expected && policy) {
+                    policy += std::strspn(policy, " \t");
+                    if (*policy == 'p' || *policy == 'P') {
+                        detail::level_schedule levels(*A, true, nt);
+                        ptrdiff_t lower = 0;
+                        for (ptrdiff_t i = 0; i < n; ++i)
+                            for (auto j = A->ptr[i]; j < A->ptr[i+1]; ++j)
+                                if (A->col[j] < i && !amgcl::math::is_zero(A->val[j])) ++lower;
+                        expected = levels.has_blocks() ||
+                            lower + 4.0*n > 1024.0*nt*levels.size();
+                    }
+                }
+                BOOST_CHECK_EQUAL(difference(x, relaxed) <= tol, expected);
             }
 #else
             (void)fused;

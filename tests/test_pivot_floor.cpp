@@ -1,0 +1,49 @@
+#include <amgcl/backend/builtin.hpp>
+#include <amgcl/relaxation/ilu0.hpp>
+#include <amgcl/solver/cg.hpp>
+#include <iostream>
+#include <vector>
+#include <cmath>
+#include <limits>
+
+template<class T>
+bool check(T scale) {
+    using B=amgcl::backend::builtin<T>;
+    using ILU=amgcl::relaxation::ilu0<B>;
+    // The matrix eigenvalues are 1 +/- sqrt(2)*0.6 before scaling.
+    // Dropping the (1,2) fill gives a negative last pivot of -0.125.
+    std::vector<ptrdiff_t> p{0,3,6,9,12}, c{0,1,2,0,1,3,0,2,3,1,2,3};
+    std::vector<T> a{1,.6,.6,.6,1,.6,.6,1,-.6,.6,-.6,1};
+    for(auto &v:a) v*=scale;
+    typename B::matrix A(4,4,p,c,a);
+    typename ILU::params prm;
+    prm.spd_pivot_floor=T(.1);
+    ILU P(A,prm,{});
+    std::vector<T> e{0,0,0,1},x(4),r(4),b{1,2,3,4};
+    P.apply(A,e,x);
+    if (!(std::abs(scale*x[3]-10)<1e-4)) return false;
+    std::fill(x.begin(),x.end(),0);
+    typename amgcl::solver::cg<B>::params cg;
+    cg.tol=sizeof(T)==4 ? 1e-5 : 1e-10;
+    amgcl::solver::cg<B> solve(4,cg);
+    struct wrapper {
+        const ILU &factor; const typename B::matrix &M;
+        void apply(const typename B::vector &rhs, typename B::vector &y) const {factor.apply(M,rhs,y);}
+    };
+    auto result=solve(A,wrapper{P,A},b,x);
+    amgcl::backend::residual(b,A,x,r);
+    double rel=std::sqrt(amgcl::backend::inner_product(r,r)/30.);
+    std::cout<<scale<<" "<<std::get<0>(result)<<" "<<rel<<"\n";
+    if(!(rel<5*cg.tol)) return false;
+    for(T bad:{T(-1),T(2),std::numeric_limits<T>::quiet_NaN()}) {
+        prm.spd_pivot_floor=bad;
+        try { ILU invalid(A,prm,{}); return false; } catch(const std::runtime_error&) {}
+    }
+    prm.spd_pivot_floor=T(.1);
+    A.val[0]=0;
+    try { ILU invalid(A,prm,{}); return false; } catch(const std::runtime_error&) {}
+    return true;
+}
+int main() {
+    for(double s:{1e-4,1.,1e4}) if(!check<double>(s)||!check<float>(s)) return 1;
+}

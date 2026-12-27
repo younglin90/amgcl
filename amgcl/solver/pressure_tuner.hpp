@@ -1,0 +1,237 @@
+#ifndef AMGCL_SOLVER_PRESSURE_TUNER_HPP
+#define AMGCL_SOLVER_PRESSURE_TUNER_HPP
+
+#include <amgcl/amg.hpp>
+#include <amgcl/coarsening/pressure_aggregation.hpp>
+#include <amgcl/relaxation/spai0.hpp>
+#include <amgcl/relaxation/ilu0.hpp>
+#include <amgcl/solver/fgmres.hpp>
+#include <amgcl/solver/detail/scaled_norm.hpp>
+#include <chrono>
+#include <limits>
+#include <string>
+
+namespace amgcl { namespace solver {
+
+namespace detail {
+// Each hierarchy fixes the smoother and its per-level work before FGMRES.
+template<class Backend>
+struct pressure_smoother {
+    using diagonal = relaxation::spai0<Backend>;
+    using factor = relaxation::ilu0<Backend>;
+    struct params { bool ilu = false; size_t extra_below = 0; };
+    std::shared_ptr<diagonal> d;
+    std::shared_ptr<factor> f;
+    bool extra;
+
+    template<class M>
+    pressure_smoother(const M &A, const params &p, const typename Backend::params &bp)
+        : extra(A.nnz < p.extra_below)
+    {
+        if (p.ilu) {
+            typename factor::params q;
+            q.damping_iters=12;
+            q.adaptive_damping=true;
+            f=std::make_shared<factor>(A,q,bp);
+        } else {
+            d=std::make_shared<diagonal>(A,typename diagonal::params(),bp);
+        }
+    }
+
+    template<class... Args> void apply_pre_zero(Args&... args) const {
+        if(f) f->apply_pre_zero(args...); else d->apply_pre_zero(args...);
+        if(extra) sweep(args...);
+    }
+    template<class... Args> void apply_pre(Args&... args) const {
+        sweep(args...);
+        if(extra) sweep(args...);
+    }
+    template<class... Args> void apply_post(Args&... args) const {
+        if(f) f->apply_post(args...); else d->apply_post(args...);
+        if(extra) sweep(args...);
+    }
+    size_t bytes() const {return f ? f->bytes() : d->bytes();}
+private:
+    template<class... Args> void sweep(Args&... args) const {
+        if(f) f->apply_pre(args...); else d->apply_pre(args...);
+    }
+};
+}
+
+/// Measured candidate selection for repeated real SPD pressure solves.
+/// Each candidate builds a fresh hierarchy and solves the same pilot from
+/// zero. Total calibration cost includes all candidates, including rejects.
+struct pressure_tuner {
+    using B = backend::builtin<double>;
+    using matrix = B::matrix;
+    using C = coarsening::pressure_aggregation<B>;
+    using hierarchy = amg<B, coarsening::pressure_aggregation, detail::pressure_smoother>;
+    using outer = fgmres<B>;
+    using clock = std::chrono::steady_clock;
+    struct choice {
+        cycle_kind::type cycle;
+        unsigned sweeps, coarse_enough;
+        bool direct;
+        float drop;
+        bool ilu;
+        bool extra_coarse;
+        choice(cycle_kind::type c, unsigned s, unsigned n, bool direct, float drop,
+                bool ilu=false, bool extra=false)
+            : cycle(c), sweeps(s), coarse_enough(n), direct(direct), drop(drop),
+              ilu(ilu), extra_coarse(extra) {}
+        choice() : choice(cycle_kind::standard,1,64,true,0) {}
+    };
+    struct trial {
+        choice config;
+        C::statistics stats;
+        double setup = 0, solve = 0, complexity = 0;
+        double residual = (std::numeric_limits<double>::infinity)();
+        size_t iterations = 0;
+        std::string rejection;
+    };
+    struct options {
+        double max_complexity = 3, tolerance = 1e-8;
+        unsigned maxiter = 600, rhs_count = 1, restart = 50;
+        std::vector<choice> candidates = {
+            {cycle_kind::standard,1,64,true,0},
+            {cycle_kind::standard,1,64,true,0.25f},
+            {cycle_kind::standard,2,32,false,0.25f},
+            {cycle_kind::kappa,1,64,true,0.25f},
+            {cycle_kind::krylov,1,64,true,0.25f},
+            {cycle_kind::standard,1,500,true,0,true},
+            {cycle_kind::standard,1,500,true,0,true,true}
+        };
+    };
+
+    std::vector<trial> trials;
+    size_t best = 0;
+    double calibration = 0;
+
+    pressure_tuner(const matrix &A, const std::vector<double> &b, const options &o)
+        : tol(o.tolerance)
+    {
+        const auto start = clock::now();
+        precondition(A.nrows > 0 && A.nrows == A.ncols && A.nnz && size_t(A.nrows) == b.size(),
+                "invalid pressure system");
+        precondition(o.max_complexity >= 1 && std::isfinite(o.max_complexity) &&
+                tol > 0 && tol < 1 && o.maxiter && o.rhs_count && o.restart, "invalid tuning limits");
+        const double norm = detail::scaled_norm(b);
+        precondition(norm > 0 && std::isfinite(norm), "invalid pressure pilot RHS");
+        outer::params f;
+        f.tol = tol;
+        f.M = (std::min)(o.restart,o.maxiter);
+        f.maxiter = o.maxiter;
+        solver = std::make_shared<outer>(A.nrows, f);
+        double best_cost = (std::numeric_limits<double>::infinity)();
+        for (const choice &c : o.candidates) {
+            precondition(c.sweeps && c.coarse_enough && c.drop >= 0 && c.drop < 1,
+                    "invalid pressure candidate");
+            trials.emplace_back();
+            trial &t = trials.back();
+            t.config = c;
+            hierarchy::params p;
+            p.coarsening.drop = c.drop;
+            p.coarsening.estimate_spectral_radius = c.ilu;
+            p.relax.ilu = c.ilu;
+            p.relax.extra_below = c.extra_coarse ? A.nnz/2 : 0;
+            p.coarsening.trace = std::make_shared<C::statistics>();
+            p.npre = p.npost = c.sweeps;
+            p.coarse_enough = c.coarse_enough;
+            p.direct_coarse = c.direct;
+            p.cycle.type = c.cycle;
+            p.allow_rebuild = false;
+            auto begin = clock::now();
+            try {
+                auto candidate = std::make_shared<hierarchy>(A,p);
+                t.setup = seconds(begin);
+                t.stats = *p.coarsening.trace;
+                t.complexity = 1 + double(t.stats.coarse_nnz) / A.nnz;
+                if (t.complexity > o.max_complexity) {
+                    t.rejection = "operator complexity";
+                    continue;
+                }
+                std::vector<double> x(A.nrows,0);
+                begin = clock::now();
+                t.iterations = std::get<0>((*solver)(A,*candidate,b,x));
+                t.solve = seconds(begin);
+                t.residual = residual(A,b,x,norm);
+                if (!(t.residual <= tol)) {
+                    t.rejection = "true residual";
+                    continue;
+                }
+                const double cost = t.setup + o.rhs_count * t.solve;
+                if (cost < best_cost) {
+                    best_cost = cost;
+                    best = trials.size() - 1;
+                    selected.swap(candidate);
+                }
+            } catch (const std::runtime_error &e) {
+                t.rejection = e.what();
+            }
+        }
+        precondition(bool(selected), "no pressure hierarchy met all tuning limits");
+        calibration = seconds(start);
+    }
+
+    /// Reuse the winning hierarchy for another RHS of the same system.
+    /// Do not overwrite x when the verification fails.
+    double solve(const std::vector<double> &b, std::vector<double> &x) const {
+        const auto &A = selected->system_matrix();
+        precondition(b.size() == size_t(A.nrows), "invalid pressure RHS size");
+        const double norm = detail::scaled_norm(b);
+        precondition(std::isfinite(norm), "invalid pressure RHS norm");
+        std::vector<double> y(b.size(), 0);
+        const unsigned budget = solver->prm.maxiter;
+        unsigned used = 0;
+        double rel = 0;
+        if (norm) {
+            auto f = solver->prm;
+            // Reserve a restart for a freshly formed residual. A second RHS
+            // may excite modes that were absent from the calibration vector.
+            const unsigned reserve = budget > 2*f.M ? f.M : 0;
+            solver->prm.maxiter = budget - reserve;
+            try {
+                used = std::get<0>((*solver)(A,*selected,b,y));
+            } catch (...) {
+                solver->prm.maxiter = budget;
+                throw;
+            }
+            solver->prm.maxiter = budget;
+            std::vector<double> r(b.size());
+            backend::residual(b,A,y,r);
+            rel = detail::scaled_norm(r)/norm;
+            if (std::isfinite(rel) && rel > tol && used < budget) {
+                f.maxiter = budget - used;
+                f.M = (std::min)(f.M, f.maxiter);
+                f.tol = (std::min)(0.5, 0.5*tol/rel);
+                std::vector<double> dx(b.size(), 0);
+                outer correction(b.size(),f);
+                used += std::get<0>(correction(A,*selected,r,dx));
+                backend::axpby(1.,dx,1.,y);
+                rel = residual(A,b,y,norm);
+            }
+        }
+        if (!(rel <= tol))
+            throw std::runtime_error("selected hierarchy failed true residual check after " +
+                    std::to_string(used) + " iterations, residual/tolerance=" + std::to_string(rel/tol));
+        x.swap(y);
+        return rel;
+    }
+
+private:
+    double tol;
+    std::shared_ptr<hierarchy> selected;
+    std::shared_ptr<outer> solver;
+    static double seconds(clock::time_point start) {
+        return std::chrono::duration<double>(clock::now() - start).count();
+    }
+    static double residual(const matrix &A, const std::vector<double> &b,
+            const std::vector<double> &x, double norm) {
+        std::vector<double> r(b.size());
+        backend::residual(b,A,x,r);
+        return detail::scaled_norm(r) / norm;
+    }
+};
+
+}}
+#endif

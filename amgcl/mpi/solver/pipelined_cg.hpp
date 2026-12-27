@@ -63,11 +63,12 @@ struct pipelined_cg {
             for (ptrdiff_t i=0;i<N;++i) { f[i]=b[i]/scale; y[i]=x[i]/scale; }
             auto result=(*this)(A,P,f,y,work);
             for (ptrdiff_t i=0;i<N;++i) y[i]*=scale;
+            double norms[2]={backend::inner_product(f,f),0};
             backend::residual(b,A,y,f);
             for (auto &v : f) v/=scale;
-            double rr=comm.reduce(MPI_SUM,backend::inner_product(f,f));
-            for (ptrdiff_t i=0;i<N;++i) f[i]=b[i]/scale;
-            std::get<1>(result)=std::sqrt(rr/comm.reduce(MPI_SUM,backend::inner_product(f,f)));
+            norms[1]=backend::inner_product(f,f);
+            if (comm.size > 1) MPI_Allreduce(MPI_IN_PLACE,norms,2,MPI_DOUBLE,MPI_SUM,comm);
+            std::get<1>(result)=std::sqrt(norms[1]/norms[0]);
             precondition(std::isfinite(std::get<1>(result)), "pipelined_cg: invalid unscaled residual");
             x.swap(y);
             return result;
@@ -75,15 +76,24 @@ struct pipelined_cg {
         vector &r=work.r, &u=work.u, &w=work.w, &m=work.m, &n=work.n;
         vector &p=work.p, &s=work.s, &q=work.q, &z=work.z;
         for (auto v : {&r,&u,&w,&m,&n,&p,&s,&q,&z}) v->resize(N);
-        const double b2 = comm.reduce(MPI_SUM, backend::inner_product(b,b));
-        const double target = tol * tol * b2;
+        double b2 = 0, target = 0;
         double old = 0, alpha = 0;
         unsigned k = 0;
         bool restart = true;
         for (;;) {
             if (restart) {
                 backend::residual(b,A,x,r);
-                const double rr = comm.reduce(MPI_SUM, backend::inner_product(r,r));
+                double rr = backend::inner_product(r,r);
+                if (!k) {
+                    // One collective for the initial residual and RHS norms.
+                    double norms[2] = {backend::inner_product(b,b),rr};
+                    if (comm.size > 1) MPI_Allreduce(MPI_IN_PLACE,norms,2,MPI_DOUBLE,MPI_SUM,comm);
+                    b2=norms[0];
+                    rr=norms[1];
+                    target=tol*tol*b2;
+                } else {
+                    if (comm.size > 1) rr=comm.reduce(MPI_SUM,rr);
+                }
                 precondition(std::isfinite(rr), "pipelined_cg: nonfinite residual");
                 if (rr <= target || k == maxiter)
                     return std::make_tuple(k,std::sqrt(rr/b2));
@@ -101,25 +111,28 @@ struct pipelined_cg {
                 rr += r[i]*r[i];
             }
             double dots[3] = {gamma,delta,rr};
-            if (!overlap) {
-                MPI_Allreduce(MPI_IN_PLACE,dots,3,MPI_DOUBLE,MPI_SUM,comm);
+            // On one rank the dots are already global. Check stopping
+            // before applying the preconditioner and multiplying again.
+            const bool pending = overlap && comm.size > 1;
+            if (!pending) {
+                if (comm.size > 1) MPI_Allreduce(MPI_IN_PLACE,dots,3,MPI_DOUBLE,MPI_SUM,comm);
                 if (old && dots[2] <= target) { restart = true; continue; }
             }
             MPI_Request request = MPI_REQUEST_NULL;
-            if (overlap)
+            if (pending)
                 MPI_Iallreduce(MPI_IN_PLACE,dots,3,MPI_DOUBLE,MPI_SUM,comm,&request);
             try {
                 P.apply(w,m);
-                if (overlap && poll) {
+                if (pending && poll) {
                     int complete=0;
                     MPI_Test(&request,&complete,MPI_STATUS_IGNORE);
                 }
                 backend::spmv(1.,A,m,0.,n);
             } catch (...) {
-                MPI_Wait(&request,MPI_STATUS_IGNORE);
+                if (request != MPI_REQUEST_NULL) MPI_Wait(&request,MPI_STATUS_IGNORE);
                 throw;
             }
-            MPI_Wait(&request,MPI_STATUS_IGNORE);
+            if (request != MPI_REQUEST_NULL) MPI_Wait(&request,MPI_STATUS_IGNORE);
             if (old && dots[2] <= target) {
                 restart = true;
                 continue;

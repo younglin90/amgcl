@@ -62,3 +62,54 @@ See [transport](mpi_transport.md), [sequence](cfd_sequence.md),
 [batched kernels](host_batch.md) and [coupled flow](coupled_flow.md)
 for the separate experiments. A faster individual kernel does not imply
 a faster pressure solve.
+
+## Default pressure profile on cfd1
+
+Build mpi_pressure_modes with -DAMGCL_MPI_LEVEL_PROFILE and link
+examples/mpi_level_profile_pmpi.cpp once. Example for four ranks
+
+    OMP_NUM_THREADS=1 AMGCL_PROFILE_PREFIX=trial mpiexec -n 4 ./mpi_pressure_modes cfd1.mtx 1
+    python3 tests/mpi_profile_summary.py trial 4
+
+The script weights MPI wait by measured phase seconds. It excludes setup,
+coarsening, matrix input, outer Krylov operations and other uninstrumented
+time. A CSV is written per rank and repetition after the solve. The default
+solver below uses ordinary local damping. Timings are seconds.
+
+| Ranks | Iterations | True residual | Total | Setup | Mean level 0 | Level 0 wait | Guest steal |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 2 | 83 | 9.46e-9 | 1.227 | 0.294 | 0.672 | 12.0% | 18.5% |
+| 4 | 92 | 9.83e-9 | 3.807 | 0.521 | 2.254 | 62.4% | 37.9% |
+| 8 | 94 | 9.31e-9 | 7.577 | 1.728 | 3.532 | 88.1% | 40.2% |
+
+The number of iterations increased by 13.3% from two to eight ranks while
+the profiled time grew more than sixfold. Time spent waiting for peers is
+a substantial component. The runs do not isolate the interconnect.
+In a separate uninstrumented ABBA rerun the two-rank reference/candidate
+medians were 2.517/2.584 s and the four-rank medians were 7.511/4.162 s.
+These contradict the magnitude or direction of the original timing changes.
+Enabling Open MPI yield-when-idle did not consistently win both trials on
+four ranks. No default scheduling change was made.
+
+The [hosted pressure check](https://github.com/younglin90/amgcl/actions/runs/52119941668)
+for the block ILU fixes on 078b37c passed. Paired median time ratios were
+1.012/1.009 on cube and 0.991/1.017 on duct for serial/two ranks. All four
+iteration counts matched the parent revision.
+
+## SPD pivot experiment
+
+The optional ILU parameter spd_pivot_floor sets the minimum eliminated
+pivot relative to its own input diagonal, after any requested shift.
+It defaults to zero. Positive settings require finite positive diagonals
+and real floating-point scalar values. This policy is for SPD systems.
+It cannot validate the input or turn an indefinite system into an SPD
+operator. Only the incomplete factors are altered.
+
+The four-row SPD regression has an unmodified final ILU pivot of -0.125.
+At a ratio of 0.1 and scales 1e-4, 1 and 1e4, preconditioned CG took 4
+FP64 iterations and 4 or 5 FP32 iterations. Maximum measured residuals
+were below 5e-14 and 8e-6 at one and four OpenMP threads. On cfd1,
+ratios 0, 0.05 and 0.15 all took 83 iterations at two ranks and 92 at
+four. Total seconds in order 0 / 0.05 / 0.15 / 0 were
+3.018 / 3.858 / 2.967 / 2.046 and 2.055 / 3.748 / 2.878 / 3.987,
+respectively. These observations do not justify a positive default.

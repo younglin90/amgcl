@@ -79,6 +79,8 @@ struct ilu0 {
         int damping_iters;
         bool adaptive_damping = false;
         bool short_power = false;
+        /// Optional minimum SPD pivot as a fraction of the original diagonal.
+        scalar_type spd_pivot_floor = 0;
         bool balance_setup; ///< Weight dependency blocks by elimination work.
 
         /// Parameters for sparse triangular system solver
@@ -92,10 +94,11 @@ struct ilu0 {
             , AMGCL_PARAMS_IMPORT_VALUE(p, damping_iters)
             , AMGCL_PARAMS_IMPORT_VALUE(p, adaptive_damping)
             , AMGCL_PARAMS_IMPORT_VALUE(p, short_power)
+            , AMGCL_PARAMS_IMPORT_VALUE(p, spd_pivot_floor)
             , AMGCL_PARAMS_IMPORT_VALUE(p, balance_setup)
             , AMGCL_PARAMS_IMPORT_CHILD(p, solve)
         {
-            check_params(p, {"damping", "damping_iters", "adaptive_damping", "short_power", "balance_setup", "solve"}, {"k"});
+            check_params(p, {"damping", "damping_iters", "adaptive_damping", "short_power", "spd_pivot_floor", "balance_setup", "solve"}, {"k"});
         }
 
         void get(boost::property_tree::ptree &p, const std::string &path) const {
@@ -103,6 +106,7 @@ struct ilu0 {
             AMGCL_PARAMS_EXPORT_VALUE(p, path, damping_iters);
             AMGCL_PARAMS_EXPORT_VALUE(p, path, adaptive_damping);
             AMGCL_PARAMS_EXPORT_VALUE(p, path, short_power);
+            AMGCL_PARAMS_EXPORT_VALUE(p, path, spd_pivot_floor);
             AMGCL_PARAMS_EXPORT_VALUE(p, path, balance_setup);
             AMGCL_PARAMS_EXPORT_CHILD(p, path, solve);
         }
@@ -149,6 +153,11 @@ struct ilu0 {
             factorization<Matrix, build_matrix> F(A, *L, *U, *D);
             F.shift = shift_diagonal;
             F.shift_factor = shift_factor;
+            precondition(prm.spd_pivot_floor == 0 || (
+                        std::is_floating_point<value_type>::value &&
+                        prm.spd_pivot_floor > 0 && prm.spd_pivot_floor <= 1),
+                    "ILU0: spd_pivot_floor requires a real scalar and a fraction in (0,1]");
+            F.floor_ratio = prm.spd_pivot_floor;
             F.run(prm.balance_setup);
 
             // An SPD operator may have indefinite incomplete factors. Retry
@@ -314,6 +323,7 @@ struct ilu0 {
         // depend on the number of threads.
         template <class Matrix, class build_matrix>
         struct factorization {
+            scalar_type floor_ratio = 0;
             bool shift = false;
             scalar_type shift_factor = scalar_type(1.05);
             const Matrix &A;
@@ -469,7 +479,26 @@ struct ilu0 {
                 }
             }
 
+            scalar_type minimum_pivot(ptrdiff_t i, std::true_type) const {
+                if (!floor_ratio) return 0;
+                const scalar_type floor = D[i] * floor_ratio;
+                precondition(floor > 0 && std::isfinite(floor) && std::isfinite(scalar_type(1)/floor),
+                        "ILU0: invalid SPD pivot scale");
+                return floor;
+            }
+            scalar_type minimum_pivot(ptrdiff_t, std::false_type) const { return 0; }
+
+            void repair(ptrdiff_t i, scalar_type floor, std::true_type) {
+                if (floor) {
+                    precondition(std::isfinite(D[i]), "ILU0: nonfinite SPD pivot");
+                    D[i] = (std::max)(D[i], floor);
+                }
+            }
+            void repair(ptrdiff_t, scalar_type, std::false_type) {}
+
             void eliminate(ptrdiff_t i, workspace &w) {
+                typedef std::is_floating_point<value_type> real;
+                const scalar_type floor = minimum_pivot(i, real());
                 value_type **work = w.val.data();
 
                 const ptrdiff_t Lbeg = L.ptr[i], Lnxt = L.ptr[i+1], stop = Lend[i];
@@ -498,6 +527,7 @@ struct ilu0 {
                 work[i] = none;
                 w.unused = math::zero<value_type>();
 
+                repair(i, floor, real());
                 precondition(!math::is_zero(D[i]), "Zero pivot in ILU");
                 D[i] = math::inverse(D[i]);
 

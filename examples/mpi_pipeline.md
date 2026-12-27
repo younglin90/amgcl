@@ -5,6 +5,13 @@ fewer_reductions respectively. In the main recurrence these use one and
 two blocking reductions per iteration. Cancellation checks, setup and
 verified stopping can add reductions. Their defaults remain unchanged.
 
+The optional pipelined CG combines the initial RHS and residual norms in
+one collective. This also applies to unscaled checks for extreme inputs.
+A 256 by 256 Poisson test on 1/2/4/8 ranks matched the original iteration
+counts (18 or 19) and true residuals (at most 9.67e-9). The one-rank
+ABBA repeat gave median solve times of 102.91 and 108.09 ms. This noisy
+comparison does not establish a speedup.
+
 
 ## Right-preconditioned pipelined BiCGStab
 
@@ -53,3 +60,26 @@ Modes 0 through 3 are the standard distributed BiCGStab, blocking image
 recurrence, overlapping image recurrence, and overlap with polling and
 replacement every fourth step. This is a small correctness check. The
 problem has 48 owned rows per rank and is unsuitable for scaling claims.
+
+## Startup reduction follow-up
+
+A subsequent change skips inner-loop singleton collectives and checks for
+convergence before the extra preconditioner application on a singleton.
+The prior and updated pipelined solvers were run in a single process image
+with the same AMG object, separate scratch vectors and zero initial guesses.
+A 128 by 128 Poisson system used target_rows 0 and 2000, one ABBA warm-up
+block per target followed by four timed blocks per target. This gives 16
+measured solves per method and rank count. Times exclude hierarchy setup.
+
+| Ranks | Maximum true residual both | Old median ms | Updated median ms | Median paired ratio | Relative MAD |
+|---|---:|---:|---:|---:|---:|
+| 1 | 3.41e-9 | 9.893 | 9.201 | 0.939 | 3.8% |
+| 2 | 4.01e-9 | 20.023 | 20.722 | 0.954 | 14.1% |
+| 4 | 3.99e-9 | 8.246 | 8.019 | 1.053 | 11.2% |
+| 8 | 4.73e-9 | 791.529 | 790.842 | 0.932 | 44.9% |
+
+Both solvers used 16 or 17 iterations depending on the rank count and
+target. At two and four ranks, the ratio of medians and the median of
+paired ratios have opposite directions. Eight-rank noise was particularly
+high. The changes save collectives but no consistent multi-rank speedup
+is established.

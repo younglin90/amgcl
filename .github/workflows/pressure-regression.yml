@@ -30,6 +30,7 @@ jobs:
           python3 tests/test_mpi_bench_host.py
           python3 tests/test_mpi_layout.py
           python3 tests/test_mpi_multihost.py
+          python3 tests/test_mpi_profile_summary.py
           if [[ -z "$REFERENCE" || "$REFERENCE" == 0000000000000000000000000000000000000000 ]]; then
             REFERENCE=$(git rev-parse HEAD^)
           fi
