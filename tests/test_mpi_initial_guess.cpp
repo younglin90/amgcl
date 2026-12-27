@@ -66,7 +66,7 @@ std::vector<T> function(ptrdiff_t n, double t, ptrdiff_t beg, ptrdiff_t end) {
 }
 
 template <class T>
-void test(amgcl::mpi::communicator world, bool symmetric, bool constant, double tol) {
+void test(amgcl::mpi::communicator world, bool symmetric, bool constant, bool affine, double tol) {
     typedef amgcl::backend::builtin<T> Backend;
     typedef amgcl::initial_guess<Backend, amgcl::mpi::inner_product> Guess;
     typedef amgcl::initial_guess<Backend> SerialGuess;
@@ -76,11 +76,13 @@ void test(amgcl::mpi::communicator world, bool symmetric, bool constant, double 
 
     typename Guess::params prm;
     prm.M = 4;
+    prm.affine = affine;
     prm.symmetric = symmetric;
     prm.constant_matrix = constant;
 
     typename SerialGuess::params sprm;
     sprm.M = prm.M;
+    sprm.affine = affine;
     sprm.symmetric = prm.symmetric;
     sprm.constant_matrix = prm.constant_matrix;
 
@@ -125,9 +127,11 @@ int main(int argc, char *argv[]) {
 
     for(bool symmetric : {false, true}) {
         for(bool constant : {false, true}) {
-            test<double>(world, symmetric, constant, 1e-8);
-            test<float>(world, symmetric, constant, 1e-2);
-            test< std::complex<double> >(world, symmetric, constant, 1e-8);
+            for(bool affine : {false, true}) {
+                test<double>(world, symmetric, constant, affine, 1e-8);
+                test<float>(world, symmetric, constant, affine, 1e-2);
+                test< std::complex<double> >(world, symmetric, constant, affine, 1e-8);
+            }
         }
     }
 

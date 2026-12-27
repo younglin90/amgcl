@@ -425,23 +425,92 @@ BOOST_AUTO_TEST_CASE(unsteady_problem)
     }
 }
 
+BOOST_AUTO_TEST_CASE(affine_projection)
+{
+    typedef amgcl::initial_guess<amgcl::backend::builtin<double> > Guess;
+    const std::vector<ptrdiff_t> ptr{0,1,3,4}, col{0,0,1,2};
+    const std::vector<double> val{1,1,2,3};
+    const amgcl::backend::crs<double> A(3,3,ptr,col,val);
+    const std::vector<double> a{2,0,0}, b{2,1,0}, c{2,1,1}, f{9,8,-6};
+    for (bool cache : {false,true}) {
+        Guess::params p;
+        p.affine = true;
+        p.constant_matrix = cache;
+        p.M = 3;
+        Guess guess(3,p);
+        std::vector<double> x(3);
+        guess.update(a);
+        BOOST_CHECK_EQUAL(guess(A,f,x),1);
+        BOOST_CHECK(x == a);
+        guess.update(b);
+        BOOST_CHECK_EQUAL(guess(A,f,x),2);
+        BOOST_CHECK_CLOSE(x[1],3.0,1e-9);
+        // The first equation cannot be satisfied without changing x[0].
+        for (const auto &v : {c,a,b,c}) {
+            guess.update(v);
+            BOOST_CHECK_EQUAL(guess(A,f,x),3);
+            BOOST_CHECK_EQUAL(x[0],2.0);
+            BOOST_CHECK_CLOSE(x[1],3.0,1e-9);
+            BOOST_CHECK_CLOSE(x[2],-2.0,1e-9);
+        }
+        guess.update(c);
+        guess.update(c);
+        BOOST_CHECK_EQUAL(guess(A,f,x),1);
+        BOOST_CHECK(x == c);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(repeated_negative_definite)
+{
+    typedef amgcl::initial_guess<amgcl::backend::builtin<double> > Guess;
+    const std::vector<ptrdiff_t> ptr{0,1,2}, col{0,1};
+    const std::vector<double> val{-1,-2};
+    const amgcl::backend::crs<double> A(2,2,ptr,col,val);
+    Guess::params p;
+    p.symmetric = p.affine = true;
+    Guess guess(2,p);
+    std::vector<double> x(2), f{-3,-8};
+    guess.update(std::vector<double>{3,1});
+    guess.update(std::vector<double>{3,2});
+    guess.update(std::vector<double>{3,2});
+    BOOST_CHECK_EQUAL(guess(A,f,x), 2);
+    BOOST_CHECK_EQUAL(x[0], 3.0);
+    BOOST_CHECK_CLOSE(x[1], 4.0, 1e-9);
+}
+
+BOOST_AUTO_TEST_CASE(history_bounds)
+{
+    typedef amgcl::initial_guess<amgcl::backend::builtin<double> > Guess;
+    Guess::params p;
+    p.M = 0;
+    BOOST_CHECK_THROW(Guess(3,p), std::runtime_error);
+    p.M = 65536;
+    BOOST_CHECK_THROW(Guess(3,p), std::runtime_error);
+    p.M = 2;
+    p.eps = -1;
+    BOOST_CHECK_THROW(Guess(3,p), std::runtime_error);
+}
+
 BOOST_AUTO_TEST_CASE(runtime_parameters)
 {
     typedef amgcl::initial_guess< amgcl::backend::builtin<double> > Guess;
 
     boost::property_tree::ptree p;
     p.put("M", 3);
+    p.put("affine", true);
     p.put("symmetric", true);
     p.put("constant_matrix", true);
 
     Guess::params prm(p);
     BOOST_CHECK_EQUAL(prm.M, 3);
+    BOOST_CHECK(prm.affine);
     BOOST_CHECK(prm.symmetric);
     BOOST_CHECK(prm.constant_matrix);
 
     boost::property_tree::ptree q;
     prm.get(q, "guess.");
     BOOST_CHECK_EQUAL(q.get<int>("guess.M"), 3);
+    BOOST_CHECK(q.get<bool>("guess.affine"));
     BOOST_CHECK_CLOSE(q.get<double>("guess.eps"), prm.eps, 1e-3);
 }
 

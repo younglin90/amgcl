@@ -73,7 +73,16 @@ template <class T, class S>
 unsigned solve_projection(unsigned k, const T *G, unsigned ld, const T *g, S eps, T *y) {
     const S inf = std::numeric_limits<S>::infinity();
     const S big = 1 / std::sqrt(std::numeric_limits<S>::epsilon());
-    const S sgn = std::real(G[0]) < 0 ? -1 : 1;
+    // A repeated solution gives a zero difference. Its diagonal says
+    // nothing about the sign of the remaining semidefinite system.
+    S sgn = 1;
+    for(unsigned i = 0; i < k; ++i) {
+        const S d = std::real(G[i * ld + i]);
+        if (std::isfinite(d) && d != 0) {
+            sgn = d < 0 ? -1 : 1;
+            break;
+        }
+    }
 
     std::vector<S> scale(k), pivot(k);
     std::vector<T> L(k * k), z(k);
@@ -201,6 +210,9 @@ class initial_guess {
             /// Maximum number of the solutions to keep.
             unsigned M;
 
+            /// Use only differences as corrections to the most recent solution.
+            bool affine;
+
             /// The matrix is symmetric (Hermitian) positive definite.
             /**
              * Minimizes the energy norm of the error instead of the norm of the
@@ -223,22 +235,24 @@ class initial_guess {
             scalar_type eps;
 
             params()
-                : M(8), symmetric(false), constant_matrix(false),
+                : M(8), affine(false), symmetric(false), constant_matrix(false),
                   eps(std::pow(std::numeric_limits<scalar_type>::epsilon(), scalar_type(0.75)))
             {}
 
 #ifndef AMGCL_NO_BOOST
             params(const boost::property_tree::ptree &p)
                 : AMGCL_PARAMS_IMPORT_VALUE(p, M),
+                  AMGCL_PARAMS_IMPORT_VALUE(p, affine),
                   AMGCL_PARAMS_IMPORT_VALUE(p, symmetric),
                   AMGCL_PARAMS_IMPORT_VALUE(p, constant_matrix),
                   AMGCL_PARAMS_IMPORT_VALUE(p, eps)
             {
-                check_params(p, {"M", "symmetric", "constant_matrix", "eps"});
+                check_params(p, {"M", "affine", "symmetric", "constant_matrix", "eps"});
             }
 
             void get(boost::property_tree::ptree &p, const std::string &path) const {
                 AMGCL_PARAMS_EXPORT_VALUE(p, path, M);
+                AMGCL_PARAMS_EXPORT_VALUE(p, path, affine);
                 AMGCL_PARAMS_EXPORT_VALUE(p, path, symmetric);
                 AMGCL_PARAMS_EXPORT_VALUE(p, path, constant_matrix);
                 AMGCL_PARAMS_EXPORT_VALUE(p, path, eps);
@@ -254,10 +268,10 @@ class initial_guess {
                 const InnerProduct &inner_product = InnerProduct()
                 )
             : prm(prm), n(n), k(0), bprm(bprm), inner_product(inner_product),
-              V(prm.M), W(prm.M), known(prm.M, 0),
+              V(checked_history(prm.M)), W(prm.M), known(prm.M, 0),
               G(prm.M * prm.M, math::zero<coef_type>()), g(prm.M), y(prm.M)
         {
-            precondition(prm.M > 0, "initial_guess needs to keep at least one solution");
+            precondition(prm.eps >= 0 && prm.eps <= 1, "initial_guess requires 0 <= eps <= 1");
         }
 
         // The history is not shared between the instances.
@@ -285,8 +299,19 @@ class initial_guess {
 
             unsigned m = 0;
             if (std::isfinite(math::norm(G[0])) && std::isfinite(math::norm(g[0]))) {
-                m = (std::max)(1u, detail::solve_projection(k, G.data(), prm.M, g.data(), prm.eps, y.data()));
-                y[0] += math::identity<coef_type>();
+                if (prm.affine) {
+                    // Fix the coefficient of x_1 and solve the trailing system
+                    // for the differences. Keep the original Gram matrix stride.
+                    y[0] = math::identity<coef_type>();
+                    m = 1;
+                    if (k > 1)
+                        m += detail::solve_projection(k - 1, G.data() + prm.M + 1,
+                                prm.M, g.data() + 1, prm.eps, y.data() + 1);
+                } else {
+                    m = (std::max)(1u, detail::solve_projection(k, G.data(), prm.M,
+                                g.data(), prm.eps, y.data()));
+                    y[0] += math::identity<coef_type>();
+                }
                 combine(x);
             } else {
                 // The last solve has failed.
@@ -367,6 +392,13 @@ class initial_guess {
 
     private:
         size_t   n;
+        // The dense work arrays use unsigned offsets, including i * M + j.
+        static unsigned checked_history(unsigned m) {
+            precondition(m && m <= (std::numeric_limits<unsigned>::max)() / m,
+                    "initial_guess requires a positive M with M*M in unsigned range");
+            return m;
+        }
+
         unsigned k;
 
         backend_params bprm;

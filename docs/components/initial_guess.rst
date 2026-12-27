@@ -64,7 +64,19 @@ of the velocity components when those are solved for one by one.
 
       .. cpp:member:: unsigned M = 8
 
-         Maximum number of the solutions to keep.
+         Maximum number of the solutions to keep. It must be positive and
+         its square must fit in an unsigned integer.
+
+      .. cpp:member:: bool affine = false
+
+         Fix the coefficient of :math:`x_1` in the difference basis to one.
+         The correction then lies in the span of the last at most :math:`M-1`
+         differences. For example, set ``M = 9`` for eight differences.
+         This preserves a linear constraint shared by the stored solutions,
+         such as a fixed nonzero boundary value. With one solution the guess
+         is that solution unchanged. The last solution remains an admissible
+         guess, but the zero vector may no longer be admissible. Use
+         ``reset()`` when the prescribed constraints change.
 
       .. cpp:member:: bool symmetric = false
 
@@ -82,7 +94,7 @@ of the velocity components when those are solved for one by one.
 
          A vector is not used if it almost depends on the ones already used:
          when the squared sine of the angle between the vector and their span is
-         less than ``eps``. The default is about ``2e-12`` in double precision, and
+         at most ``eps``. The threshold must be in [0, 1]. The default is about ``2e-12`` in double precision, and
          ``6e-6`` in single precision.
 
    .. cpp:function:: initial_guess(size_t n, \
