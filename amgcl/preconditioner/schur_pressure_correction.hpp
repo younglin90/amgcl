@@ -48,6 +48,7 @@ THE SOFTWARE.
 
 #include <amgcl/backend/builtin.hpp>
 #include <amgcl/backend/detail/mixing.hpp>
+#include <amgcl/detail/rebuild.hpp>
 #include <amgcl/util.hpp>
 #include <amgcl/io/mm.hpp>
 
@@ -308,6 +309,47 @@ class schur_pressure_correction {
             return *K;
         }
 
+        /// Rebuild the preconditioner for the new values of the system matrix.
+        /**
+         * Extracts the matrix subblocks again, and updates both of the nested
+         * solvers. AMG with allow_rebuild set reuses its transfer operators,
+         * and any other nested preconditioner is created anew.
+         *
+         * The nonzero pattern of the matrix should not change. Otherwise
+         * std::runtime_error is thrown, and the preconditioner stays as it was.
+         */
+        template <class Matrix>
+        void rebuild(
+                const Matrix &K,
+                const backend_params &bprm = backend_params()
+                )
+        {
+            rebuild(std::make_shared<build_matrix>(K), bprm);
+        }
+
+        void rebuild(
+                std::shared_ptr<build_matrix> K,
+                const backend_params &bprm = backend_params()
+                )
+        {
+            precondition(backend::rows(*K) == n && detail::pattern_hash(*K) == pattern,
+                    "schur_pressure_correction: the nonzero pattern of the matrix has changed, "
+                    "rebuild() is not possible. Create a new preconditioner.");
+
+            AMGCL_TIC("rebuild");
+            std::shared_ptr<build_matrix> Kuu, Kpp;
+            std::tie(Kuu, Kpp) = split(K, unknowns(), bprm);
+
+            detail::rebuild_or_create(U, *Kuu, bprm, [&]() {
+                    return std::make_shared<USolver>(*Kuu, prm.usolver, bprm); });
+            detail::rebuild_or_create(P, *Kpp, bprm, [&]() {
+                    return std::make_shared<PSolver>(*Kpp, prm.psolver, bprm); });
+            AMGCL_TOC("rebuild");
+        }
+
+        const USolver& usolver() const { return *U; }
+        const PSolver& psolver() const { return *P; }
+
         size_t bytes() const {
             size_t b = 0;
 
@@ -335,6 +377,7 @@ class schur_pressure_correction {
 
     private:
         size_t n, np, nu;
+        std::uint64_t pattern;
 
         std::shared_ptr<matrix> K, Lm, Kup, Kpu, x2u, x2p, u2x, p2x;
         std::shared_ptr<vector> rhs_u, rhs_p, u, p, tmp;
@@ -349,6 +392,111 @@ class schur_pressure_correction {
             precondition(prm.type >= 1 && prm.type <= 3,
                     "Unsupported type of schur_pressure_correction");
 
+            pattern = detail::pattern_hash(*K);
+
+            for(size_t i = 0; i < n; ++i) ++(prm.pmask[i] ? np : nu);
+
+            const std::vector<ptrdiff_t> idx = unknowns();
+
+            std::shared_ptr<build_matrix> Kuu, Kpp;
+            std::tie(Kuu, Kpp) = split(K, idx, bprm);
+
+            U = std::make_shared<USolver>(*Kuu, prm.usolver, bprm);
+            P = std::make_shared<PSolver>(*Kpp, prm.psolver, bprm);
+
+            rhs_u = backend_type::create_vector(nu, bprm);
+            rhs_p = backend_type::create_vector(np, bprm);
+
+            u = backend_type::create_vector(nu, bprm);
+            p = backend_type::create_vector(np, bprm);
+
+            tmp = backend_type::create_vector(nu, bprm);
+
+            // Scatter/Gather matrices
+            auto x2u = std::make_shared<build_matrix>();
+            auto x2p = std::make_shared<build_matrix>();
+            auto u2x = std::make_shared<build_matrix>();
+            auto p2x = std::make_shared<build_matrix>();
+
+            x2u->set_size(nu, n, true);
+            x2p->set_size(np, n, true);
+            u2x->set_size(n, nu, true);
+            p2x->set_size(n, np, true);
+
+            {
+                ptrdiff_t x2u_head = 0, x2u_idx = 0;
+                ptrdiff_t x2p_head = 0, x2p_idx = 0;
+                ptrdiff_t u2x_head = 0, u2x_idx = 0;
+                ptrdiff_t p2x_head = 0, p2x_idx = 0;
+
+                for(size_t i = 0; i < n; ++i) {
+                    if (prm.pmask[i]) {
+                        x2p->ptr[++x2p_idx] = ++x2p_head;
+                        ++p2x_head;
+                    } else {
+                        x2u->ptr[++x2u_idx] = ++x2u_head;
+                        ++u2x_head;
+                    }
+
+                    p2x->ptr[++p2x_idx] = p2x_head;
+                    u2x->ptr[++u2x_idx] = u2x_head;
+                }
+            }
+
+            x2u->set_nonzeros();
+            x2p->set_nonzeros();
+            u2x->set_nonzeros();
+            p2x->set_nonzeros();
+
+            {
+                ptrdiff_t x2u_head = 0;
+                ptrdiff_t x2p_head = 0;
+                ptrdiff_t u2x_head = 0;
+                ptrdiff_t p2x_head = 0;
+
+                for(size_t i = 0; i < n; ++i) {
+                    ptrdiff_t j = idx[i];
+
+                    if (prm.pmask[i]) {
+                        x2p->col[x2p_head] = i;
+                        x2p->val[x2p_head] = math::identity<value_type>();
+                        ++x2p_head;
+
+                        p2x->col[p2x_head] = j;
+                        p2x->val[p2x_head] = math::identity<value_type>();
+                        ++p2x_head;
+                    } else {
+                        x2u->col[x2u_head] = i;
+                        x2u->val[x2u_head] = math::identity<value_type>();
+                        ++x2u_head;
+
+                        u2x->col[u2x_head] = j;
+                        u2x->val[u2x_head] = math::identity<value_type>();
+                        ++u2x_head;
+                    }
+                }
+            }
+
+            this->x2u = backend_type::copy_matrix(x2u, bprm);
+            this->x2p = backend_type::copy_matrix(x2p, bprm);
+            this->u2x = backend_type::copy_matrix(u2x, bprm);
+            this->p2x = backend_type::copy_matrix(p2x, bprm);
+        }
+
+        // Numbers of the unknowns in the corresponding (flow or pressure) block.
+        std::vector<ptrdiff_t> unknowns() const {
+            std::vector<ptrdiff_t> idx(n);
+            for(size_t i = 0, ip = 0, iu = 0; i < n; ++i)
+                idx[i] = (prm.pmask[i] ? ip++ : iu++);
+            return idx;
+        }
+
+        // Splits the system matrix into the subblocks. Stores everything that
+        // depends on the values of the matrix except for the nested solvers,
+        // and returns the matrices for those.
+        std::tuple<std::shared_ptr<build_matrix>, std::shared_ptr<build_matrix>>
+        split(const std::shared_ptr<build_matrix> &K, const std::vector<ptrdiff_t> &idx, const backend_params &bprm)
+        {
             this->K = backend_type::copy_matrix(K, bprm);
 
             // Extract matrix subblocks.
@@ -356,11 +504,6 @@ class schur_pressure_correction {
             auto Kpu = std::make_shared<build_matrix>();
             auto Kup = std::make_shared<build_matrix>();
             auto Kpp = std::make_shared<build_matrix>();
-
-            std::vector<ptrdiff_t> idx(n);
-
-            for(size_t i = 0; i < n; ++i)
-                idx[i] = (prm.pmask[i] ? np++ : nu++);
 
             Kuu->set_size(nu, nu, true);
             Kup->set_size(nu, np, true);
@@ -521,92 +664,13 @@ class schur_pressure_correction {
                        -math::identity<value_type>(), *backend::product(*Kpu, Kup_hat));
             }
 
-            U = std::make_shared<USolver>(*Kuu, prm.usolver, bprm);
-            P = std::make_shared<PSolver>(*Kpp, prm.psolver, bprm);
-
             this->Kup = backend_type::copy_matrix(Kup, bprm);
             this->Kpu = backend_type::copy_matrix(Kpu, bprm);
-
-            rhs_u = backend_type::create_vector(nu, bprm);
-            rhs_p = backend_type::create_vector(np, bprm);
-
-            u = backend_type::create_vector(nu, bprm);
-            p = backend_type::create_vector(np, bprm);
-
-            tmp = backend_type::create_vector(nu, bprm);
 
             if (prm.approx_schur)
                 M = backend_type::copy_vector(Kuu_dia, bprm);
 
-            // Scatter/Gather matrices
-            auto x2u = std::make_shared<build_matrix>();
-            auto x2p = std::make_shared<build_matrix>();
-            auto u2x = std::make_shared<build_matrix>();
-            auto p2x = std::make_shared<build_matrix>();
-
-            x2u->set_size(nu, n, true);
-            x2p->set_size(np, n, true);
-            u2x->set_size(n, nu, true);
-            p2x->set_size(n, np, true);
-
-            {
-                ptrdiff_t x2u_head = 0, x2u_idx = 0;
-                ptrdiff_t x2p_head = 0, x2p_idx = 0;
-                ptrdiff_t u2x_head = 0, u2x_idx = 0;
-                ptrdiff_t p2x_head = 0, p2x_idx = 0;
-
-                for(size_t i = 0; i < n; ++i) {
-                    if (prm.pmask[i]) {
-                        x2p->ptr[++x2p_idx] = ++x2p_head;
-                        ++p2x_head;
-                    } else {
-                        x2u->ptr[++x2u_idx] = ++x2u_head;
-                        ++u2x_head;
-                    }
-
-                    p2x->ptr[++p2x_idx] = p2x_head;
-                    u2x->ptr[++u2x_idx] = u2x_head;
-                }
-            }
-
-            x2u->set_nonzeros();
-            x2p->set_nonzeros();
-            u2x->set_nonzeros();
-            p2x->set_nonzeros();
-
-            {
-                ptrdiff_t x2u_head = 0;
-                ptrdiff_t x2p_head = 0;
-                ptrdiff_t u2x_head = 0;
-                ptrdiff_t p2x_head = 0;
-
-                for(size_t i = 0; i < n; ++i) {
-                    ptrdiff_t j = idx[i];
-
-                    if (prm.pmask[i]) {
-                        x2p->col[x2p_head] = i;
-                        x2p->val[x2p_head] = math::identity<value_type>();
-                        ++x2p_head;
-
-                        p2x->col[p2x_head] = j;
-                        p2x->val[p2x_head] = math::identity<value_type>();
-                        ++p2x_head;
-                    } else {
-                        x2u->col[x2u_head] = i;
-                        x2u->val[x2u_head] = math::identity<value_type>();
-                        ++x2u_head;
-
-                        u2x->col[u2x_head] = j;
-                        u2x->val[u2x_head] = math::identity<value_type>();
-                        ++u2x_head;
-                    }
-                }
-            }
-
-            this->x2u = backend_type::copy_matrix(x2u, bprm);
-            this->x2p = backend_type::copy_matrix(x2p, bprm);
-            this->u2x = backend_type::copy_matrix(u2x, bprm);
-            this->p2x = backend_type::copy_matrix(p2x, bprm);
+            return std::make_tuple(Kuu, Kpp);
         }
 
         // Makes sure each row of A has a stored (possibly zero) diagonal value.

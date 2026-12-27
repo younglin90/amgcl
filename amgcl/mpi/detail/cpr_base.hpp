@@ -41,6 +41,7 @@ THE SOFTWARE.
 #include <amgcl/value_type/interface.hpp>
 #include <amgcl/mpi/util.hpp>
 #include <amgcl/mpi/distributed_matrix.hpp>
+#include <amgcl/mpi/detail/rebuild.hpp>
 
 namespace amgcl {
 namespace mpi {
@@ -160,51 +161,16 @@ class cpr_base {
             const int B = cell_size(block_size);
             const ptrdiff_t N = active_rows ? active_rows : n;
 
+            pattern = pattern_hash(*K);
+
             comm.check(N <= static_cast<ptrdiff_t>(n) && (!is_scalar || N % B == 0),
                     "CPR: number of active rows should be divisible by the block size");
 
             const ptrdiff_t np = is_scalar ? N / B : N;
 
-            ghosts g(comm, *K, B, N);
-
-            auto fpp = restriction(np, B);
-            auto a_loc = std::make_shared<build_matrix_p>();
-            auto a_rem = std::make_shared<build_matrix_p>();
-
-            a_loc->set_size(np, np, true);
-            a_rem->set_size(np, 0,  true);
-
-            typedef std::vector< std::pair<ptrdiff_t, value_type_p> > row;
-
-#pragma omp parallel
-            {
-                cell c(B);
-                row loc, rem;
-
-#pragma omp for
-                for(ptrdiff_t ip = 0; ip < np; ++ip) {
-                    collect(*K, g, ip, N, c);
-                    weights(ip, c, fpp->val + ip * B);
-                    pressure_row(*K, g, ip, N, B, fpp->val + ip * B, loc, rem);
-                    a_loc->ptr[ip+1] = loc.size();
-                    a_rem->ptr[ip+1] = rem.size();
-                }
-            }
-
-            a_loc->set_nonzeros(a_loc->scan_row_sizes());
-            a_rem->set_nonzeros(a_rem->scan_row_sizes());
-
-#pragma omp parallel
-            {
-                row loc, rem;
-
-#pragma omp for
-                for(ptrdiff_t ip = 0; ip < np; ++ip) {
-                    pressure_row(*K, g, ip, N, B, fpp->val + ip * B, loc, rem);
-                    copy_row(loc, *a_loc, ip);
-                    copy_row(rem, *a_rem, ip);
-                }
-            }
+            std::shared_ptr<build_matrix_p> fpp;
+            std::shared_ptr<matrix_p> App;
+            std::tie(fpp, App) = pressure_system(*K, B, N, weights);
 
             auto scatter = std::make_shared<build_matrix_p>();
             const ptrdiff_t ns = is_scalar ? n : n * B;
@@ -221,8 +187,7 @@ class cpr_base {
             }
 
             AMGCL_TIC("pprecond");
-            P = std::make_shared<PPrecond>(comm,
-                    std::make_shared<matrix_p>(comm, a_loc, a_rem), pprm, bprm);
+            P = std::make_shared<PPrecond>(comm, App, pprm, bprm);
             AMGCL_TOC("pprecond");
             AMGCL_TIC("sprecond");
             S = std::make_shared<SPrecond>(comm, K, sprm, bprm);
@@ -267,7 +232,40 @@ class cpr_base {
             S = std::make_shared<SPrecond>(comm, K, sprm, bprm);
         }
 
+        /// Updates everything for the new values of the system matrix.
+        template <class Weights>
+        void rebuild(std::shared_ptr<matrix> K,
+                const typename PPrecond::params &pprm,
+                const typename SPrecond::params &sprm,
+                int block_size, size_t active_rows,
+                const Weights &weights, const backend_params &bprm)
+        {
+            comm.check(K->loc_rows() == static_cast<ptrdiff_t>(n) && pattern_hash(*K) == pattern,
+                    "CPR: the nonzero pattern of the matrix has changed, "
+                    "rebuild() is not possible. Create a new preconditioner.");
+
+            AMGCL_TIC("rebuild");
+            std::shared_ptr<build_matrix_p> fpp;
+            std::shared_ptr<matrix_p> App;
+            std::tie(fpp, App) = pressure_system(*K,
+                    cell_size(block_size), active_rows ? active_rows : n, weights);
+
+            AMGCL_TIC("pprecond");
+            amgcl::detail::rebuild_or_create(P, App, bprm, [&]() {
+                    return std::make_shared<PPrecond>(comm, App, pprm, bprm); });
+            AMGCL_TOC("pprecond");
+            AMGCL_TIC("sprecond");
+            amgcl::detail::rebuild_or_create(S, K, bprm, [&]() {
+                    return std::make_shared<SPrecond>(comm, K, sprm, bprm); });
+            AMGCL_TOC("sprecond");
+
+            Fpp = backend_type_p::copy_matrix(fpp, bprm);
+            AMGCL_TOC("rebuild");
+        }
+
     private:
+        std::uint64_t pattern;
+
         // Global numbers of the pressure unknowns for the remote columns.
         struct ghosts {
             std::vector<ptrdiff_t> cell; // -1 when the row is not active
@@ -292,6 +290,57 @@ class cpr_base {
                 }
             }
         };
+
+        // Returns the restriction and the pressure matrix.
+        template <class Weights>
+        std::tuple<std::shared_ptr<build_matrix_p>, std::shared_ptr<matrix_p>>
+        pressure_system(const matrix &K, int B, ptrdiff_t N, const Weights &weights) const
+        {
+            const ptrdiff_t np = is_scalar ? N / B : N;
+
+            ghosts g(comm, K, B, N);
+
+            auto fpp = restriction(np, B);
+            auto a_loc = std::make_shared<build_matrix_p>();
+            auto a_rem = std::make_shared<build_matrix_p>();
+
+            a_loc->set_size(np, np, true);
+            a_rem->set_size(np, 0,  true);
+
+            typedef std::vector< std::pair<ptrdiff_t, value_type_p> > row;
+
+#pragma omp parallel
+            {
+                cell c(B);
+                row loc, rem;
+
+#pragma omp for
+                for(ptrdiff_t ip = 0; ip < np; ++ip) {
+                    collect(K, g, ip, N, c);
+                    weights(ip, c, fpp->val + ip * B);
+                    pressure_row(K, g, ip, N, B, fpp->val + ip * B, loc, rem);
+                    a_loc->ptr[ip+1] = loc.size();
+                    a_rem->ptr[ip+1] = rem.size();
+                }
+            }
+
+            a_loc->set_nonzeros(a_loc->scan_row_sizes());
+            a_rem->set_nonzeros(a_rem->scan_row_sizes());
+
+#pragma omp parallel
+            {
+                row loc, rem;
+
+#pragma omp for
+                for(ptrdiff_t ip = 0; ip < np; ++ip) {
+                    pressure_row(K, g, ip, N, B, fpp->val + ip * B, loc, rem);
+                    copy_row(loc, *a_loc, ip);
+                    copy_row(rem, *a_rem, ip);
+                }
+            }
+
+            return std::make_tuple(fpp, std::make_shared<matrix_p>(comm, a_loc, a_rem));
+        }
 
         std::shared_ptr<build_matrix_p> restriction(ptrdiff_t np, int B) const {
             auto fpp = std::make_shared<build_matrix_p>();

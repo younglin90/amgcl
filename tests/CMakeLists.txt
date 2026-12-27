@@ -70,6 +70,7 @@ add_amgcl_test(test_complex_krylov    test_complex_krylov.cpp)
 add_amgcl_test(test_sparse_products   test_sparse_products.cpp)
 add_amgcl_test(test_smoothed_aggr_emin test_smoothed_aggr_emin.cpp)
 add_amgcl_test(test_initial_guess     test_initial_guess.cpp)
+add_amgcl_test(test_coupled_rebuild   test_coupled_rebuild.cpp)
 
 # The macro is defined for this target only; all other tests use the default path.
 add_amgcl_test(test_deterministic_reductions test_deterministic_reductions.cpp)
@@ -97,18 +98,20 @@ if (TARGET eigen_target)
 endif()
 
 if (TARGET mpi_target)
-    add_executable(test_mpi_schur test_mpi_schur.cpp)
-    target_link_libraries(test_mpi_schur amgcl mpi_target)
-    foreach(np 1 2 4)
-        add_test(NAME test_mpi_schur_np${np}
-            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
-                ${MPIEXEC_PREFLAGS} $<TARGET_FILE:test_mpi_schur> ${MPIEXEC_POSTFLAGS}
-            )
-        # Let Open MPI (4 and 5) start more processes than there are cores.
-        set_tests_properties(test_mpi_schur_np${np} PROPERTIES
-            PROCESSORS ${np}
-            ENVIRONMENT "OMP_NUM_THREADS=1;OMPI_MCA_rmaps_base_oversubscribe=1;PRTE_MCA_rmaps_default_mapping_policy=:oversubscribe"
-            )
+    foreach(name schur coupled_rebuild)
+        add_executable(test_mpi_${name} test_mpi_${name}.cpp)
+        target_link_libraries(test_mpi_${name} amgcl mpi_target)
+        foreach(np 1 2 4)
+            add_test(NAME test_mpi_${name}_np${np}
+                COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
+                    ${MPIEXEC_PREFLAGS} $<TARGET_FILE:test_mpi_${name}> ${MPIEXEC_POSTFLAGS}
+                )
+            # Let Open MPI (4 and 5) start more processes than there are cores.
+            set_tests_properties(test_mpi_${name}_np${np} PROPERTIES
+                PROCESSORS ${np}
+                ENVIRONMENT "OMP_NUM_THREADS=1;OMPI_MCA_rmaps_base_oversubscribe=1;PRTE_MCA_rmaps_default_mapping_policy=:oversubscribe"
+                )
+        endforeach()
     endforeach()
 endif()
 

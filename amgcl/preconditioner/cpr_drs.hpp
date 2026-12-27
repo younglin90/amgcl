@@ -35,8 +35,11 @@ THE SOFTWARE.
 #include <algorithm>
 
 #include <memory>
+#include <tuple>
+#include <cstdint>
 
 #include <amgcl/backend/builtin.hpp>
+#include <amgcl/detail/rebuild.hpp>
 #include <amgcl/util.hpp>
 
 namespace amgcl {
@@ -139,8 +142,7 @@ class cpr_drs {
                 const backend_params &bprm = backend_params()
                ) : prm(prm), n(backend::rows(K))
         {
-            init(std::make_shared<build_matrix>(K), bprm,
-                    std::integral_constant<bool, math::static_rows<value_type>::value == 1>());
+            init(std::make_shared<build_matrix>(K), bprm);
         }
 
         cpr_drs(
@@ -149,8 +151,7 @@ class cpr_drs {
                 const backend_params &bprm = backend_params()
                ) : prm(prm), n(backend::rows(*K))
         {
-            init(K, bprm,
-                    std::integral_constant<bool, math::static_rows<value_type>::value == 1>());
+            init(K, bprm);
         }
 
         template <class Vec1, class Vec2>
@@ -203,8 +204,59 @@ class cpr_drs {
             }
         }
 
+        /// Rebuild the preconditioner for the new values of the system matrix.
+        /**
+         * Computes the pressure matrix and the transfer operator again, and
+         * updates both of the nested preconditioners. AMG with allow_rebuild
+         * set reuses its transfer operators, and any other nested
+         * preconditioner is created anew.
+         *
+         * The nonzero pattern of the matrix should not change. Otherwise
+         * std::runtime_error is thrown, and the preconditioner stays as it was.
+         */
+        template <class Matrix>
+        void rebuild(
+                const Matrix &K,
+                const backend_params &bprm = backend_params()
+                )
+        {
+            rebuild(std::make_shared<build_matrix>(K), bprm);
+        }
+
+        void rebuild(
+                std::shared_ptr<build_matrix> K,
+                const backend_params &bprm = backend_params()
+                )
+        {
+            precondition(backend::rows(*K) == n && detail::pattern_hash(*K) == pattern,
+                    "CPR: the nonzero pattern of the matrix has changed, "
+                    "rebuild() is not possible. Create a new preconditioner.");
+
+            AMGCL_TIC("rebuild");
+            std::shared_ptr<build_matrix_p> fpp, App;
+            std::tie(fpp, App) = pressure_system(K, is_scalar());
+
+            AMGCL_TIC("pprecond");
+            detail::rebuild_or_create(P, App, bprm, [&]() {
+                    return std::make_shared<PPrecond>(App, prm.pprecond, bprm); });
+            AMGCL_TOC("pprecond");
+            AMGCL_TIC("sprecond");
+            detail::rebuild_or_create(S, K, bprm, [&]() {
+                    return std::make_shared<SPrecond>(K, prm.sprecond, bprm); });
+            AMGCL_TOC("sprecond");
+
+            Fpp = backend_type_p::copy_matrix(fpp, bprm);
+            AMGCL_TOC("rebuild");
+        }
+
+        const PPrecond& pprecond() const { return *P; }
+        const SPrecond& sprecond() const { return *S; }
+
     private:
+        typedef std::integral_constant<bool, math::static_rows<value_type>::value == 1> is_scalar;
+
         size_t n, np;
+        std::uint64_t pattern;
 
         std::shared_ptr<PPrecond> P;
         std::shared_ptr<SPrecond> S;
@@ -331,7 +383,54 @@ class cpr_drs {
             return std::make_tuple(fpp, App);
         }
 
-        void init(std::shared_ptr<build_matrix> K, const backend_params bprm, std::true_type)
+        void init(std::shared_ptr<build_matrix> K, const backend_params &bprm) {
+            pattern = detail::pattern_hash(*K);
+
+            std::shared_ptr<build_matrix_p> fpp, App;
+            std::tie(fpp, App) = pressure_system(K, is_scalar());
+
+            AMGCL_TIC("pprecond");
+            P = std::make_shared<PPrecond>(App, prm.pprecond, bprm);
+            AMGCL_TOC("pprecond");
+            AMGCL_TIC("sprecond");
+            S = std::make_shared<SPrecond>(K,   prm.sprecond, bprm);
+            AMGCL_TOC("sprecond");
+
+            Fpp     = backend_type_p::copy_matrix(fpp, bprm);
+            Scatter = backend_type_p::copy_matrix(scatter_matrix(), bprm);
+
+            rp = backend_type_p::create_vector(np, bprm);
+            xp = backend_type_p::create_vector(np, bprm);
+            rs = backend_type::create_vector(n, bprm);
+        }
+
+        // Adds the pressure correction to the first unknown in each cell.
+        std::shared_ptr<build_matrix_p> scatter_matrix() const {
+            const ptrdiff_t B = is_scalar::value ? prm.block_size : math::static_rows<value_type>::value;
+            const ptrdiff_t m = is_scalar::value ? n : np * B;
+
+            auto scatter = std::make_shared<build_matrix_p>();
+            scatter->set_size(m, np);
+            scatter->set_nonzeros(np);
+            scatter->ptr[0] = 0;
+
+#pragma omp parallel for
+            for(ptrdiff_t i = 0; i < m; ++i)
+                scatter->ptr[i+1] = std::min<ptrdiff_t>(np, i / B + 1);
+
+#pragma omp parallel for
+            for(ptrdiff_t ip = 0; ip < static_cast<ptrdiff_t>(np); ++ip) {
+                scatter->col[ip] = ip;
+                scatter->val[ip] = math::identity<value_type_p>();
+            }
+
+            return scatter;
+        }
+
+        // Returns the pressure transfer operator and the pressure matrix.
+        // The system matrix has scalar values.
+        std::tuple<std::shared_ptr<build_matrix_p>, std::shared_ptr<build_matrix_p>>
+        pressure_system(std::shared_ptr<build_matrix> K, std::true_type)
         {
             typedef typename backend::row_iterator<build_matrix>::type row_iterator;
             const int       B = prm.block_size;
@@ -345,11 +444,6 @@ class cpr_drs {
 
             std::shared_ptr<build_matrix_p> fpp, App;
             std::tie(fpp, App) = first_scalar_pass(K);
-
-            auto scatter = std::make_shared<build_matrix_p>();
-            scatter->set_size(n, np);
-            scatter->set_nonzeros(np);
-            scatter->ptr[0] = 0;
 
 #pragma omp parallel
             {
@@ -409,34 +503,10 @@ class cpr_drs {
                             }
                         }
                     }
-
-                    scatter->col[ip] = ip;
-                    scatter->val[ip] = math::identity<value_type>();
-
-                    ptrdiff_t nnz = ip;
-                    for(int i = 0; i < B; ++i) {
-                        if (i == 0) ++nnz;
-                        scatter->ptr[ik + i + 1] = nnz;
-                    }
                 }
             }
 
-            for(size_t i = N; i < n; ++i)
-                scatter->ptr[i+1] = scatter->ptr[i];
-
-            AMGCL_TIC("pprecond");
-            P = std::make_shared<PPrecond>(App, prm.pprecond, bprm);
-            AMGCL_TOC("pprecond");
-            AMGCL_TIC("sprecond");
-            S = std::make_shared<SPrecond>(K,   prm.sprecond, bprm);
-            AMGCL_TOC("sprecond");
-
-            Fpp     = backend_type_p::copy_matrix(fpp, bprm);
-            Scatter = backend_type_p::copy_matrix(scatter, bprm);
-
-            rp = backend_type_p::create_vector(np, bprm);
-            xp = backend_type_p::create_vector(np, bprm);
-            rs = backend_type::create_vector(n, bprm);
+            return std::make_tuple(fpp, App);
         }
 
         void update_transfer(std::shared_ptr<build_matrix> K, const backend_params bprm, std::true_type)
@@ -445,7 +515,9 @@ class cpr_drs {
             Fpp = backend_type_p::copy_matrix(fpp, bprm);
         }
 
-        void init(std::shared_ptr<build_matrix> K, const backend_params bprm, std::false_type)
+        // The system matrix has block values.
+        std::tuple<std::shared_ptr<build_matrix_p>, std::shared_ptr<build_matrix_p>>
+        pressure_system(std::shared_ptr<build_matrix> K, std::false_type)
         {
             const int       B = math::static_rows<value_type>::value;
             const ptrdiff_t N = (prm.active_rows ? prm.active_rows : n);
@@ -461,11 +533,6 @@ class cpr_drs {
             fpp->set_nonzeros(np * B);
             fpp->ptr[0] = 0;
 
-            auto scatter = std::make_shared<build_matrix_p>();
-            scatter->set_size(np * B, np);
-            scatter->set_nonzeros(np);
-            scatter->ptr[0] = 0;
-
             auto App = std::make_shared<build_matrix_p>();
             App->set_size(np, np, true);
             App->set_nonzeros(K->nnz);
@@ -476,11 +543,8 @@ class cpr_drs {
                 ptrdiff_t ik = i * B;
                 for(int k = 0; k < B; ++k, ++ik) {
                     fpp->col[ik] = ik;
-                    scatter->ptr[ik + 1] = i + 1;
                 }
                 fpp->ptr[i + 1] = ik;
-                scatter->col[i] = i;
-                scatter->val[i] = math::identity<value_type_p>();
 
                 ptrdiff_t row_beg = K->ptr[i];
                 ptrdiff_t row_end = K->ptr[i + 1];
@@ -530,19 +594,7 @@ class cpr_drs {
                 }
             }
 
-            AMGCL_TIC("pprecond");
-            P = std::make_shared<PPrecond>(App, prm.pprecond, bprm);
-            AMGCL_TOC("pprecond");
-            AMGCL_TIC("sprecond");
-            S = std::make_shared<SPrecond>(K,   prm.sprecond, bprm);
-            AMGCL_TOC("sprecond");
-
-            Fpp     = backend_type_p::copy_matrix(fpp, bprm);
-            Scatter = backend_type_p::copy_matrix(scatter, bprm);
-
-            rp = backend_type_p::create_vector(np, bprm);
-            xp = backend_type_p::create_vector(np, bprm);
-            rs = backend_type::create_vector(n, bprm);
+            return std::make_tuple(fpp, App);
         }
 
         void update_transfer(std::shared_ptr<build_matrix> K, const backend_params bprm, std::false_type)

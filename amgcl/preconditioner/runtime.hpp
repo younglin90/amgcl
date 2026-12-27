@@ -38,6 +38,7 @@ THE SOFTWARE.
 #include <boost/property_tree/ptree.hpp>
 
 #include <amgcl/util.hpp>
+#include <amgcl/detail/rebuild.hpp>
 #include <amgcl/solver/runtime.hpp>
 #include <amgcl/coarsening/runtime.hpp>
 #include <amgcl/relaxation/runtime.hpp>
@@ -226,6 +227,44 @@ class preconditioner {
                 default:
                     std::cerr << "rebuild is a noop unless the preconditioner is AMG" << std::endl;
                     return;
+            }
+        }
+
+        /// Rebuilds the preconditioner in place, if that is possible.
+        /**
+         * Returns false and changes nothing for the single-level relaxation,
+         * for AMG without allow_rebuild, and for the nested solvers with one of
+         * those as a preconditioner.
+         */
+        template <class Matrix>
+        bool try_rebuild(
+                const Matrix &A,
+                const backend_params &bprm = backend_params()
+                )
+        {
+            switch (_class) {
+                case precond_class::amg:
+                    {
+                        typedef
+                            amgcl::amg<Backend, runtime::coarsening::wrapper, runtime::relaxation::wrapper>
+                            Precond;
+
+                        return amgcl::detail::rebuild_in_place<Precond>::apply(
+                                *static_cast<Precond*>(handle), A, bprm);
+                    }
+                case precond_class::nested:
+                    {
+                        typedef
+                            make_solver<
+                                preconditioner,
+                                runtime::solver::wrapper<Backend>
+                                >
+                            Precond;
+
+                        return static_cast<Precond*>(handle)->precond().try_rebuild(A, bprm);
+                    }
+                default:
+                    return false;
             }
         }
 
