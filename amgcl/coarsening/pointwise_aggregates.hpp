@@ -66,7 +66,7 @@ class pointwise_aggregates {
                 : plain_aggregates::params(p),
                   AMGCL_PARAMS_IMPORT_VALUE(p, block_size)
             {
-                check_params(p, {"eps_strong", "symmetrize", "parallel", "mis2", "block_size"});
+                check_params(p, {"eps_strong", "symmetrize", "eps_signed", "parallel", "mis2", "block_size"});
             }
 
             void get(boost::property_tree::ptree &p, const std::string &path) const {
@@ -107,6 +107,9 @@ class pointwise_aggregates {
 
                 auto ap = backend::pointwise_matrix(A, prm.block_size);
                 auto &Ap = *ap;
+
+                // The norms of the blocks have no sign.
+                if (prm.eps_signed > 0) detail::pointwise_traces(A, prm.block_size, Ap);
 
                 plain_aggregates pw_aggr(Ap, prm);
 

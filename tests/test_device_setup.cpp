@@ -243,12 +243,14 @@ template <typename real>
 void test_strength(const host_matrix<real> &A) {
     std::vector<char> plain;
 
-    for(bool symmetrize : {false, true}) {
+    for(int type : {0, 1, 2}) {
         coarsening::plain_aggregates::params prm;
         prm.mis2       = true;
-        prm.symmetrize = symmetrize;
+        prm.symmetrize = (type == 1);
+        prm.eps_signed = (type == 2) ? 0.32f : 0;
         coarsening::plain_aggregates h(A, prm);
-        backend::device_aggregates   d(backend::device_csr<real>(A), prm.eps_strong, symmetrize);
+        backend::device_aggregates   d(backend::device_csr<real>(A),
+                prm.eps_strong, prm.symmetrize, prm.eps_signed);
 
         std::vector<char> strong(A.nnz);
         std::vector<ptrdiff_t> id(A.nrows);
@@ -259,9 +261,25 @@ void test_strength(const host_matrix<real> &A) {
         BOOST_CHECK(id == h.id);
         BOOST_CHECK(strong == h.strong_connection);
 
-        // Make sure that the option makes a difference here.
+        // Make sure that the options make a difference here.
         BOOST_CHECK(plain != strong);
         plain = strong;
+
+        // The aggregates are the same, and so is the prolongation.
+        backend::device_csr<real> D(A);
+        for(bool lumping : {false, true}) {
+            typedef coarsening::smoothed_aggregation< backend::builtin<real> > SA;
+            typename SA::params sprm;
+            static_cast<coarsening::plain_aggregates::params&>(sprm.aggr) = prm;
+            sprm.distributed_lumping = lumping;
+
+            auto P = std::get<0>(SA(sprm).transfer_operators(A));
+            backend::sort_rows(*P);
+
+            auto T = d.template tentative_prolongation< backend::device_csr<real> >();
+            const double omega = 2.0 / 3;
+            check_equal(*P, *product(*prolongation_smoother(D, d.strong_connection, omega, lumping), *T));
+        }
     }
 }
 
@@ -270,14 +288,17 @@ BOOST_AUTO_TEST_CASE(symmetrized_strength)
     typedef static_matrix<double, 3, 3> block;
 
     problem<1> p(16);
-    // Upwinding, and a few connections that are missing in one of the rows.
+    // Upwinding, weaker connections in two of the directions, and a few
+    // connections that are missing in one of the rows.
     std::vector<ptrdiff_t> ptr(1, 0), col;
     std::vector<double> val;
     for(ptrdiff_t i = 0; i < static_cast<ptrdiff_t>(p.size()); ++i) {
         for(ptrdiff_t j = p.ptr[i]; j < p.ptr[i+1]; ++j) {
             if (p.col[j] > i && (i + p.col[j]) % 13 == 0) continue;
+            const ptrdiff_t dist = std::abs(p.col[j] - i);
+            const double scale = dist == 1 ? 0.4 : dist == 16 * 16 ? 0.2 : 1;
             col.push_back(p.col[j]);
-            val.push_back(p.col[j] > i ? 0.02 * (1 + i % 9) * p.val[j] : p.val[j]);
+            val.push_back((p.col[j] > i ? 0.02 * (1 + i % 9) : 1) * scale * p.val[j]);
         }
         ptr.push_back(col.size());
     }

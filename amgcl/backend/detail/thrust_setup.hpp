@@ -631,6 +631,58 @@ struct strong_connection_kernel {
     }
 };
 
+// Signed definition of the strong connections, for the rows of the matrix only.
+// See coarsening::detail::signed_strength.
+template <typename C, typename P, typename V, typename T>
+struct signed_strength_kernel {
+    const P *ptr;
+    const C *col;
+    const V *val;
+    const V *dia;
+    T       eps;
+    char    *strong;
+
+    __host__ __device__ void operator()(ptrdiff_t i) const {
+        const T sign = dia[i].trace() < T() ? T(1) : T(-1);
+
+        T max = T();
+        for(P j = ptr[i]; j < ptr[i+1]; ++j) {
+            const T v = sign * val[j].trace();
+            if (col[j] != i && max < v) max = v;
+        }
+
+        for(P j = ptr[i]; j < ptr[i+1]; ++j) {
+            const T v = sign * val[j].trace();
+            strong[j] = col[j] != i && T() < v && eps * max <= v;
+        }
+    }
+};
+
+// Union of the strong connections and their transpose.
+template <typename C, typename P>
+struct symmetrize_connections_kernel {
+    const P *ptr;
+    const C *col;
+    const char *src;
+    char    *strong;
+    ptrdiff_t *id;
+
+    __host__ __device__ void operator()(ptrdiff_t i) const {
+        ptrdiff_t state = -2;
+        for(P j = ptr[i]; j < ptr[i+1]; ++j) {
+            const C c = col[j];
+            bool s = src[j];
+            if (!s && c != i) {
+                const P k = find_element(ptr, col, c, i);
+                s = k < ptr[c+1] && src[k];
+            }
+            strong[j] = s;
+            if (s) state = -1;
+        }
+        id[i] = state;
+    }
+};
+
 // Priority of a node: its state, a pseudorandom number, and the node index.
 /* The index makes the priorities unique. Nodes that are out of the game have
  * zero priority. */
@@ -788,6 +840,7 @@ struct prolongation_smoother_kernel {
     const V *val;
     const char *strong;
     T omega;
+    bool distributed_lumping;
 
     const P *s_ptr;
     C       *s_col;
@@ -799,14 +852,36 @@ struct prolongation_smoother_kernel {
         V dia = V::zero();
         for(P j = ptr[i]; j < ptr[i+1]; ++j)
             if (!strong[j]) dia += val[j];
+
+        // See coarsening::detail::distributed_lumping.
+        V dropped = V::zero();
+        T total = T();
+        bool distribute = false;
+        if (distributed_lumping) {
+            V d = V::zero();
+            for(P j = ptr[i]; j < ptr[i+1]; ++j) {
+                if (col[j] == i) d = val[j];
+                if (col[j] == i || strong[j]) total += val[j].norm(); else dropped += val[j];
+            }
+            const T sd = dropped.trace(), dd = d.trace();
+            distribute = ((sd < T() && T() < dd) || (T() < sd && dd < T())) && T() < total;
+            if (distribute) {
+                dia = d;
+                dia += (d.norm() / total) * dropped;
+            }
+        }
+
         if (!dia.is_zero()) dia = (-omega) * dia.inverse();
 
         P head = s_ptr[i];
         for(P j = ptr[i]; j < ptr[i+1]; ++j) {
             if (col[j] == i)
                 s_val[head] = V::constant_diagonal(1 - omega);
-            else if (strong[j])
-                s_val[head] = dia * val[j];
+            else if (strong[j]) {
+                V v = val[j];
+                if (distribute) v += (val[j].norm() / total) * dropped;
+                s_val[head] = dia * v;
+            }
             else
                 continue;
             s_col[head++] = col[j];
@@ -1144,7 +1219,8 @@ struct device_aggregates {
     device_aggregates() : count(0) {}
 
     template <typename V, typename C, typename P>
-    device_aggregates(const device_csr<V, C, P> &A, float eps_strong, bool symmetrize = false)
+    device_aggregates(const device_csr<V, C, P> &A, float eps_strong,
+            bool symmetrize = false, float eps_signed = 0)
         : count(0), strong_connection(A.nnz), id(A.nrows)
     {
         typedef typename detail::csr_view<V, C, P>::value  value;
@@ -1158,13 +1234,28 @@ struct device_aggregates {
 
         {
             auto dia = diagonal(A);
-            detail::strong_connection_kernel<C, P, value, scalar> k = {
-                a.ptr, a.col, a.val,
-                reinterpret_cast<const value*>(detail::device_diagonal<V>::data(*dia)),
-                eps_strong * eps_strong, symmetrize,
-                detail::raw_data(strong_connection), detail::raw_data(id)
-            };
-            detail::for_each_index(n, k);
+            const value *d = reinterpret_cast<const value*>(detail::device_diagonal<V>::data(*dia));
+
+            if (eps_signed > 0) {
+                thrust::device_vector<char> tmp(A.nnz);
+
+                detail::signed_strength_kernel<C, P, value, scalar> k = {
+                    a.ptr, a.col, a.val, d, eps_signed, detail::raw_data(tmp)
+                };
+                detail::for_each_index(n, k);
+
+                detail::symmetrize_connections_kernel<C, P> s = {
+                    a.ptr, a.col, detail::raw_data(tmp),
+                    detail::raw_data(strong_connection), detail::raw_data(id)
+                };
+                detail::for_each_index(n, s);
+            } else {
+                detail::strong_connection_kernel<C, P, value, scalar> k = {
+                    a.ptr, a.col, a.val, d, eps_strong * eps_strong, symmetrize,
+                    detail::raw_data(strong_connection), detail::raw_data(id)
+                };
+                detail::for_each_index(n, k);
+            }
         }
 
         thrust::device_vector<uint64_t> key(n);
@@ -1253,7 +1344,8 @@ template <typename V, typename C, typename P>
 std::shared_ptr< device_csr<V, C, P> > prolongation_smoother(
         const device_csr<V, C, P> &A,
         const thrust::device_vector<char> &strong_connection,
-        typename math::scalar_of<V>::type omega)
+        typename math::scalar_of<V>::type omega,
+        bool distributed_lumping = false)
 {
     typedef typename detail::csr_view<V, C, P>::value  value;
     typedef typename detail::csr_view<V, C, P>::scalar scalar;
@@ -1273,7 +1365,7 @@ std::shared_ptr< device_csr<V, C, P> > prolongation_smoother(
     S->val.resize(S->nnz * device_csr<V, C, P>::block_size * device_csr<V, C, P>::block_size);
 
     detail::prolongation_smoother_kernel<C, P, value, scalar> k = {
-        a.ptr, a.col, a.val, strong, omega,
+        a.ptr, a.col, a.val, strong, omega, distributed_lumping,
         detail::raw_data(S->ptr), detail::raw_data(S->col), detail::mutable_values(*S)
     };
     detail::for_each_index(A.nrows, k);
