@@ -36,7 +36,7 @@ THE SOFTWARE.
 #include <utility>
 #include <vector>
 
-#include <amgcl/backend/interface.hpp>
+#include <amgcl/backend/builtin.hpp>
 #include <amgcl/util.hpp>
 
 namespace amgcl {
@@ -51,10 +51,10 @@ namespace detail {
  * scanned up to the first column that does not belong to the triangle.
  *
  * If possible, the levels consist of blocks of consecutive rows. Rows of a
- * block may depend on each other, and are listed in the order they should be
- * processed in. This is much better for data locality than scattered rows, but
- * only works for matrices like those on structured grids. In the general case
- * the size of a block is one.
+ * block may depend on each other, and should be processed in the natural order
+ * (in the reverse one with lower = false). This is much better for data
+ * locality than scattered rows, but only works for matrices like those on
+ * structured grids. In the general case each of the blocks is a single row.
  */
 class level_schedule {
     public:
@@ -69,28 +69,63 @@ class level_schedule {
         /// Number of levels.
         ptrdiff_t size() const { return nlev; }
 
-        /// Number of consecutive rows that are kept together.
-        ptrdiff_t block_size() const { return block; }
+        /// Checks if the blocks consist of several rows.
+        bool has_blocks() const { return !bounds.empty(); }
 
-        /// The row at the given position.
-        ptrdiff_t operator[](ptrdiff_t pos) const { return order[pos]; }
-
-        /// The first row and the size of the block at the given position.
-        std::pair<ptrdiff_t, ptrdiff_t> block_at(ptrdiff_t pos) const {
-            const ptrdiff_t n   = order.size();
-            const ptrdiff_t beg = order[pos] / block * block;
-            return std::make_pair(beg, std::min(block, n - beg));
+        /// The first row and the number of rows in the block at the given position.
+        std::pair<ptrdiff_t, ptrdiff_t> operator[](ptrdiff_t pos) const {
+            const ptrdiff_t b = order[pos];
+            return bounds.empty() ?
+                std::make_pair(b, ptrdiff_t(1)) :
+                std::make_pair(bounds[b], bounds[b + 1] - bounds[b]);
         }
 
         /// Range of positions in the level that belong to the given task.
         std::pair<ptrdiff_t, ptrdiff_t> split(ptrdiff_t level, int task, int ntasks) const {
             const ptrdiff_t size  = start[level + 1] - start[level];
-            const ptrdiff_t chunk = (size + ntasks * block - 1) / (ntasks * block) * block;
+            const ptrdiff_t chunk = (size + ntasks - 1) / ntasks;
 
             const ptrdiff_t beg = std::min(task * chunk, size);
             const ptrdiff_t end = std::min(beg + chunk, size);
 
             return std::make_pair(start[level] + beg, start[level] + end);
+        }
+
+        /// Checks if the levels may be processed in the reverse order as well.
+        /**
+         * The schedule is for the lower triangle of the matrix. In the reverse
+         * order it works for the upper triangle when each of the rows only
+         * depends on the rows of the following levels, or on the following rows
+         * of the same block. This is so if the sparsity pattern is symmetric.
+         */
+        template <class Matrix>
+        bool reversible(const Matrix &A) const {
+            const ptrdiff_t n = backend::rows(A);
+
+            // Levels and blocks of the rows
+            backend::numa_vector<ptrdiff_t> level(n, false), block(n, false);
+#pragma omp parallel for
+            for(ptrdiff_t l = 0; l < nlev; ++l) {
+                for(ptrdiff_t p = start[l]; p < start[l+1]; ++p) {
+                    const ptrdiff_t b = order[p];
+                    const ptrdiff_t e = bounds.empty() ? b + 1 : bounds[b + 1];
+                    for(ptrdiff_t i = first(b); i < e; ++i) {
+                        level[i] = l;
+                        block[i] = b;
+                    }
+                }
+            }
+
+            ptrdiff_t bad = 0;
+#pragma omp parallel for reduction(+:bad)
+            for(ptrdiff_t i = 0; i < n; ++i) {
+                for(ptrdiff_t j = A.ptr[i], e = A.ptr[i+1]; j < e; ++j) {
+                    const ptrdiff_t c = A.col[j];
+                    if (c > i && level[c] <= level[i] && block[c] != block[i]) ++bad;
+                }
+            }
+
+            return !bad;
         }
 
         /// Checks if the levels are wide enough to be split between threads.
@@ -105,63 +140,104 @@ class level_schedule {
         }
 
     private:
-        ptrdiff_t nlev, block;
-        std::vector<ptrdiff_t> order; // rows ordered by levels
-        std::vector<ptrdiff_t> start; // where each of the levels starts in order
+        ptrdiff_t nlev;
+        std::vector<ptrdiff_t> bounds; // where the blocks start, empty for single rows
+        std::vector<ptrdiff_t> order;  // blocks ordered by levels
+        std::vector<ptrdiff_t> start;  // where each of the levels starts in order
 
         template <bool lower, class Matrix>
         void init(const Matrix &A, int nthreads) {
             const ptrdiff_t n = backend::rows(A);
-            std::vector<ptrdiff_t> level;
 
-            // Use the blocks if there are enough of these in an average level.
-            // The attempt stops as soon as it is clear that there are not.
-            block = 32;
-            const ptrdiff_t max_levels = n / (4 * block * nthreads);
+            // Levels of the rows, and then of the blocks.
+            std::vector<ptrdiff_t> level(n);
 
-            if (!max_levels || !find_levels<lower, 32>(n, A.ptr, A.col, max_levels, level)) {
-                block = 1;
-                find_levels<lower, 1>(n, A.ptr, A.col, n, level);
+            // Use the blocks if these are large enough, and there are enough of
+            // these in an average level. The attempt stops as soon as it is
+            // clear that there are not.
+            find_blocks<lower>(n, A.ptr, A.col);
+
+            ptrdiff_t nb = bounds.empty() ? n : bounds.size() - 1;
+            const ptrdiff_t max_levels = nb / (4 * nthreads);
+
+            if (bounds.empty() || !find_levels<lower>(nb, A.ptr, A.col, max_levels, level)) {
+                bounds.clear();
+                nb = n;
+                find_levels<lower>(nb, A.ptr, A.col, n, level);
             }
 
             // Position of the next block of each of the levels goes to
             // start[level+1].
-            const ptrdiff_t nb = level.size();
-
             start.resize(nlev + 2, 0);
-            for(ptrdiff_t b = 0; b < nb; ++b)
-                start[level[b] + 2] += std::min(n, (b + 1) * block) - b * block;
+            for(ptrdiff_t b = 0; b < nb; ++b) ++start[level[first(b)] + 2];
             for(ptrdiff_t l = 2; l < nlev + 2; ++l) start[l] += start[l-1];
 
-            order.resize(n);
-            for(ptrdiff_t b = 0; b < nb; ++b) {
-                const ptrdiff_t beg = b * block;
-                const ptrdiff_t end = std::min(n, beg + block);
-
-                ptrdiff_t &pos = start[level[b] + 1];
-                if (lower)
-                    for(ptrdiff_t i = beg; i < end; ++i) order[pos++] = i;
-                else
-                    for(ptrdiff_t i = end; i-- > beg; ) order[pos++] = i;
-            }
+            order.resize(nb);
+            for(ptrdiff_t b = 0; b < nb; ++b) order[start[level[first(b)] + 1]++] = b;
 
             start.pop_back();
         }
 
+        ptrdiff_t first(ptrdiff_t b) const { return bounds.empty() ? b : bounds[b]; }
+
+        // Consecutive rows that depend on each other form a chain (a line of a
+        // structured grid). Splits these into blocks of similar size. A block
+        // should not cross the end of a chain, since it would then depend on
+        // the previous block, and there would be nothing to parallelize. Leaves
+        // the bounds empty if the chains are too short.
+        template <bool lower, class Ptr, class Col>
+        void find_blocks(ptrdiff_t n, const Ptr &ptr, const Col &col) {
+            static const ptrdiff_t max_size = 32;
+
+            static const ptrdiff_t min_size = 8;
+
+            // Does the row start a new chain?
+            std::vector<char> head(n + 1, 1);
+            ptrdiff_t chains = n;
+
+#pragma omp parallel for reduction(-:chains)
+            for(ptrdiff_t i = 0; i < n; ++i) {
+                const ptrdiff_t next = lower ? i - 1 : i + 1;
+                for(ptrdiff_t j = ptr[i], e = ptr[i+1]; j < e; ++j) {
+                    const ptrdiff_t c = col[j];
+                    if (lower ? c >= i : c <= i) break;
+                    if (c == next) {
+                        head[lower ? i : i + 1] = 0;
+                        --chains;
+                        break;
+                    }
+                }
+            }
+
+            if (min_size * chains > n) return;
+
+            bounds.reserve(n / max_size + chains + 1);
+            bounds.push_back(0);
+
+            for(ptrdiff_t beg = 0; beg < n; ) {
+                ptrdiff_t end = beg + 1;
+                while(!head[end]) ++end;
+
+                const ptrdiff_t size   = end - beg;
+                const ptrdiff_t blocks = (size + max_size - 1) / max_size;
+                for(ptrdiff_t k = 1; k <= blocks; ++k)
+                    bounds.push_back(beg + size * k / blocks);
+
+                beg = end;
+            }
+        }
+
         // Returns false if there are more than max_levels levels.
-        template <bool lower, int block_size, class Ptr, class Col>
-        bool find_levels(ptrdiff_t n, const Ptr &ptr, const Col &col,
+        template <bool lower, class Ptr, class Col>
+        bool find_levels(ptrdiff_t nb, const Ptr &ptr, const Col &col,
                 ptrdiff_t max_levels, std::vector<ptrdiff_t> &level)
         {
-            const ptrdiff_t nb = (n + block_size - 1) / block_size;
-
             nlev = 0;
-            level.resize(nb);
 
             for(ptrdiff_t k = 0; k < nb; ++k) {
                 const ptrdiff_t b   = lower ? k : nb - 1 - k;
-                const ptrdiff_t beg = b * block_size;
-                const ptrdiff_t end = std::min(n, beg + block_size);
+                const ptrdiff_t beg = first(b);
+                const ptrdiff_t end = bounds.empty() ? b + 1 : bounds[b + 1];
 
                 ptrdiff_t l = 0;
 
@@ -170,11 +246,11 @@ class level_schedule {
                         const ptrdiff_t c = col[j];
                         if (lower ? c >= i : c <= i) break;
                         if (lower ? c < beg : c >= end)
-                            l = std::max(l, level[c / block_size] + 1);
+                            l = std::max(l, level[c] + 1);
                     }
                 }
 
-                level[b] = l;
+                std::fill(level.begin() + beg, level.begin() + end, l);
                 nlev = std::max(nlev, l + 1);
 
                 if (nlev > max_levels) return false;

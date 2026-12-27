@@ -64,7 +64,8 @@ F-F-C Jacobi
    updates with the builtin backend, and computes the complete residual with the
    others.
 
-   The class is not available with MPI.
+   The distributed version (``<amgcl/mpi/relaxation/fc_jacobi.hpp>``) gives the
+   same results for any number of MPI processes.
 
    .. cpp:class:: params
 
@@ -218,6 +219,16 @@ ILU0
    With OpenMP, the factorization is parallelized using the level scheduling
    approach when that is expected to pay off. The factors do not depend on the
    number of threads.
+
+   When the factorization only changes the diagonal of the matrix, as with the
+   5- and 7-point stencils on structured grids, the relaxation in the
+   :cpp:class:`amgcl::backend::builtin` backend computes the residual together
+   with the triangular solutions. This gives the same result up to rounding
+   errors with fewer passes over the matrix. It applies to the parallel
+   version of the solver with the default value of the damping factor, unless
+   ``AMGCL_DETERMINISTIC_REDUCTIONS`` is defined. The relaxation then uses its
+   own copy of the matrix, so the changes made to the values of the matrix after
+   the setup have no effect on it.
 
    .. cpp:class:: params
 

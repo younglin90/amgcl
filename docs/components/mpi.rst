@@ -16,8 +16,7 @@ Preconditioners    AMG, single-level relaxation, dummy, nested solver, CPR,
 Coarsening         ``aggregation``, ``smoothed_aggregation``,
                    ``smoothed_aggr_emin``, ``ruge_stuben``, ``lair``,
                    ``as_scalar``
-Relaxation         All of the smoothers from :doc:`relaxation` except for
-                   ``fc_jacobi``
+Relaxation         All of the smoothers from :doc:`relaxation`
 Direct solvers     ``skyline_lu``, ``eigen_splu``, ``pastix`` (5 or 6),
                    ``cudss``
 Coupled solvers    ``mpi::make_solver``, ``mpi::make_block_solver``,
@@ -91,7 +90,8 @@ with the number of processes:
   The graph partitioners (``parmetis``, ``ptscotch``) are only applied to the
   coarse levels when their ``shrink`` parameter is enabled.
 
-* The Chebyshev smoother needs a halo exchange for each degree of the polynomial.
+* The Chebyshev smoother needs a halo exchange for each degree of the polynomial,
+  and the F-F-C Jacobi one needs an exchange for each of its three sweeps.
 
 * ``ruge_stuben`` and ``lair`` coarsen slower than ``smoothed_aggregation``, and
   so need more messages per iteration.

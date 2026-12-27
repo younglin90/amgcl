@@ -174,7 +174,7 @@ struct fc_jacobi {
         return b;
     }
 
-    private:
+    protected:
         typedef backend::numa_vector<value_type> host_vector;
 
         // The rows of the matrix are accessible, and it has the same value
@@ -244,63 +244,64 @@ struct fc_jacobi {
         void sweep(bool fine, const Matrix &A, const VectorRHS &rhs, VectorX &x, VectorTMP &tmp,
                 std::true_type) const
         {
-            typedef std::integral_constant<bool,
-                    same_rows<VectorRHS>::value && same_rows<VectorX>::value && same_rows<VectorTMP>::value
-                    > same;
             const std::vector<ptrdiff_t> &idx = fine ? split->F : split->C;
-            reinterpret_sweep(idx, A, rhs, x, tmp, same());
+            residual_rows(idx, A, rhs, x, tmp);
+            update_rows(idx, tmp, x);
         }
 
         template <class Vector>
         struct same_rows : std::integral_constant<bool,
-            math::static_rows<typename backend::value_type<Vector>::type>::value ==
+            math::static_rows<typename backend::value_type<typename std::decay<Vector>::type>::type>::value ==
             math::static_rows<value_type>::value
             > {};
 
+        // Reinterprets the vector when it has scalar values, and the matrix has block ones.
+        template <class Vector>
+        static typename std::enable_if<same_rows<Vector>::value, Vector&>::type
+        view(Vector &x) { return x; }
+
+        template <class Vector>
+        static typename std::enable_if<!same_rows<Vector>::value,
+            backend::reinterpret_as_rhs_impl<
+                value_type, typename std::decay<Vector>::type, std::is_const<Vector>::value>
+            >::type::return_type
+        view(Vector &x) { return backend::reinterpret_as_rhs<value_type>(x); }
+
+        // r = f - A x for the selected rows. May be done in place.
         template <class Matrix, class VectorRHS, class VectorX, class VectorTMP>
-        void reinterpret_sweep(const std::vector<ptrdiff_t> &idx,
-                const Matrix &A, const VectorRHS &rhs, VectorX &x, VectorTMP &tmp, std::true_type) const
+        static void residual_rows(const std::vector<ptrdiff_t> &idx,
+                const Matrix &A, const VectorRHS &rhs, const VectorX &x, VectorTMP &r)
         {
-            sweep_rows(idx, A, rhs, x, tmp);
+            auto &&F = view(rhs);
+            auto &&X = view(x);
+            auto &&R = view(r);
+
+            typedef typename backend::value_type<typename std::decay<decltype(R)>::type>::type V;
+            const ptrdiff_t m = idx.size();
+
+#pragma omp parallel for
+            for(ptrdiff_t k = 0; k < m; ++k) {
+                const ptrdiff_t i = idx[k];
+                V sum = math::zero<V>();
+                for(ptrdiff_t j = A.ptr[i], e = A.ptr[i+1]; j < e; ++j)
+                    sum += A.val[j] * X[A.col[j]];
+                R[i] = F[i] - sum;
+            }
         }
 
-        // Mixed scalar and block values.
-        template <class Matrix, class VectorRHS, class VectorX, class VectorTMP>
-        void reinterpret_sweep(const std::vector<ptrdiff_t> &idx,
-                const Matrix &A, const VectorRHS &rhs, VectorX &x, VectorTMP &tmp, std::false_type) const
-        {
-            auto F = backend::reinterpret_as_rhs<value_type>(rhs);
-            auto X = backend::reinterpret_as_rhs<value_type>(x);
-            auto T = backend::reinterpret_as_rhs<value_type>(tmp);
-            sweep_rows(idx, A, F, X, T);
-        }
-
-        template <class Matrix, class VectorRHS, class VectorX, class VectorTMP>
-        void sweep_rows(const std::vector<ptrdiff_t> &idx,
-                const Matrix &A, const VectorRHS &rhs, VectorX &x, VectorTMP &tmp) const
-        {
-            typedef typename backend::value_type<VectorTMP>::type V;
+        template <class VectorTMP, class VectorX>
+        void update_rows(const std::vector<ptrdiff_t> &idx, const VectorTMP &r, VectorX &x) const {
+            auto &&R = view(r);
+            auto &&X = view(x);
 
             const scalar_type one = math::identity<scalar_type>();
             const ptrdiff_t m = idx.size();
             const matrix_diagonal &d = *dia;
 
-#pragma omp parallel
-            {
-#pragma omp for
-                for(ptrdiff_t k = 0; k < m; ++k) {
-                    const ptrdiff_t i = idx[k];
-                    V sum = math::zero<V>();
-                    for(ptrdiff_t j = A.ptr[i], e = A.ptr[i+1]; j < e; ++j)
-                        sum += A.val[j] * x[A.col[j]];
-                    tmp[k] = rhs[i] - sum;
-                }
-
-#pragma omp for
-                for(ptrdiff_t k = 0; k < m; ++k) {
-                    const ptrdiff_t i = idx[k];
-                    x[i] = prm.damping * d[i] * tmp[k] + one * x[i];
-                }
+#pragma omp parallel for
+            for(ptrdiff_t k = 0; k < m; ++k) {
+                const ptrdiff_t i = idx[k];
+                X[i] = prm.damping * d[i] * R[i] + one * X[i];
             }
         }
 };
