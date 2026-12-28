@@ -49,6 +49,9 @@ int solve(mpi::communicator comm, ptrdiff_t nx, ptrdiff_t ny, ptrdiff_t nz, meth
 #ifdef AMGCL_BENCH_SCHWARZ
     typename mpi::schwarz<B>::params options;
     options.overlap = mode != method::local;
+#ifdef AMGCL_BENCH_SUMMED_SCHWARZ
+    options.restricted = false;
+#endif
     options.strength = mode == method::selective ? .5 : 0.;
     mpi::schwarz<B> P(comm,std::tie(n,ptr,col,val),options);
 #else

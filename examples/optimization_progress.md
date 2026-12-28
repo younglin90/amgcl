@@ -8,10 +8,10 @@ does not count as a pass.
 ## Remaining work by primary dependency
 
 Each open priority appears once, under its main pending check.
-Two diagnostic tasks have verified coverage below. Their scope is
-measurement and regression detection. Solver speed and scalability
-are assessed separately. A row can
-have additional dependencies in the evidence table. These counts are
+Five tasks have verified coverage below. Three cover measurement
+and regression detection. Two cover the Schwarz implementations on
+the tested transport grids. A row can have additional dependencies
+in the evidence table. These counts are
 neither a count of running jobs nor a certification of completion.
 
 | Next check | Count | Priorities | Work outstanding |
@@ -20,15 +20,15 @@ neither a count of running jobs nor a certification of completion.
 | Production data | 5 | 53, 54, 55, 56, 57 | Check real transient loads and updates against the manufactured tests. |
 | Regression or no gain | 11 | 3, 8, 9, 12, 14, 22, 25, 28, 30, 32, 39 | Improve or reject the candidate that lost time or iterations, or failed to reduce total time. |
 | Policy refinement | 7 | 10, 15, 19, 20, 24, 27, 38 | Select the policy and include its selection cost in the comparison. |
-| Timing unresolved | 11 | 4, 5, 6, 7, 17, 18, 33, 34, 37, 40, 58 | Repeat matched timing where noise or workload sensitivity obscured the result. |
-| Coverage review | 9 | 2, 13, 16, 21, 23, 26, 31, 35, 36 | Check existing evidence against the requested scope and fill missing coverage. |
+| Timing unresolved | 11 | 4, 5, 6, 7, 18, 33, 34, 35, 37, 40, 58 | Repeat matched timing where noise or workload sensitivity obscured the result. |
+| Coverage review | 6 | 13, 21, 23, 26, 31, 36 | Check existing evidence against the requested scope and fill missing coverage. |
 
 ## Evidence by priority
 
 | Priority | Scope | State | Evidence or dependency |
 |---:|---|---|---|
 | 1 | MPI phase profiling | Verified | Three matrices at 1/2/4/8 ranks, 48 solves, 24 profiles. Phase shares and weighted waits reproduce level totals. See optimization_benchmarks.md for wait attribution. |
-| 2 | Benchmark controls and host interference | In progress | mpi_bench_host.py records pinning and guest steal. Pinned local pressure regression runs now record steal per CPU. Optional strict mode rejects inconclusive timing. Each Open MPI launch now has a private runtime directory. NUMA unavailable. |
+| 2 | Benchmark controls and host interference | Verified | Explicit placement passed all ten local layouts. 336 solves with CPU steal recorded, noisy baseline rejected in a live test. See mpi_transport.md. NUMA remains separate under 29 and 42. |
 | 3 | Halo and interior SpMV overlap | In progress | Existing local SpMV overlaps exchange. Direct receive path tested on 1/2/4/8. Polling tested on 1M transport and three pressure cases. Eight-rank pressure regressed. Experimental patch withheld. |
 | 4 | Halo packing and message aggregation | In progress | Optional direct builtin receive. Point-to-point and neighbor tests passed. Mixed timings, default unchanged. |
 | 5 | Wait and synchronization reduction | In progress | PMPI profiles show heavy wait at 4/8 ranks. Adaptive wait reduced observed cfd1 and cfd2 medians at eight ranks. High interference and a negative control prevent attribution. Trial withheld. |
@@ -42,8 +42,8 @@ neither a count of running jobs nor a certification of completion.
 | 13 | Rank sensitivity of convergence | In progress | 7c4255a and 0ff0e02 matched on all 12 matrix/rank pairs. cfd1 default 83/92/94 iterations at 2/4/8. Distributed estimator 89/96/99. The four-rank split experiment held 92 at a lower median time. Two-rank parity remains open. |
 | 14 | Distributed spectral estimation | In progress | Optional distributed_spd_ilu0 smoke passed 1/2/4/8. CFD iterations regressed. |
 | 15 | Adaptive damping | In progress | A 12-point follow-up on two coarse leaders found 0.82 preserved 92 cfd1 iterations. Optional scaled_spd_ilu0 tested on five inputs. Default remains 0.80. Automatic selection still open. |
-| 16 | Overlapping Schwarz | In progress | Restricted and summed one-layer ILU corrections, Thomas reference tests passed. Full overlap held six iterations on 999,900 transport rows at 1/2/4/8 ranks. |
-| 17 | Selective overlap | In progress | Strong coupling selection and asymmetric overlap tested. Timings on 999,900 rows are mixed. See mpi_transport.md. |
+| 16 | Overlapping Schwarz | Verified | Direct subdomain CSR assembly. Full overlap retained all iteration counts against d880c20. Restricted corrections took six steps on both grids at 1/2/4/8 ranks. Summed corrections and zero-width owners checked. See mpi_transport.md. |
+| 17 | Selective overlap | Verified | Asymmetric selection matched the Thomas reference. Selective setup and total medians decreased on all 12 tested selective combinations versus d880c20 after repeats. The overlap threshold remains an explicit choice. See mpi_transport.md. |
 | 18 | Adaptive pivot repair | In progress | Fixed-count retry restored five cfd2 conditions. The other 13 matched in iterations. Opt-in exact zero recovery restored six blocked CPU cases. 168 real CPU runs and 12 real MPI solves preserved convergence. Four-thread cfd1 timing needs isolated confirmation. |
 | 19 | Coarse correction | In progress | FP64 FGMRES pilot with V, limited W and K cycles. See pressure_tuner.md. |
 | 20 | Coarse solver selection | In progress | Direct vs smoother tested on 1024 rows. Larger direct thresholds tested with ILU. |
@@ -61,7 +61,7 @@ neither a count of running jobs nor a certification of completion.
 | 32 | Local index compression | In progress | Checked local narrowing and storage donation tests passed. Slower 10M total, opt-in only. |
 | 33 | Vector fusion | In progress | Fused residual and norm checked on 500k rows at 1/4 threads. Timing variable. |
 | 34 | RAP workspace reuse | In progress | Five operators, 240 solves. Rebuild time fell in 8 of 10 conditions but total fell in 5. Eager first-rebuild storage withheld. |
-| 35 | MPI and OpenMP tuning | In progress | cfd1, four workers, forward/reverse 1x4, 2x2 and 4x1. See mpi_transport.md. |
+| 35 | MPI and OpenMP tuning | In progress | Three matrices, 21 combinations, 336 matched solves and 24 follow-ups. Calibration requires 12 to 53 future solves in the measured searches. Eight-rank cfd2 timing unresolved. See mpi_transport.md. |
 | 36 | OpenMP team reuse | In progress | Single and eight RHS measured at 1/2/3/4/8 threads, all converged in 40 sweeps. See host_batch.md. |
 | 37 | Triangular solve scheduling | In progress | Independent residue classes reduced barrier cost on structured factors. Validated against serial substitution. Serial sometimes faster. |
 | 38 | Small-level serial dispatch | In progress | 2048-row scalar schedule used one worker for 1/2/3/4/8 requested. An optional session-wide cap reduced multi-worker regions from 1758 to 9 on the 128 by 128 vortex. See cfd_sequence.md. Hardware-specific crossover pending. |

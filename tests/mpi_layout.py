@@ -1,11 +1,13 @@
 """Tune a single-host mpi_pressure_modes launch for one matrix."""
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import statistics
 import subprocess
 import sys
+import time
 
 
 def topology(allowed, root=Path('/sys/devices/system/cpu')):
@@ -44,13 +46,34 @@ def choose(groups, baseline):
     return min(eligible, key=med.get) if eligible else baseline
 
 
+def estimate(times, baseline, best, cost):
+    # Calibration is extra work. Count only future solves and exclude
+    # launcher savings when projecting the break-even point.
+    if best == baseline or len(times[baseline]) != 2:
+        return None
+    saving = statistics.median(times[baseline]) - statistics.median(times[best])
+    return math.ceil(cost / saving) if saving > 0 else None
+
+
+def reliable(record, cpus, limit):
+    if limit is None:
+        return True
+    counters = record.get('steal', {})
+    return all(0 <= counters.get(str(i), float('inf')) <= limit for i in cpus)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('binary')
     ap.add_argument('matrix')
     ap.add_argument('--workers', required=True, type=int)
     ap.add_argument('--baseline', type=int, default=1, help='reference ranks')
+    ap.add_argument('--max-steal', type=float,
+                    help='exclude layouts with missing or excessive per-CPU steal')
     args = ap.parse_args()
+    if args.max_steal is not None and not 0 <= args.max_steal <= 1:
+        ap.error('--max-steal must be between zero and one')
+    start = time.monotonic()
     ids, source = topology(os.sched_getaffinity(0))
     n = args.workers
     if not (0 < n <= len(ids) and 0 < args.baseline <= n and n % args.baseline == 0):
@@ -58,23 +81,30 @@ def main():
     layouts = [r for r in range(1, n+1) if n % r == 0]
     times = {r: [] for r in layouts}
     commands = {}
+    noisy = set()
     for ranks in layouts + layouts[::-1]:
         cmd = [sys.executable, str(Path(__file__).with_name('mpi_bench_host.py')),
                '-n', str(ranks), '--threads', str(n//ranks),
-               '--cpus', ','.join(map(str, ids[:n])), args.binary, args.matrix, '1']
+               '--pin-threads', '--cpus', ','.join(map(str, ids[:n])), args.binary, args.matrix, '1']
         commands[ranks] = cmd
-        env = dict(os.environ, OMP_PROC_BIND='close', OMP_PLACES='threads')
-        launch = subprocess.run(cmd, env=env, text=True, stdout=subprocess.PIPE)
+        launch = subprocess.run(cmd, text=True, stdout=subprocess.PIPE)
         record = json.loads(launch.stdout)
         print(json.dumps(record), flush=True)
+        if not reliable(record, ids[:n], args.max_steal):
+            noisy.add(ranks)
         try:
             times[ranks].append(sample(record))
         except ValueError:
             continue
-    best = choose(times, args.baseline)
+    if args.baseline in noisy:
+        ap.error('inconclusive timing for the baseline layout')
+    best = choose({r: t for r,t in times.items() if r not in noisy}, args.baseline)
+    cost = time.monotonic() - start
     print(json.dumps(dict(topology=source, ranks=best, threads=n//best,
                           seconds=times, command=commands[best],
-                          environment={'OMP_PROC_BIND':'close','OMP_PLACES':'threads'})))
+                          environment={'OMP_PROC_BIND':'close'},
+                          noisy_ranks=sorted(noisy), calibration_seconds=cost,
+                          break_even_solves=estimate(times, args.baseline, best, cost))))
 
 
 if __name__ == '__main__':

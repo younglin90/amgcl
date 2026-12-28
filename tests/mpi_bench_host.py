@@ -35,6 +35,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('-n', type=int, required=True)
     ap.add_argument('--threads', type=int, default=1)
+    ap.add_argument('--pin-threads', action='store_true',
+                    help='set explicit OpenMP places within each rank')
     ap.add_argument('--cpus', help='ordered comma-separated list from the current affinity')
     ap.add_argument('command', nargs=argparse.REMAINDER)
     a = ap.parse_args()
@@ -51,6 +53,12 @@ def main():
                AMGCL_CPU_GROUPS=' '.join(groups))
     wrapper = ('read -ra groups <<< "$AMGCL_CPU_GROUPS"; '
                'exec taskset -c "${groups[$OMPI_COMM_WORLD_LOCAL_RANK]}" "$@"')
+    if a.pin_threads:
+        env['AMGCL_RANK_PLACES'] = ' '.join(
+            ','.join('{' + cpu + '}' for cpu in group.split(',')) for group in groups)
+        env['OMP_PROC_BIND'] = 'close'
+        wrapper = ('read -ra places <<< "$AMGCL_RANK_PLACES"; '
+                   'export OMP_PLACES="${places[$OMPI_COMM_WORLD_LOCAL_RANK]}"; ' + wrapper)
     before = ticks(cpus)
     # Concurrent launchers in separate PID namespaces may share /tmp
     # and the same PRRTE session name. Isolate their runtime files.

@@ -1,6 +1,9 @@
 import unittest
 from tempfile import NamedTemporaryFile
 import os
+import subprocess
+import sys
+import json
 from unittest.mock import patch
 from subprocess import CompletedProcess
 from mpi_bench_host import main, ticks, steal
@@ -32,6 +35,34 @@ class HostControl(unittest.TestCase):
                 self.assertEqual(result.exception.code, 0)
                 self.assertFalse(os.path.exists(paths[-1]))
         self.assertNotEqual(*paths)
+
+    @unittest.skipUnless(hasattr(os, 'sched_getaffinity'), 'Linux taskset')
+    def test_rank_places(self):
+        cpus = sorted(os.sched_getaffinity(0), reverse=True)[:4]
+        if len(cpus) < 2:
+            self.skipTest('need at least two logical CPUs')
+        threads = len(cpus)//2
+        ids = ','.join(map(str, cpus))
+        probe = ('import os,json;print(json.dumps([os.environ["OMP_PLACES"],'
+                 'os.environ["OMP_PROC_BIND"],sorted(os.sched_getaffinity(0))]))')
+        run = subprocess.run
+
+        def launch(args, env, **kwargs):
+            for rank in range(2):
+                env['OMPI_COMM_WORLD_LOCAL_RANK'] = str(rank)
+                result = run(args[args.index('bash'):], env=env, check=True, **kwargs)
+                group = cpus[rank*threads:(rank+1)*threads]
+                expected = ','.join('{' + str(cpu) + '}' for cpu in group)
+                self.assertEqual(json.loads(result.stdout), [expected, 'close', sorted(group)])
+            return CompletedProcess(args, 0, stdout='')
+
+        argv = ['bench', '-n', '2', '--threads', str(threads), '--cpus', ids,
+                '--pin-threads', sys.executable, '-c', probe]
+        with patch('sys.argv', argv), patch('builtins.print'), \
+                patch('mpi_bench_host.subprocess.run', side_effect=launch), \
+                self.assertRaises(SystemExit) as result:
+            main()
+        self.assertEqual(result.exception.code, 0)
 
     def test_incomplete(self):
         self.assertEqual(steal({0: (1, 0)}, {}), {})

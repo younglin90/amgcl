@@ -76,3 +76,208 @@ had a lower measured total at eight ranks and a higher one at four.
 Even the equivalent one-rank variants showed substantial dispersion.
 These timings include contention from a concurrent pressure test on
 separate CPUs during part of the series. No automatic switch is enabled.
+
+## MPI and OpenMP placement checks on one host
+
+Run the following from the repository root with a built pressure driver.
+
+    python3 tests/mpi_layout.py ./mpi_pressure_modes input.mtx --workers 8
+    python3 tests/mpi_layout.py ./mpi_pressure_modes input.mtx --workers 4 --max-steal 0.05
+
+The runner assigns distinct CPU groups to ranks. The layout tuner now
+also uses --pin-threads, which derives explicit singleton OMP_PLACES
+from each rank's ordered list. On a guest without CPU topology files
+the previous abstract threads setting produced libgomp errors.
+A Linux probe read the current CPU and affinity mask from every OpenMP
+worker using an intentionally nonmonotonic CPU list. All six layouts
+with more than one thread per rank retained the entire rank mask before
+the change. With explicit places, every worker in all ten layouts for
+1, 2, 4 and 8 CPUs ran on the requested CPU with a singleton mask.
+The guest still lacks a physical NUMA map.
+
+Each layout is tried twice in opposite orders. A candidate must beat
+a successful baseline by over 10% on both passes. With --max-steal,
+a missing CPU counter or a launch above the limit excludes that layout.
+The tuner exits without a recommendation if baseline counters fail.
+Without a limit it records the counters and uses all successful trials.
+The final JSON includes wall time for the full search, including
+launch and input. The break-even estimate divides that cost by the
+median total solve time saved per future system, rounded up. A null
+value indicates no switch or no usable baseline comparison.
+It assumes the same matrix, placement and performance on later solves.
+
+### Matched pressure runs
+
+GCC -O2 -DNDEBUG -DAMGCL_NO_BOOST -fopenmp with the same
+mpi_pressure_modes driver and two header revisions. Adaptive mode,
+FP64 CG, passive waiting, 4 or 8 logical CPUs on one shared guest.
+For each placement method, matrix and CPU count we ran four searches
+in ABBA revision order. Times are median seconds from four independent
+solves per cell including partitioning and hierarchy setup. Group
+measurements preceded the pinned series. Differences between the two
+series include changes in background load. The final column counts
+pinned launches across both revisions with peak guest steal at most 5%.
+
+| Matrix | CPUs | MPI × threads | Steps | Residual | Group 7c4255a / d880c20 | Pinned 7c4255a / d880c20 | Low steal pinned |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| cfd1 | 4 | 1 × 4 | 76 | 7.86208e-09 | 0.9178 / 0.9670 | 1.2271 / 1.0974 | 1/8 |
+| cfd1 | 4 | 2 × 2 | 83 | 9.46341e-09 | 0.7230 / 0.7542 | 0.8541 / 0.8520 | 4/8 |
+| cfd1 | 4 | 4 × 1 | 92 | 9.8264e-09 | 0.6992 / 0.7156 | 0.8997 / 0.7660 | 6/8 |
+| cfd2 | 4 | 1 × 4 | 182 | 9.95135e-09 | 3.2566 / 3.0139 | 4.1588 / 3.8556 | 0/8 |
+| cfd2 | 4 | 2 × 2 | 141 | 9.88225e-09 | 1.7951 / 1.8438 | 2.1968 / 1.9067 | 2/8 |
+| cfd2 | 4 | 4 × 1 | 221 | 9.79511e-09 | 1.9671 / 1.9043 | 2.3835 / 2.1733 | 6/8 |
+| parabolic_fem | 4 | 1 × 4 | 14 | 3.04315e-09 | 0.7979 / 0.8023 | 0.7499 / 0.7878 | 4/8 |
+| parabolic_fem | 4 | 2 × 2 | 10 | 5.17839e-09 | 0.5908 / 0.6361 | 0.6175 / 0.6193 | 6/8 |
+| parabolic_fem | 4 | 4 × 1 | 11 | 5.41506e-09 | 0.4586 / 0.5055 | 0.4783 / 0.5045 | 4/8 |
+| cfd1 | 8 | 1 × 8 | 76 | 7.86208e-09 | 1.0426 / 0.9427 | 1.0343 / 0.9753 | 7/8 |
+| cfd1 | 8 | 2 × 4 | 83 | 9.46341e-09 | 0.6718 / 0.6831 | 0.7534 / 0.7219 | 7/8 |
+| cfd1 | 8 | 4 × 2 | 92 | 9.8264e-09 | 0.5926 / 0.6518 | 0.7176 / 0.6586 | 7/8 |
+| cfd1 | 8 | 8 × 1 | 94 | 9.31264e-09 | 0.4466 / 0.4224 | 0.5625 / 0.4307 | 1/8 |
+| cfd2 | 8 | 1 × 8 | 182 | 9.95135e-09 | 3.6751 / 3.6352 | 3.5022 / 3.4032 | 7/8 |
+| cfd2 | 8 | 2 × 4 | 141 | 9.88225e-09 | 1.8701 / 2.0699 | 1.8249 / 1.7534 | 8/8 |
+| cfd2 | 8 | 4 × 2 | 223 | 9.70476e-09 | 2.1732 / 2.4132 | 2.2956 / 2.2259 | 6/8 |
+| cfd2 | 8 | 8 × 1 | 198 | 9.87634e-09 | 1.4002 / 1.4604 | 1.2602 / 1.3800 | 5/8 |
+| parabolic_fem | 8 | 1 × 8 | 14 | 3.04315e-09 | 0.8796 / 0.7942 | 0.7124 / 0.6010 | 4/8 |
+| parabolic_fem | 8 | 2 × 4 | 10 | 5.17839e-09 | 0.7068 / 0.7374 | 0.6036 / 0.5914 | 7/8 |
+| parabolic_fem | 8 | 4 × 2 | 11 | 5.41506e-09 | 0.7320 / 0.7270 | 0.6787 / 0.6812 | 8/8 |
+| parabolic_fem | 8 | 8 × 1 | 11 | 7.4641e-09 | 0.3293 / 0.3162 | 0.2791 / 0.2835 | 7/8 |
+
+All 336 solves passed. Each of the 21 combinations had identical
+iterations and printed true residuals across revisions and placement
+methods. The 528 libgomp topology diagnostics disappeared. The
+independent hwloc topology warning remained. With four ranks cfd2
+needed 221 steps with one thread per rank and 223 with two. At each
+fixed thread count, pinning preserved convergence.
+
+The two pinned searches with d880c20 made the same selection for each
+matrix and CPU budget. These exploratory runs included noisy samples.
+In particular, just one of eight pinned cfd1 launches at eight ranks
+met the 5% limit. These choices do not establish physical scaling.
+
+| Matrix | CPUs | Selected MPI × threads | Search seconds | Estimated future solves to break even |
+|---|---:|---:|---:|---:|
+| cfd1 | 4 | 4 × 1 | 11.86 / 10.81 | 28 / 30 |
+| cfd2 | 4 | 2 × 2 | 23.61 / 24.80 | 14 / 13 |
+| parabolic_fem | 4 | 4 × 1 | 14.30 / 14.94 | 49 / 53 |
+| cfd1 | 8 | 8 × 1 | 12.96 / 12.30 | 23 / 24 |
+| cfd2 | 8 | 8 × 1 | 28.53 / 28.57 | 12 / 15 |
+| parabolic_fem | 8 | 8 × 1 | 17.70 / 19.60 | 51 / 46 |
+
+The estimate uses a single MPI rank with the entire thread budget as
+the reference. A fresh search for one solve would cost more than the
+saving on every tested input. This tuner remains a separate benchmark.
+
+At eight ranks cfd2 showed the largest pinned increase, 1.2602 to
+1.3800 seconds. Another 12 pairs in randomized balanced order gave
+medians of 1.3781 and 1.2969 seconds and a median paired ratio of
+0.9734. The paired setup ratio was 1.0366. All 24 runs took 198
+iterations with residual 9.87634e-9. Only one pair met the 5% limit
+on both launches, with totals of 1.28336 and 1.28374 seconds. The
+timing difference remains unresolved.
+
+Two four-CPU searches on the manufactured cube exercised the optional
+counter checks. With zero tolerance, a noisy baseline stopped selection
+with exit code 2. With a limit of 1, all counters were present, the
+search returned four ranks and the original residual checks passed.
+
+## Direct assembly of the Schwarz subdomain
+
+The earlier implementation at d880c20 appended every retained entry
+to temporary column and value vectors, then copied those arrays into
+CSR. The new implementation takes the owned block size from its last
+row pointer. It counts retained interface entries, allocates the final
+CSR once, and fills the same principal submatrix in the same order.
+Only interface entries require a second lookup. The correction and
+triangular solve are unchanged. The project baseline 7c4255a predates
+this Schwarz implementation, so the comparisons below use d880c20
+for the same method and overlap.
+
+The Thomas reference test passed with 1, 2, 3, 4 and 8 ranks using
+one and two threads, including asymmetric selection, summed and
+restricted corrections, empty owners and in-place application.
+The transport driver used GCC -O2 -DNDEBUG -fopenmp, one pinned
+worker per rank and passive waiting. The 101 × 99 × 100 grid used
+32-bit local columns and ABBA order. The 201 × 199 × 50 grid used
+64-bit columns and BAAB order. Pairs are median seconds before /
+after. Total includes setup. Low steal counts launches with at most
+5% peak guest steal across all assigned CPUs. Each build started with
+two runs per combination. Cases with increased total or a reduction
+below 5% received four more runs per build in ABBA then BAAB order.
+
+### Restricted corrections
+
+| Rows | Ranks | Mode | Runs per build | Steps | Residual | Setup s | Total s | Change | Low steal |
+|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|
+| 999900 | 1 | local | 2 | 6 | 3.89676e-10 | 0.5028 / 0.2819 | 0.8307 / 0.6228 | -25.0% | 3/4 |
+| 999900 | 1 | full | 2 | 6 | 3.89676e-10 | 0.4000 / 0.3422 | 0.8530 / 0.7003 | -17.9% | 0/4 |
+| 999900 | 1 | selective | 2 | 6 | 3.89676e-10 | 0.5571 / 0.2531 | 0.9327 / 0.7493 | -19.7% | 0/4 |
+| 999900 | 2 | local | 2 | 7 | 8.9609e-10 | 0.2565 / 0.2171 | 0.4841 / 0.4441 | -8.2% | 3/4 |
+| 999900 | 2 | full | 2 | 6 | 4.3442e-10 | 0.3283 / 0.2105 | 0.5388 / 0.4256 | -21.0% | 4/4 |
+| 999900 | 2 | selective | 2 | 7 | 9.00495e-10 | 0.2941 / 0.1569 | 0.5788 / 0.3730 | -35.6% | 3/4 |
+| 999900 | 4 | local | 2 | 7 | 9.74554e-10 | 0.1613 / 0.1008 | 0.3256 / 0.2401 | -26.3% | 0/4 |
+| 999900 | 4 | full | 2 | 6 | 4.92632e-10 | 0.1871 / 0.1513 | 0.3221 / 0.2916 | -9.5% | 1/4 |
+| 999900 | 4 | selective | 2 | 7 | 9.84535e-10 | 0.1445 / 0.0975 | 0.2855 / 0.2374 | -16.8% | 3/4 |
+| 999900 | 8 | local | 2 | 8 | 4.03673e-10 | 0.1198 / 0.0551 | 0.2258 / 0.1447 | -35.9% | 2/4 |
+| 999900 | 8 | full | 2 | 6 | 4.95692e-10 | 0.1249 / 0.0767 | 0.2594 / 0.2067 | -20.3% | 2/4 |
+| 999900 | 8 | selective | 6 | 7 | 9.37571e-10 | 0.0889 / 0.0593 | 0.2114 / 0.1944 | -8.0% | 4/12 |
+| 1999950 | 1 | local | 6 | 6 | 2.66713e-10 | 1.0667 / 0.6791 | 2.0683 / 1.4585 | -29.5% | 2/12 |
+| 1999950 | 1 | full | 2 | 6 | 2.66713e-10 | 1.1274 / 0.6228 | 1.8592 / 1.3379 | -28.0% | 0/4 |
+| 1999950 | 1 | selective | 2 | 6 | 2.66713e-10 | 0.7888 / 0.6235 | 1.7861 / 1.5957 | -10.7% | 0/4 |
+| 1999950 | 2 | local | 2 | 7 | 9.19405e-10 | 0.7711 / 0.2922 | 1.2575 / 0.8085 | -35.7% | 2/4 |
+| 1999950 | 2 | full | 2 | 6 | 2.92838e-10 | 0.9665 / 0.3512 | 1.4258 / 0.8532 | -40.2% | 3/4 |
+| 1999950 | 2 | selective | 2 | 7 | 9.22237e-10 | 0.5366 / 0.3822 | 1.0887 / 0.8589 | -21.1% | 2/4 |
+| 1999950 | 4 | local | 2 | 7 | 5.27631e-10 | 0.5187 / 0.2322 | 0.8857 / 0.5715 | -35.5% | 3/4 |
+| 1999950 | 4 | full | 6 | 6 | 3.24046e-10 | 0.4733 / 0.2853 | 0.8109 / 0.6107 | -24.7% | 2/12 |
+| 1999950 | 4 | selective | 2 | 7 | 5.10587e-10 | 0.5159 / 0.2989 | 0.9513 / 0.7199 | -24.3% | 0/4 |
+| 1999950 | 8 | local | 2 | 7 | 8.17549e-10 | 0.4283 / 0.1416 | 0.7831 / 0.4626 | -40.9% | 1/4 |
+| 1999950 | 8 | full | 2 | 6 | 3.77383e-10 | 0.3217 / 0.2101 | 0.6018 / 0.5380 | -10.6% | 3/4 |
+| 1999950 | 8 | selective | 2 | 7 | 8.6553e-10 | 0.5036 / 0.1205 | 0.7959 / 0.5249 | -34.0% | 1/4 |
+
+The initial increases on the larger grid were 26.3% for one local
+rank and 0.3% for four ranks with full overlap. The first one-rank
+candidate setup took 2.427 s versus 0.699 s on the next trial.
+All launches are retained. After repeats all 24 medians decreased.
+The measurements do not isolate the cause of the outlier.
+
+A separate 32-launch ABBA comparison on 999,900 rows collected
+Linux ru_maxrss from a fresh child on each rank. Each value is the
+median of the maximum over ranks, in MiB.
+
+| Ranks | Full before / after | Selective before / after |
+|---:|---:|---:|
+| 1 | 623.9 / 510.2 | 623.9 / 510.2 |
+| 2 | 326.1 / 267.0 | 318.5 / 261.7 |
+| 4 | 178.0 / 147.2 | 166.6 / 137.5 |
+| 8 | 101.3 / 85.1 | 89.7 / 75.3 |
+
+### Summed corrections
+
+Build mpi_transport with both -DAMGCL_BENCH_SCHWARZ and
+-DAMGCL_BENCH_SUMMED_SCHWARZ. Sum the overlapping corrections
+instead of retaining only the owned part. Selective overlap initially
+took 0.1% and 2.0% longer at two and four ranks respectively. The
+same repeat rule and reporting convention apply here.
+
+| Rows | Ranks | Mode | Runs per build | Steps | Residual | Setup s | Total s | Change | Low steal |
+|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|
+| 999900 | 1 | full | 2 | 6 | 3.89676e-10 | 0.6199 / 0.3293 | 1.0462 / 0.7358 | -29.7% | 0/4 |
+| 999900 | 1 | selective | 2 | 6 | 3.89676e-10 | 0.4481 / 0.3082 | 0.7807 / 0.6670 | -14.6% | 0/4 |
+| 999900 | 2 | full | 2 | 9 | 7.79957e-10 | 0.2482 / 0.2002 | 0.6206 / 0.5491 | -11.5% | 1/4 |
+| 999900 | 2 | selective | 6 | 9 | 5.2316e-10 | 0.2584 / 0.2039 | 0.5898 / 0.4889 | -17.1% | 7/12 |
+| 999900 | 4 | full | 2 | 9 | 8.75878e-10 | 0.1548 / 0.0972 | 0.3283 / 0.2822 | -14.0% | 3/4 |
+| 999900 | 4 | selective | 6 | 8 | 8.93556e-10 | 0.1336 / 0.0946 | 0.2899 / 0.2462 | -15.1% | 5/12 |
+| 999900 | 8 | full | 2 | 11 | 2.34872e-10 | 0.1078 / 0.0706 | 0.3177 / 0.2691 | -15.3% | 1/4 |
+| 999900 | 8 | selective | 2 | 9 | 8.02957e-10 | 0.0824 / 0.0594 | 0.2356 / 0.2187 | -7.2% | 2/4 |
+
+Across the 120 restricted and 48 summed solves, every build pair
+matched in steps, printed true residual and maximum absolute error.
+The worst residual was 9.84535e-10 and the largest error 1.73369e-7.
+Setup and total medians decreased in all 32 combinations after repeats.
+Individual differences on this shared guest have substantial uncertainty.
+Full restricted overlap kept six steps at every rank count on both grids.
+Selective overlap is cheaper in some cases but may take another step.
+There is no automatic choice between corrections or overlap modes.
+
+A separate no-Boost check ran test_mpi_schwarz with GCC AddressSanitizer
+and UndefinedBehaviorSanitizer at 1, 2, 3, 4 and 8 ranks with two threads
+per rank. All 30 cases passed. Leak detection was disabled for MPI.

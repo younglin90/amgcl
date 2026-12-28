@@ -112,32 +112,47 @@ class schwarz {
             const auto rows=remote_rows(*halo,*A);
             // Preserve global order. The extended operator is the principal
             // submatrix on selected ghosts and owned degrees of freedom.
-            std::vector<ptrdiff_t> ptr(1,0),col;
-            std::vector<value_type> val;
-            auto add=[&](ptrdiff_t g, value_type a) {
-                if (g>=beg && g<beg+n) col.push_back(left+(g-beg));
-                else {
-                    auto it=std::lower_bound(ghost.begin(),ghost.end(),g);
-                    if (it==ghost.end() || *it!=g) return;
-                    col.push_back(it-ghost.begin()+(g<beg ? 0 : n));
-                }
-                val.push_back(a);
+            auto index=[&](ptrdiff_t g) -> ptrdiff_t {
+                if (g>=beg && g<beg+n) return left+(g-beg);
+                auto it=std::lower_bound(ghost.begin(),ghost.end(),g);
+                if (it==ghost.end() || *it!=g) return -1;
+                return it-ghost.begin()+(g<beg ? 0 : n);
+            };
+
+            // Every owned-to-owned entry survives. Count only the two
+            // interface blocks before allocating the final CSR once.
+            size_t entries=L.ptr[n];
+            if (m) {
+                for (auto j=R.ptr[0];j<R.ptr[n];++j)
+                    entries+=index(R.col[j])>=0;
+                for (auto j=rows->ptr[0];j<rows->ptr[m];++j)
+                    entries+=index(rows->col[j])>=0;
+            }
+            comm.check(entries<=size_t((std::numeric_limits<typename Backend::ptr_type>::max)()) &&
+                    entries<=size_t((std::numeric_limits<ptrdiff_t>::max)()),
+                    "Schwarz local matrix exceeds pointer limits");
+            local=std::make_shared<local_matrix>();
+            local->set_size(total,total);
+            local->set_nonzeros(entries);
+            ptrdiff_t pos=0;
+            local->ptr[0]=0;
+            auto add=[&](ptrdiff_t j, value_type a) {
+                if (j<0) return;
+                local->col[pos]=j;
+                local->val[pos++]=a;
             };
             for (ptrdiff_t i=0;i<total;++i) {
                 if (i>=left && i<left+n) {
                     const ptrdiff_t row=i-left;
-                    for (auto j=L.ptr[row];j<L.ptr[row+1];++j) add(beg+L.col[j],L.val[j]);
-                    for (auto j=R.ptr[row];j<R.ptr[row+1];++j) add(R.col[j],R.val[j]);
+                    for (auto j=L.ptr[row];j<L.ptr[row+1];++j) add(left+L.col[j],L.val[j]);
+                    for (auto j=R.ptr[row];j<R.ptr[row+1];++j) add(index(R.col[j]),R.val[j]);
                 } else {
                     const auto row=i<left ? i : i-n;
                     for (auto j=rows->ptr[row];j<rows->ptr[row+1];++j)
-                        add(rows->col[j],rows->val[j]);
+                        add(index(rows->col[j]),rows->val[j]);
                 }
-                ptr.push_back(col.size());
+                local->ptr[i+1]=pos;
             }
-            comm.check(col.size()<=size_t((std::numeric_limits<typename Backend::ptr_type>::max)()),
-                    "Schwarz local matrix exceeds pointer limits");
-            local=std::make_shared<local_matrix>(total,total,ptr,col,val);
             backend::sort_rows(*local);
             if (total) {
                 try {

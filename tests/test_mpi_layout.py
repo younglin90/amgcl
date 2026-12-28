@@ -1,7 +1,10 @@
-from mpi_layout import choose, sample, topology
+from mpi_layout import choose, sample, topology, estimate, reliable, main
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
+from subprocess import CompletedProcess
+import json
 
 
 class Layout(unittest.TestCase):
@@ -24,6 +27,39 @@ class Layout(unittest.TestCase):
         self.assertEqual(choose({1:[],2:[2,4]},1),2)
         with self.assertRaises(ValueError):
             choose({1:[3]},1)
+
+    def test_amortization(self):
+        t = {1: [4, 6], 2: [3, 4]}
+        self.assertEqual(estimate(t, 1, 2, 10), 7)
+        self.assertIsNone(estimate(t, 1, 1, 10))
+        self.assertIsNone(estimate({1: [], 2: [1, 2]}, 1, 2, 10))
+
+    def test_counters(self):
+        x = dict(steal={'0': 0.05, '1': 0})
+        self.assertTrue(reliable(x, [0,1], 0.05))
+        self.assertFalse(reliable(x, [0,1], 0.04))
+        self.assertFalse(reliable(x, [0,2], 0.05))
+        self.assertTrue(reliable({}, [0,2], None))
+
+    @patch('mpi_layout.os.sched_getaffinity', return_value={0,1})
+    @patch('sys.argv', ['layout','solver','matrix','--workers','2','--max-steal','0.05'])
+    @patch('builtins.print')
+    def test_noisy(self, output, *_):
+        def result(t, peak):
+            data = dict(code=0, output=[f'a 1 30 1e-9 {t} 0 0 0'],
+                        steal={'0': peak, '1': 0})
+            return CompletedProcess([], 0, stdout=json.dumps(data))
+        clean, fast, noisy = result(2,0), result(1,0), result(1,.1)
+        with patch('mpi_layout.subprocess.run', side_effect=[clean,fast,noisy,clean]):
+            main()
+        report = json.loads(output.call_args[0][0])
+        self.assertEqual(report['ranks'], 1)
+        self.assertEqual(report['noisy_ranks'], [2])
+        self.assertIn('--pin-threads', report['command'])
+        with patch('mpi_layout.subprocess.run', side_effect=[noisy,fast,fast,clean]), \
+                patch('sys.stderr'), self.assertRaises(SystemExit) as err:
+            main()
+        self.assertEqual(err.exception.code, 2)
 
     def test_residual(self):
         with self.assertRaises(ValueError):
