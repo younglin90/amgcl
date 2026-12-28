@@ -5,10 +5,18 @@
 #include <cmath>
 #include <limits>
 #include <tuple>
+#include <type_traits>
 #include <vector>
 #include <amgcl/mpi/distributed_matrix.hpp>
 
-namespace amgcl { namespace mpi { namespace solver {
+namespace amgcl { namespace mpi {
+template<class Backend> class dummy;
+namespace solver {
+
+namespace bicgstab_detail {
+template<class P> struct identity_bicgstab : std::false_type {};
+template<class B> struct identity_bicgstab<mpi::dummy<B>> : std::true_type {};
+}
 
 /// FP64 right-preconditioned BiCGStab for a fixed linear inverse M.
 /// Each regular iteration overlaps two reductions with applications of B=A M.
@@ -23,6 +31,8 @@ struct pipelined_bicgstab {
 
     struct workspace {
         // Prefix m denotes application of M. v=Bp, z=Bv, w=Br, t=B(r-alpha v).
+        // Keep the public s and t fields for compatibility. The solver
+        // uses r and w in place and leaves these fields unallocated.
         vector r,h,w,v,z,s,t,u,mr,mp,mv,mt;
         size_t bytes() const {
             return sizeof(double)*(r.capacity()+h.capacity()+w.capacity()+v.capacity()+
@@ -43,13 +53,18 @@ struct pipelined_bicgstab {
             const vector &b, vector &x, workspace &work) const {
         const communicator comm = A.comm();
         const ptrdiff_t n = A.loc_rows();
-        precondition(comm.reduce(MPI_MIN,int(A.loc_cols()==n && b.size()==size_t(n) &&
-                    x.size()==size_t(n) && &b!=&x && tol>0 && tol<1)),
-                "pipelined_bicgstab: invalid problem");
+        constexpr bool identity = bicgstab_detail::identity_bicgstab<Precond>::value;
+        const bool valid = A.loc_cols()==n && b.size()==size_t(n) &&
+            x.size()==size_t(n) && &b!=&x && tol>0 && tol<1;
         double local = 0;
         for (double a : b) local = std::isfinite(a) ? (std::max)(local,std::abs(a))
             : (std::numeric_limits<double>::infinity)();
-        const double scale = comm.reduce(MPI_MAX,local);
+        // All ranks must agree before skipping the initial residual exchange.
+        const bool nonzero = std::any_of(x.begin(),x.end(),[](double a){return a!=0;});
+        double state[] = {valid ? 0. : 1., local, nonzero ? 1. : 0.};
+        if (comm.size>1) MPI_Allreduce(MPI_IN_PLACE,state,3,MPI_DOUBLE,MPI_MAX,comm);
+        precondition(!state[0], "pipelined_bicgstab: invalid problem");
+        const double scale = state[1];
         precondition(std::isfinite(scale),"pipelined_bicgstab: nonfinite RHS");
         if (scale==0) {
             backend::clear(x);
@@ -73,44 +88,54 @@ struct pipelined_bicgstab {
         }
 
         vector &r=work.r, &h=work.h, &w=work.w, &v=work.v, &z=work.z;
-        vector &s=work.s, &t=work.t, &u=work.u;
+        // s and t replace the old residual and its image until the
+        // next update. A restart recomputes both from scratch.
+        vector &s=r, &t=w, &u=work.u;
         vector &mr=work.mr, &mp=work.mp, &mv=work.mv, &mt=work.mt;
-        for (auto a : {&r,&h,&w,&v,&z,&s,&t,&u,&mr,&mp,&mv,&mt}) a->resize(n);
-        double b2=0, rho=0;
+        for (auto a : {&r,&h,&w,&v,&z,&u,&mp}) a->resize(n);
+        if (!identity) for (auto a : {&mr,&mv,&mt}) a->resize(n);
+        double b2=0, rho=0, vh=0, rr=0;
         unsigned k=0;
         bool restart=true;
         for (;;) {
             const bool fresh = restart;
             if (restart) {
-                backend::residual(b,A,x,r);
-                double rr=backend::inner_product(r,r);
-                if (!k) {
-                    double norms[2]={backend::inner_product(b,b),rr};
-                    MPI_Allreduce(MPI_IN_PLACE,norms,2,MPI_DOUBLE,MPI_SUM,comm);
-                    b2=norms[0];
-                    rr=norms[1];
+                if (!k && !state[2]) {
+                    r=b;
+                    b2=backend::inner_product(b,b);
+                    if (comm.size>1) b2=comm.reduce(MPI_SUM,b2);
+                    rr=b2;
                 } else {
-                    rr=comm.reduce(MPI_SUM,rr);
+                    backend::residual(b,A,x,r);
+                    rr=backend::inner_product(r,r);
+                    if (!k) {
+                        double norms[2]={backend::inner_product(b,b),rr};
+                        if (comm.size>1) MPI_Allreduce(MPI_IN_PLACE,norms,2,MPI_DOUBLE,MPI_SUM,comm);
+                        b2=norms[0];
+                        rr=norms[1];
+                    } else if (comm.size>1) {
+                        rr=comm.reduce(MPI_SUM,rr);
+                    }
                 }
                 precondition(std::isfinite(rr),"pipelined_bicgstab: nonfinite residual");
                 const double rel=std::sqrt(rr/b2);
                 if (rel<=tol || k==maxiter) return std::make_tuple(k,rel);
                 h=r;
                 rho=rr;
-                P.apply(r,mr);
-                backend::spmv(1.,A,mr,0.,w);
-                mp=mr;
-                v=w;
+                if (!identity) P.apply(r,mr);
+                backend::spmv(1.,A,identity ? r : mr,0.,w);
+                vh=0;
+#pragma omp parallel for reduction(+:vh)
+                for (ptrdiff_t i=0;i<n;++i) {
+                    mp[i]=identity ? r[i] : mr[i];
+                    v[i]=w[i];
+                    vh+=v[i]*h[i];
+                }
+                rr=0; // Fresh residual was checked above.
                 restart=false;
             }
 
             // The next alpha needs (v,h). The second image z=Bv is independent.
-            double vh=0, rr=0;
-#pragma omp parallel for reduction(+:vh,rr)
-            for (ptrdiff_t i=0;i<n;++i) {
-                vh+=v[i]*h[i];
-                rr+=r[i]*r[i];
-            }
             double first[2]={vh,rr};
             reduce_apply(A,P,first,2,v,mv,z);
             if (!fresh && first[1]<=tol*tol*b2) { restart=true; continue; }
@@ -152,16 +177,21 @@ struct pipelined_bicgstab {
             restart = k==maxiter || (replace_every && k%replace_every==0) ||
                 !std::isfinite(beta) || std::abs(next)<=
                 std::sqrt(std::numeric_limits<double>::epsilon())*std::abs(second[3]);
-#pragma omp parallel for
+            // Form the next two products while the updated values are hot.
+            vh=rr=0;
+#pragma omp parallel for reduction(+:vh,rr)
             for (ptrdiff_t i=0;i<n;++i) {
-                const double ms=mr[i]-alpha*mv[i];
+                const double ms=identity ? s[i] : mr[i]-alpha*mv[i];
                 x[i]+=alpha*mp[i]+omega*ms;
                 if (!restart) {
                     r[i]=s[i]-omega*t[i];
-                    mr[i]=ms-omega*mt[i];
+                    if (!identity) mr[i]=ms-omega*mt[i];
                     w[i]=t[i]-omega*u[i];
-                    mp[i]=mr[i]+beta*(mp[i]-omega*mv[i]);
+                    mp[i]=identity ? r[i]+beta*(mp[i]-omega*v[i])
+                                   : mr[i]+beta*(mp[i]-omega*mv[i]);
                     v[i]=w[i]+beta*(v[i]-omega*z[i]);
+                    vh+=v[i]*h[i];
+                    rr+=r[i]*r[i];
                 }
             }
             rho=next;
@@ -178,12 +208,13 @@ struct pipelined_bicgstab {
             else
                 MPI_Allreduce(MPI_IN_PLACE,dots,count,MPI_DOUBLE,MPI_SUM,A.comm());
             try {
-                P.apply(f,mf);
+                constexpr bool identity = bicgstab_detail::identity_bicgstab<Precond>::value;
+                if (!identity) P.apply(f,mf);
                 if (overlap && poll) {
                     int done=0;
                     MPI_Test(&request,&done,MPI_STATUS_IGNORE);
                 }
-                backend::spmv(1.,A,mf,0.,bf);
+                backend::spmv(1.,A,identity ? f : mf,0.,bf);
             } catch (...) {
                 if (overlap) MPI_Wait(&request,MPI_STATUS_IGNORE);
                 throw;

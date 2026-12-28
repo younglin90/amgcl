@@ -281,3 +281,97 @@ There is no automatic choice between corrections or overlap modes.
 A separate no-Boost check ran test_mpi_schwarz with GCC AddressSanitizer
 and UndefinedBehaviorSanitizer at 1, 2, 3, 4 and 8 ranks with two threads
 per rank. All 30 cases passed. Leak detection was disabled for MPI.
+
+## Pipelined BiCGStab vector traffic
+
+The pipelined solver now stores the intermediate residual and its image
+in the slots for the old residual and image. It accumulates the next two
+inner products during the solution and direction update. This removes
+one separate vector traversal per regular step. Validation, RHS scale
+and an initial guess flag share one reduction on multiple ranks. Only
+a globally zero initial guess permits skipping the initial matvec.
+Restarts and the final residual still use the original matrix.
+
+The exact type mpi::dummy<B> copies its input. For this type the solver
+uses the unpreconditioned vectors directly. A derived or unrelated
+preconditioner still takes the general path. A fresh workspace allocates
+seven full vectors for the identity and ten otherwise, down from twelve.
+At one million rows the logical FP64 storage across ranks is 56 or 80 MB
+versus 96 MB. Capacity may be larger when a workspace is reused.
+
+For a single solve with local or overlapping Schwarz, build
+tests/mpi_transport.cpp with -DAMGCL_BENCH_SCHWARZ and append pipeline
+after the overlap mode. Omit pipeline for standard BiCGStab.
+
+    mpiexec -n 4 ./mpi_transport 64 64 64 64 full pipeline
+    mpiexec -n 4 ./mpi_transport 64 64 64 64 local pipeline
+
+### Comparison with 36701d3
+
+One shared host, GCC -O2 -march=native, Open MPI, FP64, 64-bit indices,
+one pinned thread per rank. A comparison driver using the transport
+assembly rotated three methods through ABC CBA, BCA ACB, CAB BAC.
+Each solve started from zero with fresh setup and workspace. The times
+are median seconds for setup plus solve as defined above. The maximum
+new residual is recomputed independently. The last column gives the
+maximum observed steal fraction over the assigned CPUs and launches.
+Steps are ordered as old pipeline, new pipeline, standard BiCGStab.
+Changes are ratios of total medians minus one.
+
+| Case | Ranks | Runs each | Steps | Max new residual | Old pipeline | New pipeline | Standard | vs old | vs standard | Steal |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Identity 100³ | 1 | 12 | 24/24/24 | 8.8e-10 | 1.01042 | 0.86556 | 0.87145 | -14.3% | -0.7% | 11.0% |
+| Identity 100³ | 2 | 12 | 24/24/24 | 8.8e-10 | 0.60832 | 0.49654 | 0.57630 | -18.4% | -13.8% | 2.1% |
+| Identity 100³ | 4 | 12 | 24/24/24 | 8.8e-10 | 0.41086 | 0.31652 | 0.35355 | -23.0% | -10.5% | 3.9% |
+| Identity 100³ | 8 | 12 | 24/24/24 | 8.8e-10 | 0.32820 | 0.25463 | 0.23716 | -22.4% | +7.4% | 6.1% |
+| Identity 160×100×128 | 1 | 6 | 24/24/24 | 7.74e-10 | 1.86454 | 1.62437 | 1.69062 | -12.9% | -3.9% | 9.5% |
+| Identity 160×100×128 | 2 | 6 | 24/24/24 | 7.72e-10 | 1.11965 | 0.91243 | 1.06393 | -18.5% | -14.2% | 5.3% |
+| Identity 160×100×128 | 4 | 6 | 24/24/24 | 7.77e-10 | 0.84250 | 0.65765 | 0.66893 | -21.9% | -1.7% | 5.6% |
+| Identity 160×100×128 | 8 | 6 | 24/24/24 | 7.73e-10 | 0.62768 | 0.48778 | 0.63320 | -22.3% | -23.0% | 6.1% |
+| Local 64³ | 1 | 12 | 7/7/7 | 1.3e-10 | 0.18254 | 0.17977 | 0.15598 | -1.5% | +15.3% | 12.5% |
+| Local 64³ | 2 | 12 | 7/7/7 | 3.17e-10 | 0.11987 | 0.11334 | 0.10594 | -5.4% | +7.0% | 3.1% |
+| Local 64³ | 4 | 12 | 7/7/7 | 3e-10 | 0.06970 | 0.06655 | 0.05926 | -4.5% | +12.3% | 4.9% |
+| Local 64³ | 8 | 12 | 7/7/7 | 4.97e-10 | 0.05218 | 0.04709 | 0.04251 | -9.8% | +10.8% | 14.1% |
+| Full 64³ | 1 | 12 | 7/7/7 | 1.3e-10 | 0.19136 | 0.16872 | 0.16260 | -11.8% | +3.8% | 13.3% |
+| Full 64³ | 2 | 12 | 7/7/7 | 1.55e-10 | 0.12626 | 0.11949 | 0.10212 | -5.4% | +17.0% | 4.8% |
+| Full 64³ | 4 | 12 | 7/7/7 | 2.17e-10 | 0.07752 | 0.07183 | 0.06873 | -7.3% | +4.5% | 5.7% |
+| Full 64³ | 8 | 12 | 7/7/7 | 2.03e-10 | 0.06249 | 0.05845 | 0.05597 | -6.5% | +4.4% | 14.5% |
+
+Across 504 timed single-thread-per-rank solves, all three methods used
+24 iterations without preconditioning or seven with Schwarz. The largest
+true relative residual was 8.803e-10 and maximum absolute error was below
+8.60e-9. Local uses zero overlap and full uses restricted corrections on
+the one-layer overlap. The median fell against the prior pipeline in
+all 16 cells. Small changes are sensitive to placement and host load.
+On the 100³ grid four-rank total fell 23.0% against the old pipeline and
+10.5% against standard BiCGStab. At eight ranks the new pipeline still
+took 7.4% longer than standard on this grid. Standard was also faster in
+all eight pooled Schwarz comparisons. Solver selection remains explicit.
+
+A separate trial delayed speculative work near tolerance. It used the
+last global residual and the minimized residual estimate to decide when
+to wait. Over 216 solves it did not consistently improve the relative
+timings. For example the old-to-new improvement at eight ranks on 100³
+was 13.5% in that trial versus 22.4% above. We retained the simpler
+overlap schedule.
+
+The distributed unit test covers reuse across preconditioners, a nonzero
+guess on just one rank, invalid input on one rank, residual replacement,
+empty partitions, extreme RHS values and the reduction counts. With a
+single-step diagonal solve the overlapping version used three blocking
+and two nonblocking reductions on multiple ranks, zero blocking and two
+nonblocking on one. Nine layouts passed with one or two OpenMP threads.
+GCC C++14 and separate no-Boost AddressSanitizer and UndefinedBehaviorSanitizer
+builds passed on 1, 2, 4 and 8 ranks with MPI leak detection disabled.
+The transport driver also passed 64 checks on 30×28×31 with 32/64-bit
+local indices, four rank counts, both solvers and identity, local, full
+or selective Schwarz configurations.
+
+An additional 54 solves on 100³ used two pinned threads per rank.
+All took 24 steps with recomputed relative residual below 8.81e-10.
+
+| Ranks | Old pipeline | New pipeline | Standard | Change vs old |
+|---:|---:|---:|---:|---:|
+| 1 | 0.65719 | 0.54043 | 0.62850 | -17.8% |
+| 2 | 0.40288 | 0.31786 | 0.34143 | -21.1% |
+| 4 | 0.39258 | 0.30102 | 0.34583 | -23.3% |

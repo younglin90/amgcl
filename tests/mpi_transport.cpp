@@ -16,10 +16,10 @@
 #include <cstdint>
 
 namespace mpi = amgcl::mpi;
-enum class method { standard, pipeline, local, full, selective };
+enum class method { standard, local, full, selective };
 
 template<class Index>
-int solve(mpi::communicator comm, ptrdiff_t nx, ptrdiff_t ny, ptrdiff_t nz, method mode) {
+int solve(mpi::communicator comm, ptrdiff_t nx, ptrdiff_t ny, ptrdiff_t nz, method mode, bool pipeline) {
     using B = amgcl::backend::builtin<double,Index>;
     using Solver = amgcl::solver::bicgstab<B,mpi::inner_product>;
     ptrdiff_t N=nx*ny*nz, first=N*comm.rank/comm.size, n=N*(comm.rank+1)/comm.size-first;
@@ -63,7 +63,7 @@ int solve(mpi::communicator comm, ptrdiff_t nx, ptrdiff_t ny, ptrdiff_t nz, meth
     prm.tol=1e-9;
     double setup;
     size_t iterations;
-    if (mode == method::pipeline) {
+    if (pipeline) {
         mpi::solver::pipelined_bicgstab solver;
         mpi::solver::pipelined_bicgstab::workspace work;
         solver.tol=prm.tol;
@@ -89,15 +89,17 @@ int main(int argc,char **argv) {
     mpi::init init(&argc,&argv);
     mpi::communicator comm(MPI_COMM_WORLD);
     method mode = method::standard;
+    bool pipeline = false;
 #ifdef AMGCL_BENCH_SCHWARZ
-    if(argc!=6) return 2;
+    if(argc==7 && std::string(argv[6])=="pipeline") pipeline=true;
+    else if(argc!=6) return 2;
     const std::string arg=argv[5];
     if(arg=="full") mode=method::full;
     else if(arg=="selective") mode=method::selective;
     else if(arg=="local") mode=method::local;
     else return 2;
 #else
-    if(argc==6 && std::string(argv[5])=="pipeline") mode=method::pipeline;
+    if(argc==6 && std::string(argv[5])=="pipeline") pipeline=true;
     else if(argc!=5) return 2;
 #endif
     ptrdiff_t d[3];
@@ -107,8 +109,8 @@ int main(int argc,char **argv) {
     }
     if(d[0]*d[1]*d[2]>30000000 || d[0]*d[1]*d[2]<comm.size) return 2;
     switch(std::atoi(argv[4])) {
-        case 32: return solve<int32_t>(comm,d[0],d[1],d[2],mode);
-        case 64: return solve<int64_t>(comm,d[0],d[1],d[2],mode);
+        case 32: return solve<int32_t>(comm,d[0],d[1],d[2],mode,pipeline);
+        case 64: return solve<int64_t>(comm,d[0],d[1],d[2],mode,pipeline);
         default: return 2;
     }
 }

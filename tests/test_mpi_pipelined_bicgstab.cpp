@@ -1,3 +1,5 @@
+#include <amgcl/mpi/dummy.hpp>
+#include <limits>
 #include <amgcl/backend/builtin.hpp>
 #include <amgcl/adapter/crs_tuple.hpp>
 #include <amgcl/mpi/inner_product.hpp>
@@ -91,6 +93,46 @@ int main(int argc,char **argv) {
                 std::sqrt(dot(r,r)/dot(b,b)))>1e-14) ++errors;
     if (std::get<0>(pipe(A,P,vector(n),x,work)) || dot(x,x)!=0) ++errors;
 
+    // Verify the exact identity specialization, including a nonzero guess
+    // on just one rank, and reuse the same workspace with a real inverse.
+    mpi::dummy<B> unit(comm,std::tie(n,ptr,col,val));
+    Pipe::workspace shared;
+    pipe.maxiter=300;
+    for (unsigned period : {0u, 1u, 4u}) {
+        pipe.replace_every=period;
+        pipe.overlap=period!=1;
+        be::clear(x);
+        if (period && !comm.rank) x.back()=0.25;
+        auto ans=pipe(A,unit,b,x,shared);
+        be::residual(b,A,x,r);
+        const double rel=std::sqrt(dot(r,r)/dot(b,b));
+        comm.check(rel<=pipe.tol && std::abs(rel-std::get<1>(ans))<1e-14,
+                "incorrect identity preconditioner residual");
+        comm.check(shared.s.empty() && shared.t.empty() && shared.mr.empty() &&
+                shared.mv.empty() && shared.mt.empty(), "redundant identity buffers");
+    }
+    for (bool identity : {false,true}) {
+        be::clear(x);
+        auto ans=identity ? pipe(A,unit,b,x,shared) : pipe(A,P,b,x,shared);
+        be::residual(b,A,x,r);
+        const double rel=std::sqrt(dot(r,r)/dot(b,b));
+        comm.check(rel<=pipe.tol && std::abs(rel-std::get<1>(ans))<1e-14,
+                "workspace reuse changed convergence");
+    }
+    for (int kind : {0,1,2}) {
+        vector bad=b;
+        if (!comm.rank) {
+            if (!kind) bad.clear();
+            else bad.front()=kind==1 ? std::numeric_limits<double>::infinity()
+                                    : std::numeric_limits<double>::quiet_NaN();
+        }
+        bool rejected=false;
+        try { pipe(A,unit,bad,x,shared); }
+        catch (const std::runtime_error&) { rejected=true; }
+        comm.check(rejected,"invalid input on one rank accepted");
+    }
+    pipe.maxiter=1;
+
     // Empty domains and extreme RHS scaling. With a diagonal system the
     // first stage reaches the solution, so omega must never divide by zero.
     n=comm.rank ? 0 : 1;
@@ -108,6 +150,10 @@ int main(int argc,char **argv) {
             auto ans=use_cg ? cg(I,P,b,x) : pipe(I,P,b,x,work);
             if (std::get<0>(ans)!=1 || !(std::get<1>(ans)<=1e-8) ||
                     (n && std::abs(x.front()/a-.5)>1e-12)) ++errors;
+            if (!use_cg && a==1) {
+                const int expected=comm.size==1 ? 0 : 3;
+                if (blocking!=expected || async_calls!=2) ++errors;
+            }
             if (use_cg && a==1) {
                 // One fused setup reduction plus the initial and final
                 // norms. A singleton keeps all of these operations local.
