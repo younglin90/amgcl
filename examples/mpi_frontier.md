@@ -150,3 +150,49 @@ was skipped entirely, yet total varied from 2.07588 to 2.04763 s.
 Both took 218 steps. The separate-process slowdowns did not reproduce.
 There is no evidence of a reliable total speedup for rejected or skipped
 moves.
+
+## Migration lower bound experiment
+
+A trial based on 841efcc rejected a permutation before constructing
+the inverse and triple product if the migration term alone was at
+least the current communication score or strictly above the inclusive
+savings budget. The remaining communication cost is nonnegative.
+Unit checks at 1/2/4/8 ranks covered sparse and full searches, an
+expensive move, the savings boundary and a valid permutation.
+
+The FP64 pressure driver used the sparse 2048-round forced search
+described above, with and without the bound, in ABBA order. Each
+launch made two solves. These are medians of four observations per
+mode. Time covers the maximum rank as above. Initial and candidate
+runs used the same charge. A pruned trial did not construct the new
+layout and therefore could not report a new halo. Decisions, moved
+rows and iterations matched the full search. CPU placement differed
+between charge groups and the host was shared. Do not compare
+absolute times across groups.
+
+### One remote entry per moved row
+
+| Matrix | Ranks | Pruned | Accepted | Moved rows | Steps | Worst residual | Partition s A / B | Total s A / B |
+|---|---:|---|---:|---:|---:|---:|---:|---:|
+| cfd1 | 2 | False | 0 | 26712 | 83 | 9.46341e-09 | 0.7600 / 1.0755 | 9.0477 / 10.4428 |
+| cfd2 | 2 | False | 0 | 9480 | 141 | 9.88225e-09 | 0.8088 / 1.0948 | 17.1245 / 21.6433 |
+| parabolic_fem | 2 | False | 1 | 259328 | 10 | 5.94626e-09 | 3.9449 / 3.7914 | 7.6874 / 7.4619 |
+| cfd1 | 4 | False | 0 | 47197 | 93 | 8.80025e-09 | 0.7006 / 0.7358 | 7.5258 / 6.9671 |
+| cfd2 | 4 | False | 0 | 28410 | 218 | 9.71599e-09 | 0.7481 / 0.7044 | 21.5365 / 22.9912 |
+| parabolic_fem | 4 | False | 1 | 391817 | 11 | 2.36089e-09 | 5.8553 / 5.5951 | 8.1916 / 7.7657 |
+
+### Four remote entries per moved row
+
+| Matrix | Ranks | Pruned | Accepted | Moved rows | Steps | Worst residual | Partition s A / B | Total s A / B |
+|---|---:|---|---:|---:|---:|---:|---:|---:|
+| cfd1 | 2 | True | 0 | 26712 | 83 | 9.46341e-09 | 0.3086 / 0.0302 | 2.9215 / 2.3372 |
+| cfd2 | 2 | True | 0 | 9480 | 141 | 9.88225e-09 | 0.2271 / 0.0543 | 6.5103 / 6.5931 |
+| parabolic_fem | 2 | False | 1 | 259328 | 10 | 5.94626e-09 | 1.4911 / 1.2887 | 3.1572 / 2.8028 |
+
+At charge four, cfd2 partition time fell but the initial total rose.
+Adding a reverse BAAB block and retaining both blocks gave median
+partition 0.2293 / 0.0533 s and total 7.3292 / 6.8484 s over eight
+observations per mode. In all, 80 pressure solves passed the original
+system residual check. No candidate was pruned at charge one and
+total time increased for three such groups. The bound is withheld.
+A fixed charge does not calibrate migration for a changing workload.

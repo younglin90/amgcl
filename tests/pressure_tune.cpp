@@ -11,7 +11,8 @@ int main(int argc, char **argv) {
     const bool skip = unique || (argc == 3 && std::string(argv[2]) == "--unique-thresholds");
     const bool cycles = argc == 3 && std::string(argv[2]) == "--cycles";
     const bool shared = argc == 3 && std::string(argv[2]) == "--shared-cycles";
-    if(argc != 2 && !reuse && !cycles && !shared && !thresholds && !skip) return 2;
+    const bool drop = argc == 3 && std::string(argv[2]) == "--drop-1pct";
+    if(argc != 2 && !drop && !reuse && !cycles && !shared && !thresholds && !skip) return 2;
     using tune = amgcl::solver::pressure_tuner;
     using M = tune::matrix;
     amgcl::io::mm_reader mm(argv[1]);
@@ -51,6 +52,10 @@ int main(int argc, char **argv) {
             next.cycle=kind;
             o.candidates.push_back(next);
         }
+    }
+    if (drop) {
+        o.candidates.resize(1);
+        o.candidates[0].drop=0.01f;
     }
     const auto start=tune::clock::now();
     tune T(A,b,o);

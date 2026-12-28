@@ -149,6 +149,14 @@ struct smoothed_aggregation {
     template <class Matrix>
     std::tuple< std::shared_ptr<Matrix>, std::shared_ptr<Matrix> >
     transfer_operators(const Matrix &A) {
+        auto P = prolongation(A);
+        return std::make_tuple(P, transpose(*P));
+    }
+
+protected:
+    // Derived transfer filters can defer the transpose until P is final.
+    template <class Matrix>
+    std::shared_ptr<Matrix> prolongation(const Matrix &A) {
         typedef typename backend::value_type<Matrix>::type value_type;
         typedef typename backend::col_type<Matrix>::type col_type;
         typedef typename math::scalar_of<value_type>::type scalar_type;
@@ -227,9 +235,10 @@ struct smoothed_aggregation {
                 });
         AMGCL_TOC("smoothing");
 
-        return std::make_tuple(P, transpose(*P));
+        return P;
     }
 
+public:
     /// \copydoc amgcl::coarsening::aggregation::coarse_operator
     template <class Matrix>
     std::shared_ptr<Matrix>

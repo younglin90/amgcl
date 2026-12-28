@@ -2,7 +2,53 @@
 #include <cmath>
 #include <iostream>
 
+// Compare filtered transfers to the generic row-lumping path.
+template<class Real>
+bool check_filter() {
+    using Backend=amgcl::backend::builtin<Real>;
+    using Matrix=typename Backend::matrix;
+    using Coarsening=amgcl::coarsening::pressure_aggregation<Backend>;
+    const ptrdiff_t n=257;
+    std::vector<ptrdiff_t> ptr{0},col;
+    std::vector<Real> val;
+    for (ptrdiff_t i=0;i<n;++i) {
+        auto add=[&](ptrdiff_t j,Real a) {col.push_back(j);val.push_back(a);};
+        if (i>0) add(i-1,-1);
+        add(i,3);
+        if (i+1<n) add(i+1,-1);
+        ptr.push_back(col.size());
+    }
+    Matrix A(n,n,ptr,col,val);
+    Coarsening full;
+    auto P=std::get<0>(full.transfer_operators(A));
+    std::vector<ptrdiff_t> anchor(n,-1);
+    for (ptrdiff_t i=0;i<n;++i) {
+        Real peak=0;
+        for (auto j=P->ptr[i];j<P->ptr[i+1];++j)
+            if (std::abs(P->val[j])>peak) {
+                peak=std::abs(P->val[j]);
+                anchor[i]=P->col[j];
+            }
+    }
+    for (float tol : {0.0f,0.01f,0.25f,0.5f}) {
+        auto expected=amgcl::coarsening::detail::drop_small(*P,tol,
+            [&](ptrdiff_t i,ptrdiff_t j) {return anchor[i]==j;},true);
+        typename Coarsening::params opt;
+        opt.drop=tol;
+        opt.trace=std::make_shared<typename Coarsening::statistics>();
+        Coarsening filter(opt);
+        auto q=std::get<0>(filter.transfer_operators(A));
+        if (q->nnz!=expected->nnz || q->nnz+opt.trace->dropped!=P->nnz ||
+                opt.trace->transfer_nnz!=2*q->nnz ||
+                !std::equal(q->ptr,q->ptr+n+1,expected->ptr) ||
+                !std::equal(q->col,q->col+q->nnz,expected->col) ||
+                !std::equal(q->val,q->val+q->nnz,expected->val)) return false;
+    }
+    return true;
+}
+
 int main() {
+    if (!check_filter<float>() || !check_filter<double>()) return 24;
     using tune = amgcl::solver::pressure_tuner;
     using M = tune::matrix;
     const int side = 32, N = side*side;

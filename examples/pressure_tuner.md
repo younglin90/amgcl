@@ -307,3 +307,114 @@ These savings require redundant thresholds. The measured costs of
 distinct direct and smoother solves can change the winner, as seen
 on one-thread cfd2. There is no automatic change to the coarse solver
 outside the explicitly configured search.
+
+## K-cycle correction tolerance experiment (withheld)
+
+A local trial varied `choice::correction_tolerance` in [0,1] to change the relative
+coarse residual threshold for skipping the second K correction.
+The default remains 0.25. This is independent of the outer FGMRES
+residual requirement. Other cycle kinds ignore the threshold.
+A change in correction accuracy must run a new pilot even when
+the coarse size threshold is equivalent. The shared path reused the K workspace and restored the selected
+accuracy for the next RHS. This extra parameter and the switches
+below are only in the experimental driver.
+
+The comparison uses the FP64 pressure protocol above with
+`--corrections` and `--shared-corrections` in ABBA order, one
+thread. Both modes use K at threshold 500. Winner indices 0, 1
+and 2 indicate tolerances 0, 0.25 and 0.75 respectively. The
+control builds each hierarchy independently for the same search.
+This measures the cost of exploring three settings, not the cost
+of a single solve with a fixed parameter.
+
+| Matrix | Threads | Steps 0 / 0.25 / 0.75 | Calibration s A / B | Total s A / B | Worst second residual | Winners |
+|---|---:|---:|---:|---:|---:|---|
+| cfd1 | 1 | 85 / 86 / 86 | 16.4510 / 13.3978 | 23.6251 / 22.3687 | 8.11178e-09 | 1211 |
+| cfd2 | 1 | 144 / 147 / 147 | 40.7416 / 41.4732 | 81.6220 / 79.7770 | 9.81438e-09 | 2102 |
+| parabolic_fem | 1 | 9 / 10 / 12 | 10.0633 / 5.7335 | 11.2333 / 7.0881 | 6.62442e-09 | 1001 |
+
+For each tolerance, steps matched between modes. All 36 pilots
+and 12 follow-up solves met the true residual target. Serial and
+OpenMP (1/2/4/8 threads with and without Boost) unit tests checked
+the two endpoint settings, rejected negative tolerance and compared
+a second RHS using the selected setting against a fresh hierarchy.
+The time of the first accepted pilot alone does not predict the
+winning setting or the total cost of calibration.
+
+On cfd2 the first ABBA calibration rose despite a lower total.
+A second BAAB block on another pinned CPU gave 33.1043 / 28.8391 s
+calibration and 66.4471 / 68.9002 s total. Combining both blocks
+gave mean calibration 36.9230 / 35.1561 s and mean total
+74.0346 / 74.3386 s. Median total was 70.8126 / 70.3560 s.
+All 16 additional solves passed, with unchanged pilot iteration
+counts. The mean increase occurred after calibration. The two modes
+chose different corrections and the host was shared. The evidence
+does not distinguish these effects. The option was withheld.
+
+## Scalar interpolation filtering at one percent
+
+The initial attempt built the transpose after filtering and used a
+row minimum to detect unchanged transfers. The comparator used the
+original pressure transfer at the same relative threshold 0.01.
+In the one-thread ABBA test on CPU 8 the trial lost total time on
+both cfd1 and cfd2 and was withheld. The host was heavily shared.
+On cfd2 the time after calibration grew by far more than setup,
+so these observations do not isolate the cause of that slowdown.
+
+| Matrix | Steps | Setup s A / B | Calibration s A / B | Total s A / B | Worst second residual | Winners |
+|---|---:|---:|---:|---:|---:|---|
+| parabolic_fem | 13 | 4.1747 / 3.7082 | 8.9751 / 8.1794 | 13.1904 / 12.1046 | 4.51349e-09 | 0000 |
+| cfd1 | 87 | 1.4998 / 1.8561 | 12.6523 / 12.5573 | 29.8551 / 32.1621 | 9.33596e-09 | 0000 |
+| cfd2 | 149 | 4.2230 / 8.7005 | 39.0953 / 67.2004 | 146.5565 / 230.7510 | 9.83277e-09 | 0000 |
+
+The revised filter finds the largest entry and counts retained entries
+in the same parallel row loop. It keeps a threshold per row to avoid
+searching for the largest coefficient again while copying. Only the row
+pointers are allocated for the filtered CSR when nothing is dropped.
+Column coverage and cancellation checks still protect the original
+interpolation. The transpose is built once from the final transfer.
+
+### First transfer only
+
+The isolated test generated first-level transfers six times per process
+on CPU 3 with one thread, fresh coarsening and spectral estimation each
+time. The first invocation was excluded for each launch. Columns show
+medians over ten observations per mode in ABBA order. P and R nonzero
+counts and weighted value checksums matched. CPU seconds are process
+time. First-level removal counts exclude coarser levels.
+
+| Matrix | Removed P entries | CPU s A / B | Elapsed s A / B |
+|---|---:|---:|---:|
+| cfd1 | 15451 | 0.15470 / 0.14684 | 0.15471 / 0.14695 |
+| cfd2 | 34385 | 0.19774 / 0.17219 | 0.19774 / 0.17219 |
+| parabolic_fem | 0 | 0.23278 / 0.21374 | 0.23293 / 0.21394 |
+
+### Two complete solves per launch
+
+The revised comparison used CPU 3 and the same FP64 pilot, ILU, V-cycle,
+coarse size 500, all-ones second load and ABBA means as the cycle
+experiments. Build tests/pressure_tune.cpp with the old and new headers
+and pass `--drop-1pct`. For the original measurement the equivalent
+one-candidate driver set the drop parameter directly. Only the filter
+changed between modes. Input and pilot RHS generation are excluded.
+
+| Matrix | Steps | Setup s A / B | Calibration s A / B | Total s A / B | Worst second residual | Winners |
+|---|---:|---:|---:|---:|---:|---|
+| parabolic_fem | 13 | 1.4771 / 0.9533 | 3.5168 / 2.4431 | 4.7530 / 3.6026 | 4.51349e-09 | 0000 |
+| cfd1 | 87 | 0.7260 / 0.5494 | 5.2023 / 4.0526 | 11.3045 / 9.1864 | 9.33596e-09 | 0000 |
+| cfd2 | 149 | 1.9930 / 2.0144 | 14.5859 / 14.9994 | 63.9704 / 57.8516 | 9.83277e-09 | 0000 |
+
+Both trials matched their controls for pilot steps, removed entries,
+transfer size and reported second residual. The revised path removed
+15462 entries on cfd1, 34399 on cfd2 and none on parabolic_fem
+across all levels. On cfd2 the revised total fell while the setup
+mean rose slightly. Savings after calibration cannot be attributed
+to filtering from these samples. The first-transfer test independently
+showed a CPU time reduction on each matrix.
+
+The unit test compares FP32 and FP64 CSR offsets, columns and values
+with the generic drop routine at thresholds 0, 0.01, 0.25 and 0.5 on
+a 257-row problem. The separate 1024-row test checks row sums and the
+transpose. The performance claim is limited to running the same
+filter more efficiently. Aggressive dropping can still cost iterations.
+The default threshold and candidate list are unchanged.

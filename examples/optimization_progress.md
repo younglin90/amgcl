@@ -8,10 +8,10 @@ does not count as a pass.
 ## Remaining work by primary dependency
 
 Each open priority appears once, under its main pending check.
-Twenty-three tasks have verified coverage below. Three cover measurement
+Twenty-four tasks have verified coverage below. Three cover measurement
 and regression detection. Two cover the Schwarz implementations on
 the tested transport grids. Two cover MPI reordering on the tested
-single host. Four cover pressure tuning on the tested CPU matrices.
+single host. Five cover pressure tuning on the tested CPU matrices.
 Three cover CPU batch products, residual norms and Jacobi sweeps.
 Two cover triangular scheduling and serial dispatch.
 One covers MPI rank sensitivity on the tested cfd1 splits.
@@ -28,7 +28,7 @@ neither a count of running jobs nor a certification of completion.
 |---|---:|---|---|
 | Physical hardware | 15 | 11, 29, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 59 | Run on physical GPUs, a visible NUMA topology or multiple hosts as applicable. |
 | Production data | 5 | 53, 54, 55, 56, 57 | Check real transient loads and updates against the manufactured tests. |
-| Regression or no gain | 7 | 3, 9, 12, 22, 25, 32, 39 | Improve or reject the candidate that lost time or iterations, or failed to reduce total time. |
+| Regression or no gain | 6 | 3, 9, 12, 25, 32, 39 | Improve or reject the candidate that lost time or iterations, or failed to reduce total time. |
 | Policy refinement | 3 | 10, 19, 27 | Select the policy and include its selection cost in the comparison. |
 | Timing unresolved | 7 | 4, 5, 18, 34, 35, 40, 58 | Repeat matched timing where noise or workload sensitivity obscured the result. |
 
@@ -54,15 +54,15 @@ neither a count of running jobs nor a certification of completion.
 | 16 | Overlapping Schwarz | Verified | Direct subdomain CSR assembly. Full overlap retained all iteration counts against d880c20. Restricted corrections took six steps on both grids at 1/2/4/8 ranks. Summed corrections and zero-width owners checked. See mpi_transport.md. |
 | 17 | Selective overlap | Verified | Asymmetric selection matched the Thomas reference. Selective setup and total medians decreased on all 12 tested selective combinations versus d880c20 after repeats. The overlap threshold remains an explicit choice. See mpi_transport.md. |
 | 18 | Adaptive pivot repair | In progress | Fixed-count retry restored five cfd2 conditions. The other 13 matched in iterations. Opt-in exact zero recovery restored six blocked CPU cases. 168 real CPU runs and 12 real MPI solves preserved convergence. Four-thread cfd1 median block ratio 1.0655 for retry. Schedule reuse and prefix skipping trial 1.0405 against retry. A further 72-solve early termination trial lost time on four-thread cfd2 CG. See pressure_retry_trials.md. |
-| 19 | Coarse correction | In progress | Matched V, limited W and K pilots on three large pressure matrices. Independent calibration of correction accuracy remains open. See pressure_tuner.md. |
+| 19 | Coarse correction | In progress | Matched V, limited W and K pilots on three large pressure matrices. A 64-solve correction tolerance trial had opposite mean and median changes on cfd2. Withheld. See pressure_tuner.md. |
 | 20 | Coarse solver selection | Verified | Opt-in elimination of equivalent direct thresholds preserved candidate steps and reduced mean total at 1/4 threads. Separate direct vs smoother checks passed on the same three matrices at one thread. See pressure_tuner.md. |
 | 21 | Operator complexity | Verified | Tested equality and rejection at the complexity cap. Sharing repeated rejections reduced median time by 44.9–64.8% on three matrices at 1/4 threads. See pressure_tuner.md. |
-| 22 | Interpolation sparsification | In progress | Interpolation row sums, R=P transpose and coarse coverage checked. Dropping hurt cfd1 iterations. |
+| 22 | Interpolation sparsification | Verified | FP32/64 reference checks and row sums passed. At the same 1% threshold revised filtering matched steps and lowered first-transfer CPU time and mean total on three one-thread matrices. Aggressive dropping can hurt convergence. See pressure_tuner.md. |
 | 23 | Adaptive smoothing | Verified | Both policies matched pilot steps with and without hierarchy reuse at 1/4 threads. Calibration fell in all six cases. Total was variable on four-thread cfd2. See pressure_tuner.md for the same-binary control. |
 | 24 | Cycle choice | Verified | Opt-in setup sharing across V, limited W and K. All 96 solves passed, pilot steps matched and mean total fell on three matrices at 1/4 threads. One-thread cfd1 calibration rose 3.5%. See pressure_tuner.md. |
 | 25 | Graph partitioning | In progress | Opt-in BFS and candidate comparison. METIS reduced cfd1 off-rank entries by 72% at eight ranks with five fewer iterations. Timing did not improve. See optimization_benchmarks.md. |
 | 26 | Distributed reordering | Verified | Exact local and remote CSR comparison at 1/2/3/4/8/9 ranks where a move applies. Fixed-layout sparse total down 9.9–12.4% at 2/4/8 ranks on parabolic_fem. See mpi_frontier.md. |
-| 27 | Dynamic repartitioning | In progress | Migration charge rejected a cfd2 move that missed tolerance at 300 steps. Calibrating the charge for changing loads remains open. See mpi_frontier.md. |
+| 27 | Dynamic repartitioning | In progress | Migration charge rejected a cfd2 move that missed tolerance at 300 steps. A migration bound passed 80 solves but never pruned at unit cost. Mixed total times, trial withheld. Calibrating the charge for changing loads remains open. See mpi_frontier.md. |
 | 28 | Communication volume objective | Verified | On parabolic_fem the eight-rank halo fell from 1816378 to 8471, steps from 17 to 12 and total from 2.061 to 0.818 s. All three distributed sizes improved on this guest. Forced low-cut search remains experimental under 27. |
 | 29 | NUMA placement | In progress | Strict rank-local placement planner tested with a synthetic map and live MPI. See mpi_host_controls.md. Hardware binding unverified. |
 | 30 | Cache-aware ordering | Verified | Optional minimum locality saving. In 72 solves, the 25% filter avoided iteration increases on cfd1 and cfd2 and preserved the parabolic_fem gain. Median totals below unrestricted ordering at 1/4 threads. No default change or claim against skipping search. See pressure_cache.md. |

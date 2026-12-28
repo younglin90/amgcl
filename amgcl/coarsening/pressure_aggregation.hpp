@@ -37,38 +37,70 @@ struct pressure_aggregation : smoothed_aggregation<Backend> {
     template<class Matrix>
     std::tuple<std::shared_ptr<Matrix>, std::shared_ptr<Matrix>>
     transfer_operators(const Matrix &A) {
-        auto pair = base::transfer_operators(A);
-        auto &P = std::get<0>(pair);
+        auto P = base::prolongation(A);
         if (tol && P->nnz) {
             // Lump removed values into the largest coefficient of each row.
-            std::vector<ptrdiff_t> anchor(P->nrows, -1);
-            for (size_t i = 0; i < P->nrows; ++i) {
-                double peak = 0;
-                for (auto j = P->ptr[i]; j < P->ptr[i+1]; ++j)
-                    if (std::abs(P->val[j]) > peak) {
-                        peak = std::abs(P->val[j]);
+            using value_type = typename Backend::value_type;
+            const ptrdiff_t n = P->nrows;
+            auto Q = std::make_shared<Matrix>();
+            Q->set_size(n, P->ncols, true);
+            std::vector<ptrdiff_t> anchor(n, -1);
+            std::vector<value_type> eps(n);
+#pragma omp parallel for
+            for (ptrdiff_t i = 0; i < n; ++i) {
+                value_type peak = 0;
+                const auto begin = P->ptr[i], end = P->ptr[i+1];
+                for (auto j = begin; j < end; ++j) {
+                    const auto a = std::abs(P->val[j]);
+                    if (a > peak) {
+                        peak = a;
                         anchor[i] = P->col[j];
                     }
-            }
-            auto Q = detail::drop_small(*P, tol,
-                [&](ptrdiff_t i, ptrdiff_t j) { return anchor[i] == j; }, true);
-            // Reject cancellation of an anchor or loss of a coarse column.
-            std::vector<bool> present(P->ncols, false);
-            bool valid = Q->nnz < P->nnz;
-            for (size_t i = 0; valid && i < Q->nrows; ++i)
-                for (auto j = Q->ptr[i]; j < Q->ptr[i+1]; ++j) {
-                    valid = valid && std::isfinite(Q->val[j]) &&
-                        (Q->col[j] != anchor[i] || Q->val[j] != 0);
-                    if (Q->val[j] != 0) present[Q->col[j]] = true;
                 }
-            if (valid && std::find(present.begin(), present.end(), false) == present.end()) {
-                if (trace) trace->dropped += P->nnz - Q->nnz;
-                P.swap(Q);
-                std::get<1>(pair) = transpose(*P);
+                eps[i] = tol * peak;
+                ptrdiff_t count = 0;
+                for (auto j = begin; j < end; ++j)
+                    if (P->col[j] == anchor[i] || !(std::abs(P->val[j]) < eps[i]))
+                        ++count;
+                Q->ptr[i+1] = count;
+            }
+            const auto kept = Q->scan_row_sizes();
+            if (kept < P->nnz) {
+                Q->set_nonzeros(kept);
+#pragma omp parallel for
+                for (ptrdiff_t i = 0; i < n; ++i) {
+                    ptrdiff_t dst = Q->ptr[i], main = -1;
+                    value_type removed = 0;
+                    for (auto j = P->ptr[i]; j < P->ptr[i+1]; ++j) {
+                        const auto c = P->col[j];
+                        const auto v = P->val[j];
+                        if (c == anchor[i] || !(std::abs(v) < eps[i])) {
+                            if (c == anchor[i]) main = dst;
+                            Q->col[dst] = c;
+                            Q->val[dst++] = v;
+                        } else {
+                            removed += v;
+                        }
+                    }
+                    if (main >= 0) Q->val[main] += removed;
+                }
+                // Reject cancellation of an anchor or loss of a coarse column.
+                std::vector<bool> present(P->ncols, false);
+                bool valid = Q->nnz < P->nnz;
+                for (size_t i = 0; valid && i < Q->nrows; ++i)
+                    for (auto j = Q->ptr[i]; j < Q->ptr[i+1]; ++j) {
+                        valid = valid && std::isfinite(Q->val[j]) &&
+                            (Q->col[j] != anchor[i] || Q->val[j] != 0);
+                        if (Q->val[j] != 0) present[Q->col[j]] = true;
+                    }
+                if (valid && std::find(present.begin(), present.end(), false) == present.end()) {
+                    if (trace) trace->dropped += P->nnz - Q->nnz;
+                    P.swap(Q);
+                }
             }
         }
-        if (trace) trace->transfer_nnz += P->nnz + std::get<1>(pair)->nnz;
-        return pair;
+        if (trace) trace->transfer_nnz += 2 * P->nnz;
+        return std::make_tuple(P, transpose(*P));
     }
 
     using base::coarse_operator;
