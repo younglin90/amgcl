@@ -22,6 +22,22 @@
 #include <limits>
 #include <amgcl/io/mm.hpp>
 
+#ifdef AMGCL_BENCH_ADAPTIVE_INTERFACE
+// Hold partitioning and AMG type fixed across paired measurements.
+template<class B>
+struct interface_trial : amgcl::mpi::relaxation::spd_ilu0<B> {
+    using base = amgcl::mpi::relaxation::spd_ilu0<B>;
+    struct params : base::params {
+        bool adaptive_interface = false;
+    };
+    interface_trial(const amgcl::mpi::distributed_matrix<B> &A, const params &p,
+            const typename B::params &bp)
+        : base(p.adaptive_interface ?
+                base(amgcl::mpi::relaxation::adaptive_spd_ilu0<B>(A,p,bp)) :
+                base(A,p,bp)) {}
+};
+#endif
+
 int main(int argc, char **argv) {
     namespace mpi = amgcl::mpi;
     namespace be = amgcl::backend;
@@ -32,6 +48,8 @@ int main(int argc, char **argv) {
     typedef mpi::amg<B,mpi::coarsening::smoothed_aggregation<B>,mpi::relaxation::scaled_spd_ilu0<B,82>> AMG;
 #elif defined(AMGCL_BENCH_DISTRIBUTED_DAMPING)
     typedef mpi::amg<B,mpi::coarsening::smoothed_aggregation<B>,mpi::relaxation::distributed_spd_ilu0<B>> AMG;
+#elif defined(AMGCL_BENCH_ADAPTIVE_INTERFACE)
+    typedef mpi::amg<B,mpi::coarsening::smoothed_aggregation<B>,interface_trial<B>> AMG;
 #else
     typedef mpi::amg<B,mpi::coarsening::smoothed_aggregation<B>,mpi::relaxation::spd_ilu0<B>> AMG;
 #endif
@@ -49,7 +67,12 @@ int main(int argc, char **argv) {
 #else
     const bool damping = false;
 #endif
-    const bool paired = damping || transfer || (argc==5 && std::string(argv[4])=="paired");
+#ifdef AMGCL_BENCH_ADAPTIVE_INTERFACE
+    const bool margin = argc==5 && std::string(argv[4])=="margin";
+#else
+    const bool margin = false;
+#endif
+    const bool paired = margin || damping || transfer || (argc==5 && std::string(argv[4])=="paired");
 #ifdef AMGCL_REFERENCE_ILU
     if (paired) return 2;
 #endif
@@ -74,7 +97,7 @@ int main(int argc, char **argv) {
 
         // In paired mode use ABBA to reduce sensitivity to host drift.
         // Reverse every other block for the distributed probe comparison.
-        const bool reverse = damping && (run/4)%2;
+        const bool reverse = (damping || margin) && (run/4)%2;
         const bool use_policy = !paired || ((run%4==1 || run%4==2) != reverse);
         MPI_Barrier(comm);
         const auto cpu_start = paired ? std::clock() : std::clock_t();
@@ -116,7 +139,7 @@ int main(int argc, char **argv) {
         AMG::params p;
         p.coarse_enough=500;
 #ifndef AMGCL_REFERENCE_ILU
-        if ((damping || transfer || use_policy) && std::atoi(argv[2]))
+        if ((margin || damping || transfer || use_policy) && std::atoi(argv[2]))
             p.repart = AMG::params::repart_params::pressure(comm.size, !order.empty());
 #ifdef AMGCL_MPI_SPLIT_LEADERS
         p.repart.target_rows=2048;
@@ -130,6 +153,9 @@ int main(int argc, char **argv) {
 #endif
 #ifdef AMGCL_BENCH_DISTRIBUTED_DAMPING
         p.relax.short_power=damping && use_policy;
+#endif
+#ifdef AMGCL_BENCH_ADAPTIVE_INTERFACE
+        p.relax.adaptive_interface=margin && use_policy;
 #endif
         AMG P(comm,std::tie(rows,offsets,c,v),p);
         double setup=MPI_Wtime()-start;

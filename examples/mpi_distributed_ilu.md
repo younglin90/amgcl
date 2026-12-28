@@ -223,3 +223,103 @@ The distributed unit test passed at 1, 2, 3, 4, 8 and 9 ranks with
 one thread each and at 2x2, 4x2 and 2x4 ranks by threads. For the
 two-row weak coupling of 0.1 with local setting 0.7, both FP32 and
 FP64 shortened nine steps to five while keeping a unit multiplier.
+
+## Automatic interface damping for local ILU
+
+Use `amgcl::mpi::relaxation::adaptive_spd_ilu0<B>` from
+`amgcl/mpi/relaxation/ilu0.hpp` as the AMG relaxation type. This opt-in
+variant uses the local power probes. It needs no distributed power sweep.
+Use the same type on all ranks. The ordinary, scaled and distributed
+smoothers retain their existing policies.
+
+On each distributed level the existing 0.8 multiplier is applied when
+both of the following conditions hold.
+
+* At least one block has damping below 0.8, or an adaptive local probe
+  reduced the requested damping to a value in [0.8, 1). An explicit
+  cap in this interval alone does not trigger the margin.
+* Remote entries exceed 3% of all entries for two ranks or 2% otherwise.
+
+On multi-rank levels a single MPI sum collects the number of failed
+setups, number of blocks triggering the margin and total remote entries.
+The first trial used a second collective on marginal levels. On two-rank
+cfd2 it left all 141 iterations unchanged but the total median was 1.9%
+higher over 16 runs per arm. That timing alone does not isolate the cost
+of a collective. The final variant avoids this additional synchronization.
+PMPI counted one reduction per adaptive constructor in the four-rank
+connected and disconnected marginal tests. No solve collectives are
+added. A setup failure on one rank was detected by all participants.
+A positive damping_iters with adaptive_damping disabled preserves
+the original nonadaptive behavior. The multiplier stays fixed through
+the solve. Like the local estimator, this heuristic cannot certify SPD.
+
+On cfd2 with four ranks the finest level had 72,156 remote entries
+(2.337%) and minimum local damping 0.805724. The old 0.8 trigger missed
+the interface correction. After four pipeline steps even the explicit
+restart gave a negative preconditioned residual product (-0.394195).
+The four-rank pipeline sweep succeeded at 0.75, 0.80 and 0.85 (186,
+180 and 175 iterations) and failed at 0.90. We retained the existing
+0.80 margin. No breakdown or convergence test was relaxed.
+
+### Matched FP64 measurements
+
+Reference 4d6e4f1, GCC -O2, Open MPI on one host, one pinned thread per
+rank. Use the matrix assembly, pressure ordering and coarse repartition
+of tests/mpi_pressure_modes.cpp with mode 1 and the original interpolation
+in both arms. Alternate spd_ilu0 and adaptive_spd_ilu0 in ABBA then BAAB
+order in the same executable. Use ordinary CG with a 300-step cap and
+recompute the relative residual independently. Times in seconds are
+medians. Setup includes the partition and total includes setup and solve.
+Steal is the maximum recorded across assigned CPUs and trials.
+
+| Matrix | Ranks | Runs each | Remote entries | Steps old / new | Max residual old / new | Setup old / new | Total old / new | Change | Steal |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| cfd1 | 1 | 12 | 0 | 76 / 76 | 7.862e-09 / 7.862e-09 | 0.2888 / 0.2998 | 1.3860 / 1.3519 | -2.5% | 15.3% |
+| cfd1 | 2 | 4 | 42736 | 83 / 83 | 9.463e-09 / 9.463e-09 | 0.1804 / 0.1727 | 0.8633 / 0.8200 | -5.0% | 5.8% |
+| cfd1 | 4 | 16 | 90804 | 92 / 92 | 9.826e-09 / 9.826e-09 | 0.1798 / 0.1775 | 0.7383 / 0.7620 | +3.2% | 2.7% |
+| cfd1 | 8 | 16 | 195610 | 94 / 94 | 9.313e-09 / 9.313e-09 | 0.1258 / 0.1189 | 0.4445 / 0.4308 | -3.1% | 7.5% |
+| cfd2 | 1 | 4 | 0 | 182 / 182 | 9.951e-09 / 9.951e-09 | 0.5249 / 0.5586 | 4.9987 / 4.9000 | -2.0% | 14.6% |
+| cfd2 | 2 | 8 | 21582 | 141 / 141 | 9.882e-09 / 9.882e-09 | 0.3101 / 0.3038 | 2.1900 / 2.1509 | -1.8% | 2.9% |
+| cfd2 | 4 | 8 | 72156 | 221 / 180 | 9.795e-09 / 9.755e-09 | 0.2649 / 0.2203 | 2.2707 / 1.8494 | -18.6% | 2.4% |
+| cfd2 | 8 | 4 | 155394 | 198 / 198 | 9.876e-09 / 9.876e-09 | 0.1424 / 0.1479 | 1.3212 / 1.1403 | -13.7% | 5.2% |
+| parabolic_fem | 1 | 12 | 0 | 14 / 14 | 3.043e-09 / 3.043e-09 | 0.7022 / 0.7015 | 1.2788 / 1.2741 | -0.4% | 18.2% |
+| parabolic_fem | 2 | 4 | 2050 | 10 / 10 | 5.178e-09 / 5.178e-09 | 0.3554 / 0.3499 | 0.6942 / 0.6650 | -4.2% | 1.7% |
+| parabolic_fem | 4 | 20 | 6152 | 11 / 11 | 5.415e-09 / 5.415e-09 | 0.2144 / 0.2217 | 0.4130 / 0.4119 | -0.3% | 5.7% |
+| parabolic_fem | 8 | 20 | 13156 | 11 / 11 | 7.464e-09 / 7.464e-09 | 0.1705 / 0.1714 | 0.3288 / 0.3280 | -0.2% | 9.0% |
+
+The original solution was 1 + sin(0.013 i). Only cfd2 on four ranks
+changed iteration counts. For a repeatable comparison build
+tests/mpi_pressure_modes.cpp with -DAMGCL_BENCH_ADAPTIVE_INTERFACE
+and run with arguments `cfd2.mtx 1 8 margin` on four ranks. Column nine
+is zero for the original and one for the adaptive interface. The main comparison
+used this switch throughout. For alternate solutions and pipeline
+tests a local driver selected the same two smoothers at construction.
+
+Two additional manufactured solutions on four-rank cfd2 gave the
+following results with four runs per arm.
+
+| Solution | Steps old / new | Maximum residual old / new | Total seconds old / new |
+|---|---:|---:|---:|
+| cos(0.047 i) + 0.25 sin(0.0017 i) | 222 / 170 | 9.630e-9 / 9.696e-9 | 2.1829 / 1.6912 |
+| 1 + i/n | 233 / 181 | 9.445e-9 / 9.640e-9 | 2.3544 / 1.8695 |
+
+Using pipelined CG with the new smoother on these three loads gave
+180, 170 and 181 steps and total medians of 1.8009, 1.7546 and 1.8490 s
+(four fresh solves each). All recomputed residuals were below 1e-8.
+The original pipeline failed on the first load so there is no paired
+pipeline speed ratio. The other two pipeline loads tested only the new
+smoother. tests/test_mpi_distributed_ilu.cpp also covered FP32 and FP64
+with disconnected and connected blocks, idle ranks, user caps and
+nonadaptive mode on 1, 2, 4 and 8 ranks.
+
+The table includes all 256 primary solves. Single-rank repeats on cfd1
+and parabolic_fem used CPU 4 after initial trials on CPU 0. Another 80
+controls used the adaptive smoother in both positions on cfd1 and
+parabolic_fem at 1, 4 and 8 ranks. Control median changes ranged from
+-5.2% to +5.1%. On four-rank cfd1 the primary median rose 3.2%. The
+first round rose 8.8%, the additional 12 runs per arm fell 0.4% and
+the identical-code control rose 5.1%. Timing there remains unresolved.
+Only four-rank cfd2 showed a repeatable iteration reduction and lower
+total time on all three loads. No speed claim is made for unchanged
+iteration counts, including the large single-round drop on eight-rank
+cfd2. The new smoother is optional and does not alter default selection.

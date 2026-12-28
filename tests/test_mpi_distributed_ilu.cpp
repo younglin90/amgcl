@@ -115,6 +115,55 @@ void sparse_interface(mpi::communicator comm, ptrdiff_t width, T weight) {
         << quick.multiplier << std::endl;
 }
 
+// The first rank drops a fill edge between two leaves. Its antisymmetric
+// leaf mode has eigenvalue 1/(1-w*w) after local preconditioning.
+template<class T>
+void interface_margin(mpi::communicator comm, bool connected) {
+    using B = amgcl::backend::builtin<T>;
+    using S = mpi::relaxation::adaptive_spd_ilu0<B>;
+    using Base = mpi::relaxation::spd_ilu0<B>;
+    const T w = T(0.65);
+    const ptrdiff_t n = !comm.rank ? 3 : comm.rank == 1 ? 1 : 0;
+    const bool edge = connected && comm.size > 1;
+    std::vector<ptrdiff_t> ptr{0}, col;
+    std::vector<T> val;
+    if (!comm.rank) {
+        ptr = {0,3,5,7};
+        col = {0,1,2, 0,1, 0,2};
+        val = {1,w,w, w,1, w,1};
+        if (edge) { col.push_back(3); val.push_back(T(-0.1)); ++ptr.back(); }
+    } else if (comm.rank == 1) {
+        if (edge) { col.push_back(2); val.push_back(T(-0.1)); }
+        col.push_back(3);
+        val.push_back(1);
+        ptr.push_back(col.size());
+    }
+    mpi::distributed_matrix<B> A(comm, std::tie(n,ptr,col,val));
+    auto p = S::defaults();
+    Base ref(A,p);
+    S test(A,p);
+    const T d = ref.local->prm.damping;
+    comm.check(comm.rank || (d > T(0.8) && d < T(1)), "expected a marginal mode");
+    comm.check(std::abs(test.local->prm.damping - d * (edge ? T(0.8) : T(1))) < 1e-6,
+            "wrong collective interface damping");
+    p.damping = T(0.82);
+    S capped(A,p);
+    comm.check(capped.local->prm.damping == p.damping, "cap alone triggered damping");
+    p.damping = 1;
+    p.adaptive_damping = false;
+    S fixed(A,p);
+    Base control(A,p);
+    comm.check(fixed.local->prm.damping == control.local->prm.damping,
+            "nonadaptive damping changed");
+    if (connected) {
+        if (!comm.rank) p.damping_iters = -1;
+        bool failed = false;
+        try { S invalid(A,p); }
+        catch (const std::runtime_error&) { failed = true; }
+        comm.check(failed, "a local setup error did not propagate");
+    }
+}
+
 int main(int argc, char **argv) {
     mpi::init init(&argc,&argv);
     mpi::communicator comm(MPI_COMM_WORLD);
@@ -123,6 +172,10 @@ int main(int argc, char **argv) {
         sparse_interface<float>(comm,1,0.1f);
         for (int n : {64,128,256,512,1024,2048,4096,8192})
             sparse_interface<double>(comm,n,0.99);
+    }
+    for (bool connected : {false, true}) {
+        interface_margin<float>(comm, connected);
+        interface_margin<double>(comm, connected);
     }
     probe<float>(comm, 0.01f);
     probe<float>(comm, 0.99f);

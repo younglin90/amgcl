@@ -8,7 +8,7 @@ does not count as a pass.
 ## Remaining work by primary dependency
 
 Each open priority appears once, under its main pending check.
-Eighteen tasks have verified coverage below. Three cover measurement
+Nineteen tasks have verified coverage below. Three cover measurement
 and regression detection. Two cover the Schwarz implementations on
 the tested transport grids. Two cover MPI reordering on the tested
 single host. Two cover pressure tuning on the tested CPU matrices.
@@ -16,6 +16,7 @@ Three cover CPU batch products, residual norms and Jacobi sweeps.
 Two cover triangular scheduling and serial dispatch.
 One covers MPI rank sensitivity on the tested cfd1 splits.
 One covers distributed spectral estimation on the tested pressure systems.
+One covers adaptive interface damping on the tested pressure splits.
 Two cover pipelined CG and collective fusion on the tested MPI layouts.
 A row can have additional dependencies
 in the evidence table. These counts are
@@ -26,7 +27,7 @@ neither a count of running jobs nor a certification of completion.
 | Physical hardware | 15 | 11, 29, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 59 | Run on physical GPUs, a visible NUMA topology or multiple hosts as applicable. |
 | Production data | 5 | 53, 54, 55, 56, 57 | Check real transient loads and updates against the manufactured tests. |
 | Regression or no gain | 9 | 3, 8, 9, 12, 22, 25, 30, 32, 39 | Improve or reject the candidate that lost time or iterations, or failed to reduce total time. |
-| Policy refinement | 6 | 10, 15, 19, 20, 24, 27 | Select the policy and include its selection cost in the comparison. |
+| Policy refinement | 5 | 10, 19, 20, 24, 27 | Select the policy and include its selection cost in the comparison. |
 | Timing unresolved | 7 | 4, 5, 18, 34, 35, 40, 58 | Repeat matched timing where noise or workload sensitivity obscured the result. |
 
 ## Evidence by priority
@@ -39,7 +40,7 @@ neither a count of running jobs nor a certification of completion.
 | 4 | Halo packing and message aggregation | In progress | Optional direct builtin receive. Point-to-point and neighbor tests passed. Mixed timings, default unchanged. |
 | 5 | Wait and synchronization reduction | In progress | PMPI profiles show heavy wait at 4/8 ranks. Adaptive wait reduced observed cfd1 and cfd2 medians at eight ranks. High interference and a negative control prevent attribution. Trial withheld. |
 | 6 | Global reduction fusion | Verified | Pipelined CG startup and local updates fused. PMPI blocking reductions fell from 4 to 3 per multi-rank solve and from 2 to 0 on one rank. 480 timed grid solves. See mpi_pipeline.md. |
-| 7 | Pipelined CG | Verified | Ratio-guided terminal wait. 440 one-shot and 160 reused solves matched steps and displayed residuals. At eight ranks total medians fell 10.9%, 3.6% and 6.0%. The cfd2 four-rank local preconditioner failed in both versions and required distributed damping. Small timing differences remain unresolved. See mpi_pipeline.md. |
+| 7 | Pipelined CG | Verified | Ratio-guided terminal wait. 440 one-shot and 160 reused solves matched steps and displayed residuals. At eight ranks total medians fell 10.9%, 3.6% and 6.0%. The cfd2 four-rank local preconditioner failed in both versions. Distributed damping and the later adaptive interface option under 15 recovered convergence. Small timing differences remain unresolved. See mpi_pipeline.md. |
 | 8 | Pipelined BiCGStab | In progress | 1M transport 24 iterations on 1/2/4/8. Four-rank regression. See mpi_transport.md. |
 | 9 | Active coarse communicators | In progress | Three CFD matrices in ABBA order. Two slowdowns at eight ranks. See optimization_benchmarks.md. |
 | 10 | Cost-aware rank merging | In progress | Opt-in message and value cost model. A two-leader cfd1 trial reduced waiting on ranks with no coarse rows. Automatic selection remains open. See optimization_benchmarks.md. |
@@ -47,7 +48,7 @@ neither a count of running jobs nor a certification of completion.
 | 12 | Weighted load balancing | In progress | METIS weighted by rows and nonzeros, nine pressure configurations. Seven observed total times increased. Default unchanged. |
 | 13 | Rank sensitivity of convergence | Verified | Opt-in pressure interpolation on a single host. With the original cfd1 load, 2/4/8 ranks changed from 83/92/94 to 83/83/85 steps. Four and eight ranks took 9.8% and 5.8% less total time. No iteration increases across 404 guarded solves. No speed claim for unchanged weights or the second trigonometric load at eight ranks. See optimization_benchmarks.md. |
 | 14 | Distributed spectral estimation | Verified | Optional short_power for distributed_spd_ilu0. Guarded growth check preserved the late-mode tests and avoided iteration increases in 424 solves. Primary cfd1 at 2/4/8 ranks used 83/92/94 vs 89/96/99 steps. Placement sensitivity and single-rank control in mpi_distributed_ilu.md. |
-| 15 | Adaptive damping | In progress | A 12-point follow-up on two coarse leaders found 0.82 preserved 92 cfd1 iterations. Optional scaled_spd_ilu0 tested on five inputs. Default remains 0.80. Automatic selection still open. |
+| 15 | Adaptive damping | Verified | Opt-in adaptive_spd_ilu0. Four-rank cfd2 CG fell from 221 to 180 steps and total time fell 18.6%. Pipelined CG now converges there. Three loads, 364 solves including controls. Four-rank cfd1 timing unresolved. See mpi_distributed_ilu.md. |
 | 16 | Overlapping Schwarz | Verified | Direct subdomain CSR assembly. Full overlap retained all iteration counts against d880c20. Restricted corrections took six steps on both grids at 1/2/4/8 ranks. Summed corrections and zero-width owners checked. See mpi_transport.md. |
 | 17 | Selective overlap | Verified | Asymmetric selection matched the Thomas reference. Selective setup and total medians decreased on all 12 tested selective combinations versus d880c20 after repeats. The overlap threshold remains an explicit choice. See mpi_transport.md. |
 | 18 | Adaptive pivot repair | In progress | Fixed-count retry restored five cfd2 conditions. The other 13 matched in iterations. Opt-in exact zero recovery restored six blocked CPU cases. 168 real CPU runs and 12 real MPI solves preserved convergence. Four-thread cfd1 median block ratio 1.0655 for retry. Schedule reuse and prefix skipping trial 1.0405 against retry. Both timing comparisons remain unfavorable. |
