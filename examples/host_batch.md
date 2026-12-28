@@ -338,3 +338,94 @@ per case, C reduced median smoothing time by 3.4–34.2% and manufactured
 solve time by 11.3–30.2%. This compares the combination of team reuse
 and saved matrix products with a kernel that already reused teams.
 Team reuse by itself did not consistently beat separate calls.
+
+## Synchronization cost in triangular solves
+
+The optional sixth constructor argument of host_batch<K>::triangular
+sets a minimum average work per worker per dependency level. Its default
+of zero retains the previous level selection test. Work in each direction
+is K times the sum of rows and strict nonzeros. Both directions must
+pass. When the forward schedule already fails, the backward schedule is
+no longer built. Independent residue strips do not have per-level
+barriers and bypass this additional threshold.
+
+    using Batch = amgcl::backend::host_batch<8>;
+    Batch::triangular factors(L, U, inverse_diagonal, 32768, true, 32768);
+    x = b;
+    factors.solve(x);
+
+A separate experiment read b directly during the forward solve.
+On parabolic_fem it was 18.9% slower with one worker and eight RHS
+after twelve samples per implementation. That change was withheld.
+Both measured versions below copy b into x and use the existing
+in-place kernels.
+
+### Factor systems from pressure matrices
+
+Compile tests/host_triangular.cpp with GCC -O3 -march=native -fopenmp
+-std=c++17 -DNDEBUG -DAMGCL_NO_BOOST and pass the original matrix path.
+The driver compares a copy followed by the existing in-place solve
+with the same operations using a threshold of 32768. For the revision
+comparison we compiled the original host_batch class from 93e1179
+under a separate name in the same driver. The run order was ABBA BAAB.
+Threads were pinned to consecutive virtual CPUs with passive waiting.
+
+Let D be the diagonal of A. The lower factor is I plus the strict lower
+part of A scaled on the right by inverse D. The upper factor is D plus
+the strict upper part. Each trial constructs a known right-hand side
+from this product and checks the relative residual of the product
+for every lane after eight applications. Each output also matched
+the reference solve to absolute tolerance 1e-12. Times include
+validation, schedule setup and all eight solves. Building the factors,
+forming the RHS and independently checking the result are excluded.
+This measures symmetric Gauss-Seidel factor solves, not convergence
+of a Krylov solver for the original A.
+
+At four and eight workers the lower and upper schedules each had
+4340 levels on cfd1, 4357 on cfd2 and seven on parabolic_fem.
+For cfd1 at eight workers, the scalar work per worker per level was
+27.35. Multiplying by eight lanes raised this to 218.8, just above
+the previous heuristic of 200. Taking this path incurred 8680 team
+barriers per solve. The optional 32768 threshold avoids these barriers
+on both cfd systems and keeps the parallel schedule on parabolic_fem
+where even a single lane provides 37504 work units per worker per
+level at eight workers.
+
+The old / new columns give medians in milliseconds. We repeated all
+unchanged team sizes twice, including cases where the team was
+already serial. In particular the first four samples showed 11.5%
+higher total time on cfd1 for one lane at eight requested threads
+and 21.2% on parabolic_fem at the same settings. All observations
+are included. The single-worker runs never enter schedule selection.
+Their timing variation should not be attributed to this threshold.
+
+| Matrix | Requested | RHS | Actual workers | Samples/version | Worst relative residual | Setup ms | Total ms | Change |
+|---|---:|---:|---|---:|---:|---|---|---:|
+| cfd1 | 1 | 1 | 1 / 1 | 12 | 2.42e-16 | 1.64 / 1.57 | 16.64 / 17.04 | +2.4% |
+| cfd1 | 1 | 8 | 1 / 1 | 12 | 2.05e-16 | 1.66 / 1.54 | 39.86 / 41.71 | +4.7% |
+| cfd1 | 4 | 1 | 1 / 1 | 12 | 2.42e-16 | 5.02 / 3.25 | 21.64 / 18.02 | -16.7% |
+| cfd1 | 4 | 8 | 4 / 1 | 4 | 2.05e-16 | 5.68 / 3.30 | 1555.34 / 28.16 | -98.2% |
+| cfd1 | 8 | 1 | 1 / 1 | 12 | 2.42e-16 | 5.92 / 4.33 | 22.22 / 21.57 | -2.9% |
+| cfd1 | 8 | 8 | 8 / 1 | 4 | 2.05e-16 | 6.62 / 3.28 | 5671.52 / 30.89 | -99.5% |
+| cfd2 | 1 | 1 | 1 / 1 | 12 | 1.95e-16 | 2.37 / 2.51 | 35.18 / 30.99 | -11.9% |
+| cfd2 | 1 | 8 | 1 / 1 | 12 | 1.98e-16 | 2.27 / 2.78 | 80.21 / 78.51 | -2.1% |
+| cfd2 | 4 | 1 | 1 / 1 | 12 | 1.95e-16 | 11.02 / 5.88 | 40.19 / 33.63 | -16.3% |
+| cfd2 | 4 | 8 | 4 / 1 | 4 | 1.98e-16 | 12.63 / 5.80 | 1698.19 / 57.54 | -96.6% |
+| cfd2 | 8 | 1 | 1 / 1 | 12 | 1.95e-16 | 10.79 / 4.80 | 37.14 / 30.95 | -16.7% |
+| cfd2 | 8 | 8 | 8 / 1 | 4 | 1.98e-16 | 9.92 / 4.68 | 3067.72 / 50.38 | -98.4% |
+| parabolic_fem | 1 | 1 | 1 / 1 | 12 | 1.56e-16 | 2.83 / 2.87 | 47.33 / 50.92 | +7.6% |
+| parabolic_fem | 1 | 8 | 1 / 1 | 12 | 1.48e-16 | 2.72 / 2.52 | 194.07 / 211.10 | +8.8% |
+| parabolic_fem | 4 | 1 | 4 / 4 | 12 | 1.56e-16 | 25.86 / 24.47 | 80.32 / 80.92 | +0.7% |
+| parabolic_fem | 4 | 8 | 4 / 4 | 12 | 1.48e-16 | 26.70 / 25.42 | 209.27 / 214.01 | +2.3% |
+| parabolic_fem | 8 | 1 | 8 / 8 | 12 | 1.56e-16 | 26.09 / 27.52 | 103.29 / 81.66 | -20.9% |
+| parabolic_fem | 8 | 8 | 8 / 8 | 12 | 1.48e-16 | 26.95 / 24.08 | 203.09 / 184.05 | -9.4% |
+
+The four changed team sizes reduced total time by 96.6–99.5%.
+At four or eight requested workers the scalar cfd cases selected
+serial execution in both versions but avoided an unused backward
+schedule, reducing setup time. No speedup is claimed for the
+unchanged parallel layouts, which varied from -20.9% to +2.3%.
+The threshold is optional because barrier cost depends on the runtime,
+waiting policy and available CPUs. Fixed and dynamic OpenMP tests at
+1/2/4/8 threads and the serial build also checked a forced serial
+fallback and independent strips with a maximal threshold.

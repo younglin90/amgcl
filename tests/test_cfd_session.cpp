@@ -37,6 +37,20 @@ int main(int argc,char **argv) {
 #ifdef _OPENMP
         check(omp_get_max_threads()==original);
 #endif
+        q.session_rows_per_thread=0;
+        for (size_t cutoff : {2u,3u}) {
+            q.session_serial_below=cutoff;
+            S limited(K,q);
+            check(limited.solve({1,-1},x).converged && std::abs(x[0]-.5)<1e-10);
+            caught=false;
+            try { limited.solve({1,0},x); } catch(const std::runtime_error&) { caught=true; }
+            check(caught);
+            check(limited.set_matrix(K)==S::reused);
+#ifdef _OPENMP
+            check(omp_get_max_threads()==original);
+#endif
+        }
+        q.session_serial_below=0;
         K.val[0]=2; K.val[3]=4; K.val[1]=0.2;
         q.constant_nullspace=false; q.spd=false; q.equilibrate=true;
         q.algorithm=S::flexible; q.shift=1e-6;

@@ -115,7 +115,16 @@ static void triangular(int width) {
 #endif
     solve.solve(x);
     for (size_t i=0;i<x.size();++i) check(std::abs(expected[i]-x[i])<1e-12);
-    S::triangular independent(L,U,d,1,true);
+    S::triangular limited(L,U,d,1,false,(std::numeric_limits<size_t>::max)());
+    check(limited.team_size()==1);
+    x=initial;
+    limited.solve(x);
+    for (size_t i=0;i<x.size();++i) check(std::abs(expected[i]-x[i])<1e-12);
+    S::triangular independent(L,U,d,1,true,(std::numeric_limits<size_t>::max)());
+#ifdef _OPENMP
+    if(width==2048 && omp_get_max_threads()<=4)
+        check(independent.team_size()==omp_get_max_threads());
+#endif
     x=initial;
     independent.solve(x);
     for (size_t i=0;i<x.size();++i) check(std::abs(expected[i]-x[i])<1e-12);

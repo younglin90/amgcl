@@ -8,11 +8,12 @@ does not count as a pass.
 ## Remaining work by primary dependency
 
 Each open priority appears once, under its main pending check.
-Twelve tasks have verified coverage below. Three cover measurement
+Fourteen tasks have verified coverage below. Three cover measurement
 and regression detection. Two cover the Schwarz implementations on
 the tested transport grids. Two cover MPI reordering on the tested
 single host. Two cover pressure tuning on the tested CPU matrices.
 Three cover CPU batch products, residual norms and Jacobi sweeps.
+Two cover triangular scheduling and serial dispatch.
 A row can have additional dependencies
 in the evidence table. These counts are
 neither a count of running jobs nor a certification of completion.
@@ -22,8 +23,8 @@ neither a count of running jobs nor a certification of completion.
 | Physical hardware | 15 | 11, 29, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 59 | Run on physical GPUs, a visible NUMA topology or multiple hosts as applicable. |
 | Production data | 5 | 53, 54, 55, 56, 57 | Check real transient loads and updates against the manufactured tests. |
 | Regression or no gain | 10 | 3, 8, 9, 12, 14, 22, 25, 30, 32, 39 | Improve or reject the candidate that lost time or iterations, or failed to reduce total time. |
-| Policy refinement | 7 | 10, 15, 19, 20, 24, 27, 38 | Select the policy and include its selection cost in the comparison. |
-| Timing unresolved | 10 | 4, 5, 6, 7, 18, 34, 35, 37, 40, 58 | Repeat matched timing where noise or workload sensitivity obscured the result. |
+| Policy refinement | 6 | 10, 15, 19, 20, 24, 27 | Select the policy and include its selection cost in the comparison. |
+| Timing unresolved | 9 | 4, 5, 6, 7, 18, 34, 35, 40, 58 | Repeat matched timing where noise or workload sensitivity obscured the result. |
 | Coverage review | 1 | 13 | Check existing evidence against the requested scope and fill missing coverage. |
 
 ## Evidence by priority
@@ -66,8 +67,8 @@ neither a count of running jobs nor a certification of completion.
 | 34 | RAP workspace reuse | In progress | Five operators, 240 solves. Rebuild time fell in 8 of 10 conditions but total fell in 5. Eager first-rebuild storage withheld. |
 | 35 | MPI and OpenMP tuning | In progress | Three matrices, 21 combinations, 336 matched solves and 24 follow-ups. Calibration requires 12 to 53 future solves in the measured searches. Eight-rank cfd2 timing unresolved. See mpi_transport.md. |
 | 36 | OpenMP team reuse | Verified | Zero start and checked continuation with persistent sweeps matched old steps and residuals. Three matrices at 1/4/8 threads, one and eight RHS. Original smoothing and manufactured solves timed separately. See host_batch.md. |
-| 37 | Triangular solve scheduling | In progress | Independent residue classes reduced barrier cost on structured factors. Validated against serial substitution. Serial sometimes faster. |
-| 38 | Small-level serial dispatch | In progress | 2048-row scalar schedule used one worker for 1/2/3/4/8 requested. An optional session-wide cap reduced multi-worker regions from 1758 to 9 on the 128 by 128 vortex. See cfd_sequence.md. Hardware-specific crossover pending. |
+| 37 | Triangular solve scheduling | Verified | Optional per-level work threshold avoided 8680 or 8714 barriers per factor solve on cfd1 and cfd2, retaining parallel parabolic_fem. Factor residuals below 2.5e-16. See host_batch.md. |
+| 38 | Small-level serial dispatch | Verified | Optional exclusive session cutoff tested on three vortex grids, 144 integrations at four and eight workers. Same iteration counts. Larger grid avoided the two-worker cap. See cfd_sequence.md for timing limits. |
 | 39 | SIMD | In progress | Interleaved SIMD lanes, eight RHS. Separate multiply and add restored 76 cfd1 iterations. In 48 further CG solves, four-thread SELL lost to CSR on all three inputs with separate operations. Kernel change withheld. See pressure_cache.md. |
 | 40 | Thread load balancing | In progress | Weighted partition tested including dynamic teams. Mixed timings on three large matrices. See pressure_cache.md. |
 | 41 | Shared memory halo | In progress | Opt-in shared windows, MPI fallback, 1/2/4/8 passed. Multi-node untested. |

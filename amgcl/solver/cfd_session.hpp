@@ -39,6 +39,8 @@ public:
         bool retain_history = false;
         // Opt in to limiting setup and outer Krylov work as well as AMG.
         unsigned session_rows_per_thread = 0;
+        // Keep the full team above this cutoff unless also capped by grain.
+        size_t session_serial_below = 0;
     };
     struct result {
         unsigned iterations = 0, replacements = 0;
@@ -63,7 +65,7 @@ public:
     // Transfer operators are only reused on a matching sparsity pattern.
     update set_matrix(const pressure::matrix &A) {
 #ifdef _OPENMP
-        session_team team(n,cfg.session_rows_per_thread);
+        session_team team(n,cfg);
 #endif
         precondition(A.nrows==n && A.ncols==n && A.ptr && A.ptr[0]==0 &&
                 size_t(A.ptr[n])==A.nnz, "invalid CSR shape");
@@ -168,7 +170,7 @@ public:
 
     result solve(const vector &b, vector &x) {
 #ifdef _OPENMP
-        session_team team(n,cfg.session_rows_per_thread);
+        session_team team(n,cfg);
 #endif
         precondition(pc && b.size()==n && &b!=&x,"invalid CFD session RHS");
         const double norm=detail::scaled_norm(b);
@@ -278,10 +280,12 @@ private:
     // Restore the calling task's team limit on normal and exceptional exits.
     struct session_team {
         int previous = 0;
-        session_team(size_t rows, unsigned grain) {
-            if (!grain) return;
+        session_team(size_t rows, const params &cfg) {
+            const unsigned grain=cfg.session_rows_per_thread;
+            const bool small=rows<cfg.session_serial_below;
+            if (!small && !grain) return;
             const int limit = omp_get_max_threads();
-            const size_t workers = (std::max)(size_t(1), rows / grain);
+            const size_t workers = small ? 1 : (std::max)(size_t(1), rows / grain);
             if (workers < static_cast<size_t>(limit)) {
                 previous = limit;
                 omp_set_num_threads(static_cast<int>(workers));

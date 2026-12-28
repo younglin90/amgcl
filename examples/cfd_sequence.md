@@ -293,3 +293,67 @@ control. A second run on another CPU in reverse order also showed
 higher cfd2 totals. Guest steal exceeded 5% in each repeat on that CPU.
 These data cannot isolate the source of the slowdown. The solver
 changes were withheld.
+
+## Serial cutoff for complete pressure sessions
+
+Set `params.session_serial_below` to run setup, updates and solves with
+one OpenMP worker below the specified row count. Zero disables this
+option. At or above the cutoff the session keeps the caller's limit,
+subject to session_rows_per_thread if also set. AMG level caps still
+apply. The cutoff affects only the session and restores the calling
+task's prior setting on exit.
+
+The row-grain policy with 65536 rows per worker performed well for
+small Taylor-Green cases but reduced a 384 by 384 grid to two workers.
+In an initial eight-run comparison per grid and team, four steps on
+this grid took median 0.3772 / 0.7764 seconds at four requested
+workers and 0.4206 / 0.7255 seconds at eight, default / grain. Smaller
+grids selected a single worker. The new option allows the same small
+grids to run serially without capping larger grids at two.
+
+Use GCC -O2 -DNDEBUG -DAMGCL_NO_BOOST -fopenmp -std=c++17 with
+close binding on consecutive CPUs and passive waiting. The three
+commands below exercise default, grain and cutoff respectively.
+The first two were built from 93e1179. All calculations include
+session setup and four projection steps with history length three.
+
+    ./pressure_vortex 384 4 3 0
+    ./pressure_vortex 384 4 3 65536
+    ./pressure_vortex 384 4 3 0 131072
+
+The first table compares revisions. The second uses the new binary
+for all three configurations to control for code layout. Run order
+was ABC CBA CAB BAC in both. Times are medians in seconds. The last
+two columns give cutoff changes relative to default and to grain.
+Every run passed the residual, divergence and velocity checks.
+
+| Workers | Side | Runs/mode | Iterations | Worst residual | Worst RMS divergence | Default | Grain | Cutoff | vs default | vs grain |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 4 | 128 | 4 | 12 | 8.580e-09 | 6.311e-11 | 0.0580 | 0.0555 | 0.0338 | -41.6% | -39.0% |
+| 4 | 256 | 4 | 14 | 5.087e-09 | 1.871e-11 | 0.1795 | 0.1682 | 0.1680 | -6.4% | -0.1% |
+| 4 | 384 | 4 | 13 | 7.714e-09 | 1.893e-11 | 0.3731 | 0.8716 | 0.4012 | +7.5% | -54.0% |
+| 8 | 128 | 4 | 12 | 8.580e-09 | 6.311e-11 | 0.0938 | 0.0372 | 0.0367 | -60.8% | -1.1% |
+| 8 | 256 | 4 | 14 | 5.087e-09 | 1.871e-11 | 0.2346 | 0.1760 | 0.1813 | -22.7% | +3.0% |
+| 8 | 384 | 4 | 13 | 7.714e-09 | 1.893e-11 | 0.4035 | 0.7450 | 0.4168 | +3.3% | -44.1% |
+
+| Workers | Side | Runs/mode | Iterations | Worst residual | Worst RMS divergence | Default | Grain | Cutoff | vs default | vs grain |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 4 | 128 | 4 | 12 | 8.580e-09 | 6.311e-11 | 0.0575 | 0.0331 | 0.0332 | -42.1% | +0.4% |
+| 4 | 256 | 4 | 14 | 5.087e-09 | 1.871e-11 | 0.1772 | 0.1779 | 0.1671 | -5.7% | -6.0% |
+| 4 | 384 | 4 | 13 | 7.714e-09 | 1.893e-11 | 0.3703 | 0.8284 | 0.3871 | +4.5% | -53.3% |
+| 8 | 128 | 4 | 12 | 8.580e-09 | 6.311e-11 | 0.1993 | 0.0446 | 0.0420 | -78.9% | -5.7% |
+| 8 | 256 | 4 | 14 | 5.087e-09 | 1.871e-11 | 0.3007 | 0.2004 | 0.1917 | -36.2% | -4.3% |
+| 8 | 384 | 4 | 13 | 7.714e-09 | 1.893e-11 | 0.5653 | 0.8349 | 0.4835 | -14.5% | -42.1% |
+
+On 384 squared, relative to the existing grain cap the cutoff saved
+44–54% across revisions. Relative to default the four-worker cutoff
+was 7.5% slower across builds and 4.5% slower within one binary.
+The eight-worker comparison changed sign. Separate untimed probes
+intercepted omp_set_num_threads. The sequences with cutoff zero
+and 131072 were identical for the 384 grid (50 calls at four
+workers and 100 at eight). The option leaves the team unchanged
+there. No gain is claimed over default at that size. On 128 squared
+with four workers, cutoffs zero and 16384 both gave 44 calls, while
+16385 and 131072 gave ten including restoration. The cutoff is
+exclusive and disabled by default. These tests establish a useful
+range on one guest, not a portable optimal threshold.

@@ -239,8 +239,10 @@ public:
         }
 
     public:
+        /// Optional level_grain sets the minimum average lane-weighted
+        /// rows plus nonzeros per worker per synchronized level.
         triangular(const matrix &lower,const matrix &upper,const vector &inv,
-                   size_t grain=32768,bool independent=false)
+                   size_t grain=32768,bool independent=false,size_t level_grain=0)
             : L(check(lower,true)), U(check(upper,false)), D(inv), threads(1)
         {
             precondition(grain && L.nrows==U.nrows && D.size()==L.nrows,
@@ -255,9 +257,14 @@ public:
             }
             if (threads>1) {
                 forward.reset(new levels(L,true,threads));
-                backward.reset(new levels(U,false,threads));
-                if (!forward->pays_off(work(L),threads) ||
-                        !backward->pays_off(work(U),threads)) {
+                // Both directions must amortize their level barriers.
+                // Independent strips have already returned above.
+                const double per_level=double(level_grain)*threads;
+                if (forward->pays_off(work(L),threads) &&
+                        work(L)>=per_level*forward->size())
+                    backward.reset(new levels(U,false,threads));
+                if (!backward || !backward->pays_off(work(U),threads) ||
+                        work(U)<per_level*backward->size()) {
                     threads=1;
                     forward.reset();
                     backward.reset();
