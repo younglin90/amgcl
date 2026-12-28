@@ -99,9 +99,56 @@ static void check_path(mpi::communicator comm, int active, bool interleaved, boo
         << " " << rel << std::endl;
 }
 
+// A diagonal congruence raises the row bound on rank zero only. All
+// ranks, including those with no rows, must make the same selection.
+static void check_transfer(mpi::communicator comm,int active,bool interleaved,bool scaled,
+        bool uniform=false) {
+    using SA=mpi::coarsening::smoothed_aggregation<B>;
+    const ptrdiff_t width=12,n=comm.rank<active ? width : 0,N=width*active;
+    auto id=[&](ptrdiff_t i){return interleaved ? i%active*width+i/active : i;};
+    auto weight=[&](ptrdiff_t i){return scaled && (uniform ? i%(active+1)==0 : i==0) ? .01 : 1.;};
+    std::vector<ptrdiff_t> ptr{0},col;
+    std::vector<double> val;
+    for (ptrdiff_t i=0;i<n;++i) {
+        const ptrdiff_t j=interleaved ? i*active+comm.rank : comm.rank*width+i;
+        auto add=[&](ptrdiff_t k,double v) {
+            col.push_back(id(k));
+            val.push_back(v*weight(j)*weight(k));
+        };
+        if(j) add(j-1,-1);
+        add(j,4);
+        if(j+1<N) add(j+1,-1);
+        ptr.push_back(col.size());
+    }
+    Matrix A(comm,std::tie(n,ptr,col,val));
+    SA::params p;
+    p.estimate_spectral_radius=true;
+    p.pressure_interpolation=true;
+    SA policy(p);
+    policy.transfer_operators(A);
+    const bool change=interleaved && scaled && active>1 && !uniform;
+    comm.check(policy.prm.relax==(change ? 1.4 : 1.) && !policy.prm.pressure_interpolation,
+            "inconsistent pressure interpolation");
+    if(change) {
+        p.relax=.9;
+        SA fixed(p);
+        fixed.transfer_operators(A);
+        comm.check(fixed.prm.relax==.9,"explicit relaxation changed");
+    }
+}
+
 int main(int argc, char **argv) {
     mpi::init env(&argc,&argv);
     mpi::communicator comm(MPI_COMM_WORLD);
+    check_transfer(comm,comm.size,false,true);
+    check_transfer(comm,comm.size,true,false);
+    check_transfer(comm,comm.size,true,true);
+    // Uniformly large bounds, including an empty rank, need no adjustment.
+    if(comm.size<=9) {
+        check_transfer(comm,comm.size,true,true,true);
+        if(comm.size>2) check_transfer(comm,comm.size-1,true,true,true);
+    }
+    if(comm.size>2) check_transfer(comm,comm.size-1,true,true);
     check_path(comm,comm.size,false,false);
     check_path(comm,comm.size,true,false);
     check_path(comm,comm.size,true,true);

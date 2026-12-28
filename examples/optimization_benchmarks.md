@@ -948,3 +948,341 @@ steal. An earlier prototype took longer on this case. Timing remains
 inconclusive. The remaining feasible matrix and thread combinations
 need their outputs checked after an execution interruption. Neither
 priority has been counted as verified.
+
+## Rank sensitivity of pressure interpolation
+
+On the original cfd1 ordering the fine operator has 70656 rows.
+Consecutive two-, four- and eight-way row splits send 42736, 90804
+and 195610 matrix entries off rank, respectively. These are counts
+of off-rank CSR entries, not unique halo values. The incomplete
+factors are local and omit the off-rank entries. The smoothed
+aggregation correction uses the distributed operator. With the
+zero-power row-sum estimate, the scaled infinity norm is computed
+separately on each rank. The corresponding fine interpolation weights
+range from 0.149 to 0.151 at two ranks, 0.149 to 0.168 at four and
+0.149 to 0.182 at eight. Thus changing rank count changes both the
+local factorization and the transfer operators.
+
+The following probes used the same manufactured sinusoidal load and
+started from zero. They diagnose sensitivity without isolating every
+effect of partitioning.
+
+* At four ranks changing the initial strength threshold from 0.08
+  to 0.03 through 0.07 gave 94 steps each, versus 92. Thresholds
+  0.09, 0.10 and 0.12 gave 93, 96 and 112. At 0.14 SPD ILU setup
+  failed. No change to this threshold was adopted.
+* Varying the local retry shift between 1.005 and 1.05 left the
+  default 92 and 94 steps at four and eight ranks unchanged.
+  At transfer multiplier 1.4 the same shift probes gave 83 and
+  85 steps. The shift setting alone did not explain the gap.
+* Eight power iterations for interpolation gave 83 and 85 steps
+  on cfd1 but raised cfd2 at four ranks from 221 to 240. A fixed
+  1.4 multiplier also raised cfd2 from 141 to 156 at two ranks and
+  from 221 to 247 at four. A blanket change would regress both.
+
+### Initial experimental multiplier (superseded)
+
+The first prototype used `p.coarsening.pressure_interpolation=true` with
+`estimate_spectral_radius=true`, `power_iters=0` and the default
+unit relaxation. The final selection rule follows the ramp tests. The additional
+decision runs once when building the first transfer. The coarsener
+first sums the off-rank entries. If there is more than one per row
+on average, it also takes the maximum of the existing local bounds.
+For a maximum at least four it increases the interpolation multiplier
+to 1.4 throughout the hierarchy. The local denominators are unchanged.
+This does not modify the ILU damping or the coarse repartitioner.
+A nonunit explicit relaxation, a positive power count, a single rank
+or disabling the option retains the original interpolation weights.
+
+The thresholds are empirical. A large row-sum bound can damp the
+transfer excessively, and cross-rank coupling is absent from each
+local factor. The extra multiplier is a heuristic for the combination,
+not a guarantee of convergence. The three pressure matrices were used
+in the parameter screen. They are not independent validation data.
+A separate synthetic test raised the bound on rank zero alone by a
+diagonal congruence, checked the decision on every rank, tested low
+cut and low bound separately and verified a nonunit override. These
+tests passed at 1, 2, 3, 4, 8 and 9 ranks, including inactive ranks.
+
+Compile tests/mpi_pressure_modes.cpp with GCC -O2 -DNDEBUG -std=c++17
+-fopenmp -DAMGCL_BENCH_TRANSFER and MPI. For example, run
+
+    python3 tests/mpi_bench_host.py --pin-threads -n 4 ./mpi cfd1.mtx 1 8 transfer
+
+The transfer mode alternates default and optional interpolation in
+ABBA blocks, keeping repartition enabled in both. The option column
+is zero for default and one for selection. This experiment uses
+FP64 CG with a maximum of 300 iterations and a true relative residual
+limit of 1e-8. Timings are medians of maximum-rank seconds including
+partitioning, hierarchy construction, Krylov allocation and solution.
+Matrix input, RHS generation and the final independent residual
+check are outside the timer. Setup includes partitioning. The last
+column reports the highest observed virtual CPU steal fraction.
+One worker per rank was pinned on the same shared guest.
+
+### Sinusoidal manufactured solution
+
+The original RHS is A times 1 + sin(0.013 i), with zero-based i.
+Each case used four samples per method, plus four more for each case
+where the weight changed or the initial median was higher. All 152
+samples are retained in the table. Within each pair, the left number
+is the default and the right number is the candidate.
+
+| Matrix | Ranks | Samples/arm | Off-rank entries | Steps | Worst true residual | Setup s | Total s | Change | Peak steal |
+|---|---:|---:|---:|---|---|---|---|---:|---:|
+| cfd1 | 1 | 4 | 0 | 76 / 76 | 7.862e-09 / 7.862e-09 | 0.3424 / 0.2998 | 1.5137 / 1.3880 | -8.3% | 8.2% |
+| cfd1 | 2 | 4 | 42736 | 83 / 83 | 9.463e-09 / 9.463e-09 | 0.2110 / 0.1873 | 0.8748 / 0.8514 | -2.7% | 3.1% |
+| cfd1 | 4 | 8 | 90804 | 92 / 83 | 9.826e-09 / 9.012e-09 | 0.1853 / 0.1743 | 0.7473 / 0.6524 | -12.7% | 5.4% |
+| cfd1 | 8 | 8 | 195610 | 94 / 85 | 9.313e-09 / 9.788e-09 | 0.1250 / 0.1239 | 0.4829 / 0.4479 | -7.2% | 16.9% |
+| cfd2 | 1 | 8 | 0 | 182 / 182 | 9.951e-09 / 9.951e-09 | 0.5390 / 0.4976 | 4.4972 / 4.6381 | +3.1% | 8.8% |
+| cfd2 | 2 | 4 | 21582 | 141 / 141 | 9.882e-09 / 9.882e-09 | 0.2832 / 0.2811 | 2.2743 / 2.2062 | -3.0% | 6.3% |
+| cfd2 | 4 | 4 | 72156 | 221 / 221 | 9.795e-09 / 9.795e-09 | 0.2355 / 0.2238 | 2.4313 / 2.4074 | -1.0% | 7.3% |
+| cfd2 | 8 | 8 | 155394 | 198 / 196 | 9.876e-09 / 9.226e-09 | 0.1854 / 0.1754 | 2.0011 / 1.9025 | -4.9% | 5.2% |
+| parabolic_fem | 1 | 8 | 0 | 14 / 14 | 3.043e-09 / 3.043e-09 | 0.8228 / 0.7258 | 1.4194 / 1.5392 | +8.4% | 14.7% |
+| parabolic_fem | 2 | 8 | 2050 | 10 / 10 | 5.178e-09 / 5.178e-09 | 0.3713 / 0.3828 | 0.6675 / 0.6796 | +1.8% | 9.0% |
+| parabolic_fem | 4 | 8 | 6152 | 11 / 11 | 5.415e-09 / 5.415e-09 | 0.2351 / 0.2391 | 0.4246 / 0.4390 | +3.4% | 5.5% |
+| parabolic_fem | 8 | 4 | 13156 | 11 / 11 | 7.464e-09 / 7.464e-09 | 0.2068 / 0.1876 | 0.4087 / 0.3242 | -20.7% | 7.2% |
+
+For cfd1 the four-rank run matched the two-rank iteration count.
+At eight ranks two more steps were needed. cfd2 still needs more
+steps at four than two ranks. No uniform rank-independence is claimed.
+The only changed weights are cfd1 at four and eight ranks and cfd2 at
+eight. The other nine pairs serve as controls. The one-rank cases
+do not run any policy collectives. The lower-cut multi-rank cases
+perform one additional sum. In the controls the total changes range
+from -20.7% to +8.4%. In particular parabolic_fem took 1.8% and 3.4%
+longer at two and four ranks. A speedup on these layouts is unproven.
+The policy is off by default.
+
+### Additional right-hand sides
+
+For the three changed layouts we replaced the manufactured solution
+by cos(0.047 i) + 0.25 sin(0.0017 i) and then by 1 + i / n. The
+partition and solver parameters were unchanged. Each case first ran
+ABBA, then three additional ABBA blocks. First, the trigonometric case.
+
+| Matrix | Ranks | Samples/arm | Off-rank entries | Steps | Worst true residual | Setup s | Total s | Change | Peak steal |
+|---|---:|---:|---:|---|---|---|---|---:|---:|
+| cfd1 | 4 | 8 | 90804 | 89 / 81 | 8.364e-09 / 9.519e-09 | 0.1824 / 0.1820 | 0.8269 / 0.6929 | -16.2% | 5.2% |
+| cfd1 | 8 | 8 | 195610 | 87 / 87 | 9.543e-09 / 8.715e-09 | 0.1232 / 0.1248 | 0.4531 / 0.4415 | -2.6% | 7.4% |
+| cfd2 | 8 | 8 | 155394 | 171 / 170 | 9.982e-09 / 9.614e-09 | 0.1597 / 0.1520 | 1.3158 / 1.2919 | -1.8% | 5.6% |
+
+For the linear ramp the initial four ABBA blocks showed higher
+medians despite equal or lower iteration counts. The elapsed times
+include setup. In one four-rank pair the candidate took 1.244 s with
+0.313 s in setup. In the same launch another candidate took 0.610 s
+with 0.162 s in setup. The weight and step count were the same.
+
+| Matrix | Ranks | Samples/arm | Off-rank entries | Steps | Worst true residual | Setup s | Total s | Change | Peak steal |
+|---|---:|---:|---:|---|---|---|---|---:|---:|
+| cfd1 | 4 | 8 | 90804 | 92 / 85 | 8.895e-09 / 9.967e-09 | 0.1713 / 0.1793 | 0.6900 / 0.7773 | +12.7% | 9.2% |
+| cfd1 | 8 | 8 | 195610 | 98 / 92 | 7.977e-09 / 7.417e-09 | 0.1234 / 0.1227 | 0.4473 / 0.4576 | +2.3% | 4.1% |
+| cfd2 | 8 | 8 | 155394 | 197 / 197 | 9.805e-09 / 9.665e-09 | 0.1507 / 0.1549 | 1.2987 / 1.3663 | +5.2% | 4.4% |
+
+To check for order effects we scheduled four BAAB blocks per case.
+One BAAB batch overlapped a distributed ILU diagnostic on the same
+cores and was excluded in full. The table below combines the initial
+ABBA blocks with the separately scheduled BAAB blocks.
+
+| Matrix | Ranks | Samples/arm | Off-rank entries | Steps | Worst true residual | Setup s | Total s | Change | Peak steal |
+|---|---:|---:|---:|---|---|---|---|---:|---:|
+| cfd1 | 4 | 16 | 90804 | 92 / 85 | 8.895e-09 / 9.967e-09 | 0.1797 / 0.1807 | 0.7393 / 0.7551 | +2.1% | 9.2% |
+| cfd1 | 8 | 16 | 195610 | 98 / 92 | 7.977e-09 / 7.417e-09 | 0.1265 / 0.1273 | 0.5180 / 0.5145 | -0.7% | 4.1% |
+| cfd2 | 8 | 16 | 155394 | 197 / 197 | 9.805e-09 / 9.665e-09 | 0.1494 / 0.1549 | 1.2987 / 1.3259 | +2.1% | 4.7% |
+
+We then repeated all three cases with 16 further samples per arm,
+four ABBA blocks and four BAAB blocks. Ranks were pinned to CPUs
+8,7,6,5 for four workers and 8 through 1 in descending order for
+eight workers. An unrelated compilation used CPU 0 during part of
+the second run. The virtual CPUs still share host resources. This
+second placement gave the following results.
+
+| Matrix | Ranks | Samples/arm | Off-rank entries | Steps | Worst true residual | Setup s | Total s | Change | Peak steal |
+|---|---:|---:|---:|---|---|---|---|---:|---:|
+| cfd1 | 4 | 16 | 90804 | 92 / 85 | 8.895e-09 / 9.967e-09 | 0.1765 / 0.1763 | 0.7082 / 0.6743 | -4.8% | 4.5% |
+| cfd1 | 8 | 16 | 195610 | 98 / 92 | 7.977e-09 / 7.417e-09 | 0.1580 / 0.1727 | 0.6359 / 0.7538 | +18.5% | 9.6% |
+| cfd2 | 8 | 16 | 155394 | 197 / 197 | 9.805e-09 / 9.665e-09 | 0.1718 / 0.1687 | 1.5877 / 1.5276 | -3.8% | 6.0% |
+
+Pooled ramp medians across both placements follow.
+
+| Matrix | Ranks | Samples/arm | Off-rank entries | Steps | Worst true residual | Setup s | Total s | Change | Peak steal |
+|---|---:|---:|---:|---|---|---|---|---:|---:|
+| cfd1 | 4 | 32 | 90804 | 92 / 85 | 8.895e-09 / 9.967e-09 | 0.1773 / 0.1793 | 0.7324 / 0.6944 | -5.2% | 9.2% |
+| cfd1 | 8 | 32 | 195610 | 98 / 92 | 7.977e-09 / 7.417e-09 | 0.1401 / 0.1356 | 0.5754 / 0.5572 | -3.2% | 9.6% |
+| cfd2 | 8 | 32 | 155394 | 197 / 197 | 9.805e-09 / 9.665e-09 | 0.1557 / 0.1570 | 1.4514 / 1.4111 | -2.8% | 6.0% |
+
+The pooled medians hide variation between placements. For example,
+on the second placement cfd1 at eight ranks took 18.5% longer even
+though the count fell by six. Summed process CPU time divided by
+maximum elapsed time gave about 7.1 workers in both arms, down from
+about 7.97 in the original trials. The compilation on a different CPU
+coincided with that drop. This result cannot separate contention from
+a policy effect. Across both placements the median of the individual
+four-run block ratios (sum of B times divided by sum of A times)
+was 1.018, 0.994 and 1.051 in table order. These differ from the
+ratios of pooled medians.
+
+For an additional check we ran no other benchmarks or builds,
+kept the second CPU placement and ran six blocks per order per layout.
+
+| Matrix | Ranks | Samples/arm | Off-rank entries | Steps | Worst true residual | Setup s | Total s | Change | Peak steal |
+|---|---:|---:|---:|---|---|---|---|---:|---:|
+| cfd1 | 4 | 24 | 90804 | 92 / 85 | 8.895e-09 / 9.967e-09 | 0.1803 / 0.1766 | 0.7283 / 0.6907 | -5.2% | 5.8% |
+| cfd1 | 8 | 24 | 195610 | 98 / 92 | 7.977e-09 / 7.417e-09 | 0.1221 / 0.1212 | 0.4536 / 0.4406 | -2.9% | 4.9% |
+| cfd2 | 8 | 24 | 155394 | 197 / 197 | 9.805e-09 / 9.665e-09 | 0.1547 / 0.1541 | 1.3584 / 1.3976 | +2.9% | 2.8% |
+
+Summed CPU time per wall second returned to about 7.97 workers at
+eight ranks on cfd1 and the 18.5% slowdown did not recur. At eight
+ranks on cfd2 the block ratio median was 1.016. With unchanged
+iterations on the ramp, there was insufficient evidence for using
+the new weight on this layout.
+
+### Guarding against nearly uniform interpolation weights
+
+The revised rule compares the maximum and minimum scaled row bounds
+over nonempty ranks, using one two-scalar maximum reduction on the
+bound and its negative. The ratio also equals the ratio of largest
+to smallest unmodified interpolation weights. In addition to a cut
+above one entry per row and maximum bound at least four, the revised
+rule requires a ratio above 1.10. This isolates layouts where the
+local estimates appreciably differ. It does not equalize them.
+The observed ratios for cfd1 at four and eight ranks are 1.127 and
+1.220, compared with 1.051 for cfd2 at eight ranks. We chose this
+empirical threshold after the above screen. All of these results are
+in-sample. The extra guard excludes cfd2 from the weight adjustment.
+Use the same options on every rank. An explicit nonunit multiplier
+still takes precedence.
+
+The synthetic tests also exercise large uniform bounds with and
+without inactive ranks. For each of the following comparisons we
+used four ABBA blocks on cfd1 at four and eight ranks and cfd2 at
+eight and two blocks on the other layouts. Runs used one thread per
+rank starting at CPU zero. The control uses the same executable
+with the option off. A build against the previous 7dc064c headers
+also gave 83, 92 and 94 steps for the sinusoidal cfd1 case at two,
+four and eight ranks, with matching recomputed residuals.
+
+
+#### Sinusoidal load
+
+| Matrix | Ranks | Samples/arm | Off-rank entries | Steps | Worst true residual | Setup s | Total s | Change | Peak steal |
+|---|---:|---:|---:|---|---|---|---|---:|---:|
+| cfd1 | 1 | 4 | 0 | 76 / 76 | 7.862e-09 / 7.862e-09 | 0.3029 / 0.2699 | 1.2222 / 1.2010 | -1.7% | 10.2% |
+| cfd1 | 2 | 4 | 42736 | 83 / 83 | 9.463e-09 / 9.463e-09 | 0.2091 / 0.2061 | 0.9492 / 0.9864 | +3.9% | 3.2% |
+| cfd1 | 4 | 8 | 90804 | 92 / 83 | 9.826e-09 / 9.012e-09 | 0.1788 / 0.1749 | 0.7286 / 0.6573 | -9.8% | 4.2% |
+| cfd1 | 8 | 8 | 195610 | 94 / 85 | 9.313e-09 / 9.788e-09 | 0.1203 / 0.1162 | 0.4282 / 0.4035 | -5.8% | 6.1% |
+| cfd2 | 1 | 4 | 0 | 182 / 182 | 9.951e-09 / 9.951e-09 | 0.5137 / 0.5049 | 4.4616 / 4.5457 | +1.9% | 13.3% |
+| cfd2 | 2 | 4 | 21582 | 141 / 141 | 9.882e-09 / 9.882e-09 | 0.3041 / 0.3054 | 2.1993 / 2.1473 | -2.4% | 2.6% |
+| cfd2 | 4 | 4 | 72156 | 221 / 221 | 9.795e-09 / 9.795e-09 | 0.2688 / 0.2247 | 2.0616 / 1.9784 | -4.0% | 9.5% |
+| cfd2 | 8 | 8 | 155394 | 198 / 198 | 9.876e-09 / 9.876e-09 | 0.1531 / 0.1579 | 1.7726 / 1.8002 | +1.6% | 3.9% |
+| parabolic_fem | 1 | 4 | 0 | 14 / 14 | 3.043e-09 / 3.043e-09 | 0.7114 / 0.7208 | 1.3120 / 1.3189 | +0.5% | 12.4% |
+| parabolic_fem | 2 | 4 | 2050 | 10 / 10 | 5.178e-09 / 5.178e-09 | 0.3728 / 0.3775 | 0.6594 / 0.6639 | +0.7% | 1.4% |
+| parabolic_fem | 4 | 4 | 6152 | 11 / 11 | 5.415e-09 / 5.415e-09 | 0.2282 / 0.2262 | 0.4078 / 0.4230 | +3.7% | 1.8% |
+| parabolic_fem | 8 | 4 | 13156 | 11 / 11 | 7.464e-09 / 7.464e-09 | 0.1666 / 0.1676 | 0.2894 / 0.2969 | +2.6% | 9.4% |
+
+#### Alternative trigonometric load
+
+| Matrix | Ranks | Samples/arm | Off-rank entries | Steps | Worst true residual | Setup s | Total s | Change | Peak steal |
+|---|---:|---:|---:|---|---|---|---|---:|---:|
+| cfd1 | 4 | 8 | 90804 | 89 / 81 | 8.364e-09 / 9.519e-09 | 0.1779 / 0.1775 | 0.8013 / 0.6294 | -21.5% | 2.7% |
+| cfd1 | 8 | 8 | 195610 | 87 / 87 | 9.543e-09 / 8.715e-09 | 0.1249 / 0.1260 | 0.4647 / 0.4981 | +7.2% | 3.9% |
+| cfd2 | 8 | 8 | 155394 | 171 / 171 | 9.982e-09 / 9.982e-09 | 0.1732 / 0.1582 | 1.6305 / 1.6712 | +2.5% | 3.0% |
+
+#### Linear ramp
+
+| Matrix | Ranks | Samples/arm | Off-rank entries | Steps | Worst true residual | Setup s | Total s | Change | Peak steal |
+|---|---:|---:|---:|---|---|---|---|---:|---:|
+| cfd1 | 4 | 8 | 90804 | 92 / 85 | 8.895e-09 / 9.967e-09 | 0.1865 / 0.1777 | 0.7559 / 0.6796 | -10.1% | 4.9% |
+| cfd1 | 8 | 8 | 195610 | 98 / 92 | 7.977e-09 / 7.417e-09 | 0.1255 / 0.1179 | 0.4350 / 0.4293 | -1.3% | 6.0% |
+| cfd2 | 8 | 8 | 155394 | 197 / 197 | 9.805e-09 / 9.805e-09 | 0.1484 / 0.1672 | 1.3777 / 1.3310 | -3.4% | 6.6% |
+
+#### Matched repeats
+
+The adjusted interpolation at eight ranks on the alternative
+trigonometric cfd1 load had the same step count and a higher total
+median. Three of four within-block ratios were below one. To check
+this discrepancy we added eight ABBA blocks for both alternative loads
+at both cfd1 layouts with adjusted weights. We also added three blocks
+on each unmodified multi-rank layout with a higher sinusoidal median.
+The following tables include the original observations and all repeats.
+No sample was filtered for CPU steal.
+
+Sinusoidal load, including repeats
+
+| Matrix | Ranks | Samples/arm | Off-rank entries | Steps | Worst true residual | Setup s | Total s | Change | Peak steal |
+|---|---:|---:|---:|---|---|---|---|---:|---:|
+| cfd1 | 1 | 4 | 0 | 76 / 76 | 7.862e-09 / 7.862e-09 | 0.3029 / 0.2699 | 1.2222 / 1.2010 | -1.7% | 10.2% |
+| cfd1 | 2 | 10 | 42736 | 83 / 83 | 9.463e-09 / 9.463e-09 | 0.2077 / 0.2037 | 0.9118 / 0.9167 | +0.5% | 3.5% |
+| cfd1 | 4 | 8 | 90804 | 92 / 83 | 9.826e-09 / 9.012e-09 | 0.1788 / 0.1749 | 0.7286 / 0.6573 | -9.8% | 4.2% |
+| cfd1 | 8 | 8 | 195610 | 94 / 85 | 9.313e-09 / 9.788e-09 | 0.1203 / 0.1162 | 0.4282 / 0.4035 | -5.8% | 6.1% |
+| cfd2 | 1 | 4 | 0 | 182 / 182 | 9.951e-09 / 9.951e-09 | 0.5137 / 0.5049 | 4.4616 / 4.5457 | +1.9% | 13.3% |
+| cfd2 | 2 | 4 | 21582 | 141 / 141 | 9.882e-09 / 9.882e-09 | 0.3041 / 0.3054 | 2.1993 / 2.1473 | -2.4% | 2.6% |
+| cfd2 | 4 | 4 | 72156 | 221 / 221 | 9.795e-09 / 9.795e-09 | 0.2688 / 0.2247 | 2.0616 / 1.9784 | -4.0% | 9.5% |
+| cfd2 | 8 | 14 | 155394 | 198 / 198 | 9.876e-09 / 9.876e-09 | 0.1537 / 0.1512 | 1.6491 / 1.6939 | +2.7% | 3.9% |
+| parabolic_fem | 1 | 4 | 0 | 14 / 14 | 3.043e-09 / 3.043e-09 | 0.7114 / 0.7208 | 1.3120 / 1.3189 | +0.5% | 12.4% |
+| parabolic_fem | 2 | 10 | 2050 | 10 / 10 | 5.178e-09 / 5.178e-09 | 0.3475 / 0.3170 | 0.6411 / 0.6182 | -3.6% | 4.7% |
+| parabolic_fem | 4 | 10 | 6152 | 11 / 11 | 5.415e-09 / 5.415e-09 | 0.2340 / 0.2385 | 0.4223 / 0.4375 | +3.6% | 3.4% |
+| parabolic_fem | 8 | 10 | 13156 | 11 / 11 | 7.464e-09 / 7.464e-09 | 0.1639 / 0.1687 | 0.2865 / 0.2934 | +2.4% | 9.4% |
+
+Alternative trigonometric load, including repeats
+
+| Matrix | Ranks | Samples/arm | Off-rank entries | Steps | Worst true residual | Setup s | Total s | Change | Peak steal |
+|---|---:|---:|---:|---|---|---|---|---:|---:|
+| cfd1 | 4 | 24 | 90804 | 89 / 81 | 8.364e-09 / 9.519e-09 | 0.1774 / 0.1762 | 0.7340 / 0.6407 | -12.7% | 2.7% |
+| cfd1 | 8 | 24 | 195610 | 87 / 87 | 9.543e-09 / 8.715e-09 | 0.1268 / 0.1244 | 0.4511 / 0.4516 | +0.1% | 10.0% |
+| cfd2 | 8 | 8 | 155394 | 171 / 171 | 9.982e-09 / 9.982e-09 | 0.1732 / 0.1582 | 1.6305 / 1.6712 | +2.5% | 3.0% |
+
+Linear ramp load, including repeats
+
+| Matrix | Ranks | Samples/arm | Off-rank entries | Steps | Worst true residual | Setup s | Total s | Change | Peak steal |
+|---|---:|---:|---:|---|---|---|---|---:|---:|
+| cfd1 | 4 | 24 | 90804 | 92 / 85 | 8.895e-09 / 9.967e-09 | 0.1783 / 0.1790 | 0.7441 / 0.6882 | -7.5% | 4.9% |
+| cfd1 | 8 | 24 | 195610 | 98 / 92 | 7.977e-09 / 7.417e-09 | 0.1188 / 0.1196 | 0.4433 / 0.4105 | -7.4% | 6.0% |
+| cfd2 | 8 | 8 | 155394 | 197 / 197 | 9.805e-09 / 9.805e-09 | 0.1484 / 0.1672 | 1.3777 / 1.3310 | -3.4% | 6.6% |
+
+The guarded comparison covers 404 solves in 18 matrix, layout and
+load combinations. No iteration count rose. All true residuals were
+at most 1e-8. On the original cfd1 load this brings four ranks to
+the two-rank count. At eight ranks the gap to two ranks fell from
+11 to two iterations. For the additional trigonometric case at eight
+ranks the pooled medians were 0.4511 and 0.4516 s. The median block
+ratio was 0.961. We treat this as inconclusive for speed. All five
+other adjusted cases had lower medians. For the ramp the reductions
+were 7.5% and 7.4% at four and eight ranks respectively.
+
+Layouts rejected by the guard keep their original steps and reported
+residuals. Their timing differences include host noise and the cost
+of the selection reductions on multi-rank runs. The option is off
+by default. These tests support the rank sensitivity improvement for
+the tested cfd1 layouts only. They do not establish uniform speedups,
+rank-independent convergence for all inputs or multi-node scaling.
+
+## Four-thread zero-pivot retry timing follow-up
+
+For this follow-up both arms used 7dc064c, GCC -O2 -DNDEBUG
+-fopenmp -std=c++17 and tests/pressure_modes.cpp in FP64 BiCGStab
+mode on cfd1 with adaptive damping. Each independent process pinned
+one worker per CPU with passive waiting. The first experiment
+compared the ordinary build (A) with AMGCL_ENABLE_SPD_ZERO_RETRY
+(B). The second compared B with an experimental retry build that
+cached the factorization schedule and skipped the prefix of nonzero
+entries during row compaction. The two experiments ran at different
+times. Use only within-experiment comparisons.
+
+Each experiment used 16 four-run blocks alternating CPU sets 1 to 4
+and 5 to 8. The order repeated ABBA, BAAB, BAAB, ABBA. All 128 solves
+used 46 iterations and the reported true residual was 5.65864e-9.
+The block ratio divides the two candidate times summed within a block
+by the two baseline times. Wall and process CPU columns are separate
+medians in seconds across the 32 samples per arm.
+
+| Comparison | Wall s | Process CPU s | Median block ratio | Faster blocks | Peak steal |
+|---|---|---|---:|---:|---:|
+| Ordinary vs retry | 0.97894 / 1.04222 | 1.73254 / 1.77790 | 1.0655 | 5/16 | 19.4% |
+| Retry vs experimental retry | 0.90754 / 0.95408 | 1.56797 / 1.65127 | 1.0405 | 5/16 | 13.9% |
+
+No zero-pivot failure occurred in the ordinary build. The first
+difference cannot be attributed to actually repeating elimination
+after a zero pivot. The extra schedule state and changed compaction
+loop did not improve this workload. The experimental change is
+withheld. The existing retry remains opt-in.

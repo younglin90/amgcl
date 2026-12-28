@@ -48,3 +48,36 @@ Laplacian exercises FP64 AMG with CG and a recomputed relative residual.
 | 8 | 8 | 3.37e-9 |
 
 These small tests do not measure CFD speed or distributed scaling.
+
+## Effect of shortening the distributed probe
+
+These diagnostics use distributed_spd_ilu0 and default interpolation.
+Only the distributed stage was capped. All local ILU probes retained
+their original 12-step budget. Each cell is one FP64 CG solve with
+the sinusoidal load and the pressure repartitioner. The estimate is
+the fine-level A-inner-product Rayleigh quotient at step 12. The two
+columns of iteration counts compare 12 and 5 allowed distributed
+probes, with a target of 1.5 in both. The final column gives the
+larger recomputed relative residual. The instrumented run included
+trace output and some launches shared CPU cores with a second
+experiment, so its timings are excluded.
+
+| Matrix | Ranks | Estimate | CG at 12 | CG at 5 | Worst true residual |
+|---|---:|---:|---:|---:|---:|
+| cfd1 | 2 | 1.83533 | 89 | 83 | 9.463e-09 |
+| cfd1 | 4 | 1.65341 | 96 | 92 | 9.826e-09 |
+| cfd1 | 8 | 1.70776 | 99 | 94 | 9.313e-09 |
+| cfd2 | 2 | 1.63147 | 149 | 141 | 9.882e-09 |
+| cfd2 | 4 | 2.0031 | 186 | 221 | 9.888e-09 |
+| cfd2 | 8 | 1.51449 | 199 | 198 | 9.876e-09 |
+| parabolic_fem | 2 | 1.64807 | 9 | 10 | 5.178e-09 |
+| parabolic_fem | 4 | 1.67005 | 9 | 11 | 5.415e-09 |
+| parabolic_fem | 8 | 1.67549 | 9 | 11 | 7.464e-09 |
+
+At four ranks on cfd2 the fifth estimate was 1.371, below the
+threshold for any extra damping. By step 12 the estimate exceeded
+2 and the extra multiplier was about 0.749. On cfd1 at four ranks
+the corresponding estimates were 1.194 and 1.653 and the late
+damping increased CG iterations. A fixed early cutoff would miss
+the cfd2 case and also lose iterations on parabolic_fem. No such
+cutoff has been enabled.

@@ -34,7 +34,12 @@ int main(int argc, char **argv) {
     mpi::init init(&argc,&argv);
     mpi::communicator comm(MPI_COMM_WORLD);
     if(argc<3 || argc>5) return 2;
-    const bool paired = argc==5 && std::string(argv[4])=="paired";
+#ifdef AMGCL_BENCH_TRANSFER
+    const bool transfer = argc==5 && std::string(argv[4])=="transfer";
+#else
+    const bool transfer = false;
+#endif
+    const bool paired = transfer || (argc==5 && std::string(argv[4])=="paired");
 #ifdef AMGCL_REFERENCE_ILU
     if (paired) return 2;
 #endif
@@ -99,7 +104,7 @@ int main(int argc, char **argv) {
         AMG::params p;
         p.coarse_enough=500;
 #ifndef AMGCL_REFERENCE_ILU
-        if (use_policy && std::atoi(argv[2]))
+        if ((transfer || use_policy) && std::atoi(argv[2]))
             p.repart = AMG::params::repart_params::pressure(comm.size, !order.empty());
 #ifdef AMGCL_MPI_SPLIT_LEADERS
         p.repart.target_rows=2048;
@@ -108,6 +113,9 @@ int main(int argc, char **argv) {
         p.relax.damping_iters=12;
         p.relax.adaptive_damping=std::atoi(argv[2])!=0;
         p.coarsening.estimate_spectral_radius=true;
+#ifdef AMGCL_BENCH_TRANSFER
+        p.coarsening.pressure_interpolation=transfer && use_policy;
+#endif
         AMG P(comm,std::tie(rows,offsets,c,v),p);
         double setup=MPI_Wtime()-start;
         CG::params options;

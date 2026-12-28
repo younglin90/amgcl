@@ -32,6 +32,7 @@ THE SOFTWARE.
  */
 
 #include <tuple>
+#include <limits>
 #include <memory>
 
 #include <amgcl/backend/builtin.hpp>
@@ -74,6 +75,9 @@ struct smoothed_aggregation {
         // amgcl::coarsening::smoothed_aggregation::params.
         bool distributed_lumping;
 
+        /// Opt in to pressure interpolation selection on the finest matrix.
+        bool pressure_interpolation = false;
+
         params()
             : relax(1.0f), estimate_spectral_radius(false), power_iters(0),
               distributed_lumping(false)
@@ -85,9 +89,10 @@ struct smoothed_aggregation {
               AMGCL_PARAMS_IMPORT_VALUE(p, relax),
               AMGCL_PARAMS_IMPORT_VALUE(p, estimate_spectral_radius),
               AMGCL_PARAMS_IMPORT_VALUE(p, power_iters),
-              AMGCL_PARAMS_IMPORT_VALUE(p, distributed_lumping)
+              AMGCL_PARAMS_IMPORT_VALUE(p, distributed_lumping),
+              AMGCL_PARAMS_IMPORT_VALUE(p, pressure_interpolation)
         {
-            check_params(p, {"aggr", "relax", "estimate_spectral_radius", "power_iters", "distributed_lumping"});
+            check_params(p, {"aggr", "relax", "estimate_spectral_radius", "power_iters", "distributed_lumping", "pressure_interpolation"});
         }
 
         void get(boost::property_tree::ptree &p, const std::string &path) const {
@@ -96,6 +101,7 @@ struct smoothed_aggregation {
             AMGCL_PARAMS_EXPORT_VALUE(p, path, estimate_spectral_radius);
             AMGCL_PARAMS_EXPORT_VALUE(p, path, power_iters);
             AMGCL_PARAMS_EXPORT_VALUE(p, path, distributed_lumping);
+            AMGCL_PARAMS_EXPORT_VALUE(p, path, pressure_interpolation);
         }
 #endif
     } prm;
@@ -124,7 +130,26 @@ struct smoothed_aggregation {
 
         scalar_type omega = prm.relax;
         if (prm.estimate_spectral_radius) {
-            omega *= static_cast<scalar_type>(4.0/3) / backend::spectral_radius<true>(A, prm.power_iters);
+            const scalar_type radius = backend::spectral_radius<true>(A, prm.power_iters);
+            // The zero-iteration row-sum bound is local. Only branch into
+            // collectives on a communicator-wide condition. Pick one
+            // multiplier for the hierarchy and retain local denominators.
+            if (prm.pressure_interpolation && !prm.power_iters && A.comm().size > 1) {
+                const auto remote = A.comm().reduce(MPI_SUM,ptrdiff_t(A_rem.nnz));
+                if (remote > A.glob_rows()) {
+                    // Collect both extremes in one reduction. Ignore ranks
+                    // with no fine rows when comparing interpolation weights.
+                    scalar_type bounds[] = {n ? radius : scalar_type(0),
+                        n ? -radius : -(std::numeric_limits<scalar_type>::max)()};
+                    MPI_Allreduce(MPI_IN_PLACE, bounds, 2, datatype<scalar_type>(),
+                            MPI_MAX, A.comm());
+                    if (prm.relax == scalar_type(1) && bounds[0] >= scalar_type(4)
+                            && bounds[0] > scalar_type(1.1) * -bounds[1])
+                        omega = prm.relax = scalar_type(1.4);
+                }
+            }
+            prm.pressure_interpolation = false;
+            omega *= static_cast<scalar_type>(4.0/3) / radius;
         } else {
             omega *= static_cast<scalar_type>(2.0/3);
         }
