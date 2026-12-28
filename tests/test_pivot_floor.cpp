@@ -1,3 +1,6 @@
+#ifndef AMGCL_ENABLE_SPD_ZERO_RETRY
+#define AMGCL_ENABLE_SPD_ZERO_RETRY
+#endif
 #ifndef AMGCL_ENABLE_SPD_PIVOT_FLOOR
 #define AMGCL_ENABLE_SPD_PIVOT_FLOOR
 #endif
@@ -8,6 +11,7 @@
 #include <vector>
 #include <cmath>
 #include <limits>
+#include <string>
 
 template<class T>
 bool check(T scale) {
@@ -65,6 +69,47 @@ bool check(T scale) {
     try { ILU invalid(A,prm,{}); return false; } catch(const std::runtime_error&) {}
     return true;
 }
+// Eliminating row zero of this SPD block produces the positive definite
+// Schur complement [2,-1,1; -1,2,-1; 1,-1,1]. Dropping the (1,2) fill
+// instead gives a final pivot of exactly 1 - 1/2 - 1/2.
+template<class T>
+bool zero_pivot(T scale, int blocks) {
+    using B=amgcl::backend::builtin<T>;
+    using ILU=amgcl::relaxation::ilu0<B>;
+    const int n=4*blocks;
+    std::vector<ptrdiff_t> ptr{0},col;
+    std::vector<T> val;
+    for(int i=0;i<n;i+=4) {
+        for(int j:{0,1,2,0,1,3,0,2,3,1,2,3}) col.push_back(i+j);
+        for(int a:{1,1,1,1,3,1,1,3,-1,1,-1,1}) val.push_back(T(a)*scale);
+        for(int j=0;j<4;++j) ptr.push_back(ptr.back()+3);
+    }
+    typename B::matrix A(n,n,ptr,col,val);
+    typename ILU::params p;
+    p.damping_iters=12;
+    try { ILU bad(A,p,{}); return false; }
+    catch(const std::runtime_error &e) {
+        if (std::string(e.what())!="Zero pivot in ILU") return false;
+    }
+    std::vector<T> b(n,1),x(n),y(n);
+    for(bool adaptive : {false,true}) {
+        p.adaptive_damping=adaptive;
+        p.retry_spd_shift=!adaptive;
+        ILU repaired(A,p,{}), shifted(A,p,{},true);
+        repaired.apply(A,b,x);
+        shifted.apply(A,b,y);
+        if(x!=y || repaired.prm.damping!=shifted.prm.damping) return false;
+        for(T v:x) if(!std::isfinite(v)) return false;
+    }
+    for(size_t k=0;k<val.size();++k) if(A.val[k]!=val[k]) return false;
+    // The retry may not bypass a second zero pivot.
+    A.val[0]=0;
+    try { ILU invalid(A,p,{}); return false; }
+    catch(const std::runtime_error &e) { return std::string(e.what())=="Zero pivot in ILU"; }
+}
+
 int main() {
+    for(double s:{1./256,1.,256.}) if(!zero_pivot<double>(s,1)||!zero_pivot<float>(s,1)) return 2;
+    if(!zero_pivot<double>(1,4096)||!zero_pivot<float>(1,4096)) return 3;
     for(double s:{1e-4,1.,1e4}) if(!check<double>(s)||!check<float>(s)) return 1;
 }

@@ -221,7 +221,7 @@ The candidate enables the same single retry for fixed-count pressure
 solves. It multiplies the diagonal in the incomplete factorization by
 1.05 and rechecks positivity and finiteness. It leaves the matrix and
 the power count intact. Outside the pressure interface the new
-retry_spd_shift setting defaults to false. This does not catch a zero
+retry_spd_shift setting defaults to false. That revision did not catch a zero
 pivot that aborts elimination itself.
 
 A second check of all valid pivots inside limit_damping was redundant.
@@ -771,3 +771,102 @@ ranks. Respectively 8, 7 and 1 of the 12 timed launches exceeded
 5% guest steal. All three timing comparisons against 7c4255a are
 inconclusive. The new four-rank experiment is opt-in and the tested
 default executable code is unchanged from the immediate parent.
+
+## Exact zero during incomplete elimination
+
+Define AMGCL_ENABLE_SPD_ZERO_RETRY consistently across translation
+units to opt in. The default build retains the earlier failure behavior.
+For the GCC -O2 pressure_modes driver the default .text and .rodata
+sections matched f5e0d03 byte for byte. With the flag both sections
+matched the experimental build measured below.
+
+The earlier SPD retry checked inverse pivots after elimination. An
+exact zero interrupts elimination before that check. For real scalar
+ILU with damping iterations and either adaptive damping or explicit
+SPD retry, the candidate recognizes this specific exception after all
+workers have joined. It clears the recorded failed row and exception,
+then refills every factor row from the unmodified operator with the
+configured diagonal shift. A second failure propagates. Missing
+diagonals, unshifted general ILU without retry, and explicitly shifted
+factorizations receive no extra retry.
+
+The manufactured four-row block in test_pivot_floor has diagonal
+(1,3,3,1) and symmetric off-diagonal entries A12=A13=A24=1 and
+A34=-1 in one-based indexing. After the first elimination its Schur
+complement has leading principal minors 2, 3 and 1. ILU(0) loses the
+(2,3) fill, so the last pivot is exactly 1 - 1/2 - 1/2. Repeating
+4096 independent blocks yields a 16384-row matrix. A matrix-market
+run of pressure_modes on this system stopped at a zero pivot for
+all six reference configurations at f5e0d03. The candidate converged
+in four iterations in all six. Its largest external residual was
+3.42e-10. No speed ratio is defined for a failed reference.
+
+| Threads | FP64 BiCGStab s | FP64 CG s | Mixed BiCGStab s |
+|---:|---:|---:|---:|
+| 1 | 0.00782 | 0.00803 | 0.01054 |
+| 4 | 0.01476 | 0.01061 | 0.01316 |
+
+The factor test compares the repaired action and damping against an
+explicit shift at three powers of two in FP32 and FP64, checks the
+input values, and exercises another zero after the retry. The serial
+build and Boost and no-Boost OpenMP builds at 1, 2, 4 and 8 threads
+passed. All 15 Boost ILU setup tests passed.
+
+The following comparison uses tests/pressure_modes.cpp with GCC -O2,
+adaptive damping, passive OpenMP and the first one or four CPUs.
+Each number is a two-run mean in ABBA order. Wall times include setup
+and solve. The external check uses the original matrix. Modes b, c and
+m are FP64 BiCGStab, FP64 CG and mixed BiCGStab respectively.
+
+| Matrix | Threads | Mode | Steps both | Residual both | f5e0d03 s | Candidate s | Change |
+|---|---:|---|---:|---:|---:|---:|---:|
+| cfd1 | 1 | b | 46 | 5.65864e-09 | 1.3726 | 1.2989 | -5.4% |
+| cfd1 | 1 | c | 79 | 8.03892e-09 | 1.1492 | 1.2741 | +10.9% |
+| cfd1 | 1 | m | 47 | 8.86445e-10 | 1.7605 | 1.6743 | -4.9% |
+| cfd2 | 1 | b | 67 | 8.00718e-09 | 2.9691 | 2.8690 | -3.4% |
+| cfd2 | 1 | c | 182 | 9.95135e-09 | 3.7390 | 3.5061 | -6.2% |
+| cfd2 | 1 | m | 68 | 9.48799e-09 | 3.7992 | 3.5737 | -5.9% |
+| parabolic_fem | 1 | b | 8 | 9.48883e-09 | 1.1820 | 1.0882 | -7.9% |
+| parabolic_fem | 1 | c | 13 | 8.28166e-09 | 1.0712 | 1.0154 | -5.2% |
+| parabolic_fem | 1 | m | 8 | 7.45771e-09 | 1.0188 | 1.0615 | +4.2% |
+| cfd1 | 4 | b | 46 | 5.65864e-09 | 0.8307 | 0.9292 | +11.9% |
+| cfd1 | 4 | c | 76 | 8.95486e-09 | 0.7596 | 0.6940 | -8.6% |
+| cfd1 | 4 | m | 47 | 2.13817e-09 | 0.9205 | 0.9732 | +5.7% |
+| cfd2 | 4 | b | 69 | 8.39274e-09 | 2.2173 | 2.0665 | -6.8% |
+| cfd2 | 4 | c | 182 | 9.95135e-09 | 2.7928 | 2.5487 | -8.7% |
+| cfd2 | 4 | m | 72 | 7.65731e-09 | 2.4667 | 2.2944 | -7.0% |
+| parabolic_fem | 4 | b | 8 | 9.48883e-09 | 0.6734 | 0.6674 | -0.9% |
+| parabolic_fem | 4 | c | 13 | 8.28166e-09 | 0.6450 | 0.6185 | -4.1% |
+| parabolic_fem | 4 | m | 8 | 7.4577e-09 | 0.6729 | 0.5526 | -17.9% |
+
+All 72 solves passed. To investigate the four increases, eight more
+pairs per condition used randomized balanced order. No iteration count
+or printed residual changed. Median wall times and paired ratios below
+include all launches. The last column counts pairs in which neither
+launch exceeded 5% peak guest steal.
+
+| Matrix | Threads | Mode | Reference s | Candidate s | Median ratio | Low-steal pairs |
+|---|---:|---|---:|---:|---:|---:|
+| cfd1 | 1 | c | 1.1096 | 1.0890 | 0.9810 | 2/8 |
+| cfd1 | 4 | b | 0.8338 | 0.8668 | 1.0416 | 6/8 |
+| cfd1 | 4 | m | 0.9522 | 0.9490 | 1.0154 | 5/8 |
+| parabolic_fem | 1 | m | 1.1056 | 1.0455 | 0.9328 | 2/8 |
+
+The largest paired median increase was 4.16% on cfd1 with four threads.
+Among its six low-steal pairs it was 0.51%. The measurements support
+the numerical recovery result. They are insufficient to certify
+unchanged timing on a dedicated host.
+
+An additional 16 randomized pairs pinned one OpenMP worker per CPU
+on CPUs 0 through 3 for four-thread cfd1 BiCGStab. All 32 solves
+took 46 steps with relative residual 5.65864e-9. The reference and
+candidate medians were 0.8520 and 0.8663 s. The median paired ratio
+was 1.0266, with seven faster pairs and nine slower pairs. For the
+five low-steal pairs it was 1.0388. The change is intended for systems
+that fail with a zero pivot. It stays disabled by default.
+
+The MPI build with Boost also passed the pressure shift and distributed
+ILU tests at 1, 2, 4 and 8 ranks. The repeated-block matrix needed four
+CG steps at each rank count. Across the twelve combinations of cfd1,
+cfd2 and parabolic_fem with those rank counts, every step count and
+printed true residual agreed with the f5e0d03 reference.

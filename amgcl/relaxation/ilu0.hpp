@@ -174,14 +174,33 @@ struct ilu0 {
                     "ILU0: spd_pivot_floor requires a real scalar and a fraction in (0,1]");
             F.floor_ratio = prm.spd_pivot_floor;
 #endif
+#ifdef AMGCL_ENABLE_SPD_ZERO_RETRY
+            try {
+                F.run(prm.balance_setup);
+            } catch (const zero_pivot_error&) {
+                if (shift_diagonal || !prm.damping_iters ||
+                        !(prm.adaptive_damping || prm.retry_spd_shift) ||
+                        !std::is_floating_point<value_type>::value) throw;
+                // The first attempt stopped before the inverse-pivot scan.
+                // All workers have joined. Rebuild every row from the original A.
+                F.bad_row = n;
+                F.error = nullptr;
+                F.shift = true;
+                F.run(prm.balance_setup);
+            }
+#else
             F.run(prm.balance_setup);
-
+#endif
             // An SPD operator may have indefinite incomplete factors. Retry
             // only the factorization, leaving A and coarse operators intact.
             if (prm.damping_iters) {
                 const auto real = std::is_floating_point<value_type>();
                 bool invalid = invalid_pivot(*D, real);
+#ifdef AMGCL_ENABLE_SPD_ZERO_RETRY
+                if (invalid && !F.shift && (prm.adaptive_damping || prm.retry_spd_shift)) {
+#else
                 if (invalid && !shift_diagonal && (prm.adaptive_damping || prm.retry_spd_shift)) {
+#endif
                     F.shift = true;
                     F.run(prm.balance_setup);
                     invalid = invalid_pivot(*D, real);
@@ -244,6 +263,11 @@ struct ilu0 {
     }
 
     private:
+#ifdef AMGCL_ENABLE_SPD_ZERO_RETRY
+        struct zero_pivot_error : std::runtime_error {
+            zero_pivot_error() : std::runtime_error("Zero pivot in ILU") {}
+        };
+#endif
         std::shared_ptr<ilu_solve> ilu;
 
         template <class Matrix>
@@ -554,7 +578,11 @@ struct ilu0 {
 #ifdef AMGCL_ENABLE_SPD_PIVOT_FLOOR
                 repair(i, floor, real());
 #endif
+#ifdef AMGCL_ENABLE_SPD_ZERO_RETRY
+                if (math::is_zero(D[i])) throw zero_pivot_error();
+#else
                 precondition(!math::is_zero(D[i]), "Zero pivot in ILU");
+#endif
                 D[i] = math::inverse(D[i]);
 
                 // Get rid of zeros in the factors

@@ -70,3 +70,29 @@ and 8.95486e-9. The shift is consistent with rounding in CG from fused
 products. Changing storage alone reproduced the CSR result. There is
 no basis here for disabling FMA globally or for switching every CG solve
 to SELL.
+
+## Separate multiply and add trial
+
+A follow-up used two builds of pressure_simd at f5e0d03 with the
+experimental exact-zero retry. GCC used -O3 -ffp-contract=off, passive
+waiting, one thread per pinned CPU and no Boost. One build kept the
+explicit fused intrinsics. The other replaced the four FP32 and FP64
+AVX2 and AVX-512 fmadd implementations in sell_simd.hpp with the
+corresponding add(mul(a,b),c). Each build ran native, sliced, sliced,
+native from scratch. All 48 solves passed the original residual check.
+Values are means in seconds including setup. Each pair lists CSR / SELL.
+
+| Matrix | Threads | Steps fused build | Steps separate build | Total fused build | Total separate build |
+|---|---:|---:|---:|---:|---:|
+| cfd1 | 1 | 79 / 79 | 79 / 79 | 1.1190 / 1.0892 | 1.1798 / 1.0501 |
+| cfd1 | 4 | 76 / 79 | 76 / 76 | 0.7283 / 0.7835 | 0.6758 / 0.7348 |
+| cfd2 | 1 | 182 / 182 | 182 / 182 | 3.7793 / 3.4279 | 3.5940 / 3.2057 |
+| cfd2 | 4 | 182 / 182 | 182 / 182 | 2.5530 / 2.5950 | 2.6324 / 2.7975 |
+| parabolic_fem | 1 | 13 / 13 | 13 / 13 | 1.0451 / 0.9856 | 1.0299 / 1.0183 |
+| parabolic_fem | 4 | 13 / 13 | 13 / 13 | 0.6176 / 0.5318 | 0.5099 / 0.5797 |
+
+Separate operations matched the printed CSR residuals in every case.
+The three extra steps disappeared at four threads on cfd1, yet SELL
+still took more total time than the matching CSR build in all three
+four-thread tests. Even the CSR control varied between builds.
+The SIMD kernel change was withheld.

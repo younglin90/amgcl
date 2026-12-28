@@ -18,10 +18,10 @@ neither a count of running jobs nor a certification of completion.
 |---|---:|---|---|
 | Physical hardware | 15 | 11, 29, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 59 | Run on physical GPUs, a visible NUMA topology or multiple hosts as applicable. |
 | Production data | 5 | 53, 54, 55, 56, 57 | Check real transient loads and updates against the manufactured tests. |
-| Regression or no gain | 10 | 3, 8, 9, 12, 14, 22, 25, 28, 30, 32 | Improve or reject the candidate that lost time or iterations, or failed to reduce total time. |
+| Regression or no gain | 11 | 3, 8, 9, 12, 14, 22, 25, 28, 30, 32, 39 | Improve or reject the candidate that lost time or iterations, or failed to reduce total time. |
 | Policy refinement | 7 | 10, 15, 19, 20, 24, 27, 38 | Select the policy and include its selection cost in the comparison. |
-| Timing unresolved | 10 | 4, 5, 6, 7, 17, 33, 34, 37, 40, 58 | Repeat matched timing where noise or workload sensitivity obscured the result. |
-| Coverage review | 11 | 2, 13, 16, 18, 21, 23, 26, 31, 35, 36, 39 | Check existing evidence against the requested scope and fill missing coverage. |
+| Timing unresolved | 11 | 4, 5, 6, 7, 17, 18, 33, 34, 37, 40, 58 | Repeat matched timing where noise or workload sensitivity obscured the result. |
+| Coverage review | 9 | 2, 13, 16, 21, 23, 26, 31, 35, 36 | Check existing evidence against the requested scope and fill missing coverage. |
 
 ## Evidence by priority
 
@@ -44,7 +44,7 @@ neither a count of running jobs nor a certification of completion.
 | 15 | Adaptive damping | In progress | A 12-point follow-up on two coarse leaders found 0.82 preserved 92 cfd1 iterations. Optional scaled_spd_ilu0 tested on five inputs. Default remains 0.80. Automatic selection still open. |
 | 16 | Overlapping Schwarz | In progress | Restricted and summed one-layer ILU corrections, Thomas reference tests passed. Full overlap held six iterations on 999,900 transport rows at 1/2/4/8 ranks. |
 | 17 | Selective overlap | In progress | Strong coupling selection and asymmetric overlap tested. Timings on 999,900 rows are mixed. See mpi_transport.md. |
-| 18 | Adaptive pivot repair | In progress | Fixed-count retry restored five cfd2 conditions. The other 13 matched in iterations. Four-thread cfd1 passed the timing budget with a 1.028 paired ratio. |
+| 18 | Adaptive pivot repair | In progress | Fixed-count retry restored five cfd2 conditions. The other 13 matched in iterations. Opt-in exact zero recovery restored six blocked CPU cases. 168 real CPU runs and 12 real MPI solves preserved convergence. Four-thread cfd1 timing needs isolated confirmation. |
 | 19 | Coarse correction | In progress | FP64 FGMRES pilot with V, limited W and K cycles. See pressure_tuner.md. |
 | 20 | Coarse solver selection | In progress | Direct vs smoother tested on 1024 rows. Larger direct thresholds tested with ILU. |
 | 21 | Operator complexity | In progress | Complexity cap rejects over-budget hierarchies. Small and large pilots measured. |
@@ -65,7 +65,7 @@ neither a count of running jobs nor a certification of completion.
 | 36 | OpenMP team reuse | In progress | Single and eight RHS measured at 1/2/3/4/8 threads, all converged in 40 sweeps. See host_batch.md. |
 | 37 | Triangular solve scheduling | In progress | Independent residue classes reduced barrier cost on structured factors. Validated against serial substitution. Serial sometimes faster. |
 | 38 | Small-level serial dispatch | In progress | 2048-row scalar schedule used one worker for 1/2/3/4/8 requested. An optional session-wide cap reduced multi-worker regions from 1758 to 9 on the 128 by 128 vortex. See cfd_sequence.md. Hardware-specific crossover pending. |
-| 39 | SIMD | In progress | Interleaved SIMD lanes, eight RHS. Single-vector CSR and SIMD SELL tested in 24 CG solves. See pressure_cache.md. |
+| 39 | SIMD | In progress | Interleaved SIMD lanes, eight RHS. Separate multiply and add restored 76 cfd1 iterations. In 48 further CG solves, four-thread SELL lost to CSR on all three inputs with separate operations. Kernel change withheld. See pressure_cache.md. |
 | 40 | Thread load balancing | In progress | Weighted partition tested including dynamic teams. Mixed timings on three large matrices. See pressure_cache.md. |
 | 41 | Shared memory halo | In progress | Opt-in shared windows, MPI fallback, 1/2/4/8 passed. Multi-node untested. |
 | 42 | CPU topology | In progress | Three layout unit checks and affinity fallback passed. No physical topology visible. |
