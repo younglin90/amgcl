@@ -1,4 +1,4 @@
-from mpi_layout import trials, choose, sample, topology, estimate, reliable, main
+from mpi_layout import local_layouts, trials, choose, sample, topology, estimate, reliable, main
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -20,6 +20,31 @@ class Layout(unittest.TestCase):
                 (p/'core_id').write_text(str(core))
                 (p/'physical_package_id').write_text('0')
             self.assertEqual(topology(range(4),root)[0],[2,0,3,1])
+
+    def test_numa(self):
+        with TemporaryDirectory() as d:
+            root = Path(d)
+            with self.assertRaises(ValueError):
+                topology([0], root, physical=True)
+            for i in range(8):
+                cpu = root / f'cpu{i}'
+                p = cpu / 'topology'
+                p.mkdir(parents=True)
+                (p/'core_id').write_text(str(i % 4))
+                (p/'physical_package_id').write_text('0')
+            self.assertEqual(topology(range(8),root)[1], 'package/core')
+            with self.assertRaises(ValueError):
+                topology(range(8),root,physical=True)
+            for i in range(8):
+                (root / f'cpu{i}' / f'node{i % 2}').mkdir()
+            cores = topology(range(8),root,physical=True)
+            self.assertEqual(local_layouts(cores,4), ([0,2,1,3], [2,4]))
+            self.assertEqual(local_layouts(cores,3), ([0,2,1], [3]))
+            with self.assertRaises(ValueError):
+                local_layouts(cores,5)
+            (root / 'cpu4' / 'node1').mkdir()
+            with self.assertRaises(ValueError):
+                topology(range(8),root,physical=True)
 
     def test_stable(self):
         self.assertEqual(choose({1:[3,4],2:[2,2],4:[1,5]},1),2)

@@ -10,19 +10,52 @@ import sys
 import time
 
 
-def topology(allowed, root=Path('/sys/devices/system/cpu')):
+def topology(allowed, root=Path('/sys/devices/system/cpu'), *, physical=False):
     cores = {}
+    nodes = {}
     for i in sorted(allowed):
         cpu = root / f'cpu{i}'
         try:
             key = tuple(int((cpu / 'topology' / field).read_text())
                         for field in ('physical_package_id', 'core_id'))
-            node = min((int(d.name[4:]) for d in cpu.glob('node[0-9]*')), default=-1)
+            if min(key) < 0:
+                raise ValueError('unknown package or core')
+            links = [int(d.name[4:]) for d in cpu.glob('node[0-9]*')]
+            node = links[0] if len(links) == 1 else -1
+            if key in nodes and nodes[key] != node:
+                raise ValueError('inconsistent sibling topology')
+            nodes[key] = node
         except (ValueError, OSError):
+            if physical:
+                raise ValueError('missing or inconsistent CPU topology')
             return sorted(allowed), 'affinity only'
         cores.setdefault((node, *key), []).append(i)
+    if not cores:
+        raise ValueError('no CPUs available')
+    complete = -1 not in nodes.values()
+    if physical:
+        if not complete:
+            raise ValueError('missing or ambiguous NUMA node')
+        return [(ids[0], key[0]) for key, ids in sorted(cores.items())]
     return [i for j in range(max(map(len, cores.values())))
-            for _, group in sorted(cores.items()) for i in group[j:j+1]], 'NUMA/package/core'
+            for _, group in sorted(cores.items()) for i in group[j:j+1]], (
+                'NUMA/package/core' if complete else 'package/core')
+
+
+def local_layouts(cores, workers):
+    # Fix the CPU set across trials. A rank must fit inside a node.
+    selected = cores[:workers]
+    if len(selected) < workers or workers < 1:
+        raise ValueError('not enough distinct physical cores')
+    nodes = [node for cpu, node in selected]
+    layouts = []
+    for ranks in range(1, workers + 1):
+        if workers % ranks:
+            continue
+        width = workers // ranks
+        if all(len(set(nodes[i:i+width])) == 1 for i in range(0, workers, width)):
+            layouts.append(ranks)
+    return [cpu for cpu, node in selected], layouts
 
 
 def sample(row):
@@ -85,6 +118,8 @@ def main():
     ap.add_argument('matrix')
     ap.add_argument('--workers', required=True, type=int)
     ap.add_argument('--baseline', type=int, default=1, help='reference ranks')
+    ap.add_argument('--numa-local', action='store_true',
+                    help='use one CPU per core and keep each rank inside one NUMA node')
     ap.add_argument('--prune', action='store_true',
                     help='skip second trials that cannot pass the two-pass gain test')
     ap.add_argument('--max-steal', type=float,
@@ -93,11 +128,21 @@ def main():
     if args.max_steal is not None and not 0 <= args.max_steal <= 1:
         ap.error('--max-steal must be between zero and one')
     start = time.monotonic()
-    ids, source = topology(os.sched_getaffinity(0))
     n = args.workers
-    if not (0 < n <= len(ids) and 0 < args.baseline <= n and n % args.baseline == 0):
+    allowed = os.sched_getaffinity(0)
+    if not (0 < n <= len(allowed) and 0 < args.baseline <= n and n % args.baseline == 0):
         ap.error('select available workers and a baseline rank count dividing workers')
-    layouts = [r for r in range(1, n+1) if n % r == 0]
+    if args.numa_local:
+        try:
+            ids, layouts = local_layouts(topology(allowed, physical=True), n)
+        except ValueError as e:
+            ap.error(str(e))
+        if args.baseline not in layouts:
+            ap.error('baseline cannot be placed within NUMA nodes on selected cores')
+        source = 'NUMA-local, one CPU per core'
+    else:
+        ids, source = topology(allowed)
+        layouts = [r for r in range(1, n+1) if n % r == 0]
     times = {r: [] for r in layouts}
     commands = {}
     noisy = set()

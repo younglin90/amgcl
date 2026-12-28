@@ -61,3 +61,26 @@ with peak CPU steal up to 36.7%. The reduction in launch count follows
 from the eligibility test. Calibration seconds include process startup
 and I/O and do not imply a faster individual solver. Eight-rank cfd2
 timing remains unresolved.
+
+## Optional NUMA-local search
+
+Pass `--numa-local` to mpi_layout.py to exclude sibling hardware threads
+and rank groups spanning NUMA nodes. The launcher keeps the same ordered
+CPU set across trials, within the caller's affinity. It uses the first
+allowed CPU of each package/core pair in node order. Choose a baseline
+that fits this set. For example, with two nodes of four cores each,
+eight workers and a baseline of two ranks allow two, four and eight
+ranks. A one-rank baseline cannot fit on one of these nodes. The option
+fails when topology is unavailable or inconsistent. It controls CPU
+placement only. It cannot establish where memory pages were allocated.
+
+Synthetic topology tests cover missing or ambiguous nodes, inconsistent
+sibling information, partial nodes and insufficient physical cores.
+A live MPI smoke test on 4096 rows used four logical CPUs and a synthetic
+two-node map for the placement planner. Only the unrestricted run tried
+one rank. Both runs selected four ranks. At two and four ranks both
+reported seven steps, with true residuals 1.396e-9 and 7.937e-10 or less.
+Searches took 5.284 and 2.974 seconds over six and four launches,
+respectively. This is a launch-count check on one VM. It does not measure
+physical NUMA locality. The real topology was hidden and strict mode
+rejected it as expected.

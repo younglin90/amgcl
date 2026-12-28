@@ -64,7 +64,7 @@ neither a count of running jobs nor a certification of completion.
 | 26 | Distributed reordering | Verified | Exact local and remote CSR comparison at 1/2/3/4/8/9 ranks where a move applies. Fixed-layout sparse total down 9.9–12.4% at 2/4/8 ranks on parabolic_fem. See mpi_frontier.md. |
 | 27 | Dynamic repartitioning | In progress | Migration charge rejected a cfd2 move that missed tolerance at 300 steps. Calibrating the charge for changing loads remains open. See mpi_frontier.md. |
 | 28 | Communication volume objective | Verified | On parabolic_fem the eight-rank halo fell from 1816378 to 8471, steps from 17 to 12 and total from 2.061 to 0.818 s. All three distributed sizes improved on this guest. Forced low-cut search remains experimental under 27. |
-| 29 | NUMA placement | In progress | NUMA detection with affinity fallback tested. Hardware binding unverified. |
+| 29 | NUMA placement | In progress | Strict rank-local placement planner tested with a synthetic map and live MPI. See mpi_host_controls.md. Hardware binding unverified. |
 | 30 | Cache-aware ordering | Verified | Optional minimum locality saving. In 72 solves, the 25% filter avoided iteration increases on cfd1 and cfd2 and preserved the parabolic_fem gain. Median totals below unrestricted ordering at 1/4 threads. No default change or claim against skipping search. See pressure_cache.md. |
 | 31 | SpMV bandwidth | Verified | Interleaving eight FP64 vectors reduced time for twelve products including conversion by 26.6–74.5% over independent CSR on three matrices at 1/4/8 threads. Single-vector results in pressure_cache.md. See host_batch.md. |
 | 32 | Local index compression | In progress | Checked local narrowing and storage donation tests passed. Slower 10M total in two-rank trials. Conversion and row split variants withheld. See mpi_transport.md. |
@@ -77,7 +77,7 @@ neither a count of running jobs nor a certification of completion.
 | 39 | SIMD | In progress | Interleaved SIMD lanes, eight RHS. Separate multiply and add restored 76 cfd1 iterations. In 48 further CG solves, four-thread SELL lost to CSR on all three inputs with separate operations. Kernel change withheld. See pressure_cache.md. |
 | 40 | Thread load balancing | In progress | Weighted partition tested including dynamic teams. Mixed timings on three large matrices. See pressure_cache.md. |
 | 41 | Shared memory halo | In progress | Opt-in shared windows, MPI fallback, 1/2/4/8 passed. Multi-node untested. |
-| 42 | CPU topology | In progress | Three layout unit checks and affinity fallback passed. No physical topology visible. |
+| 42 | CPU topology | In progress | Sibling, incomplete node and affinity checks passed. Strict mode rejects hidden topology. No physical topology visible. |
 | 43 | GPU AMG setup | Local trial | Region-constrained device setup passed virtual H100. Physical testing pending. |
 | 44 | GPU sparse formats | Local trial | Virtual cuSPARSE, SELL and CSR fallback PCG passed on 64 and 120 rows. Physical verification pending. |
 | 45 | GPU kernel fusion | Local trial | Fused device residual tested in simulation. Physical timing pending. |
