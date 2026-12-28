@@ -44,13 +44,18 @@ struct pipelined_cg {
             const vector &b, vector &x, workspace &work) const {
         const communicator comm = A.comm();
         const ptrdiff_t N = A.loc_rows();
-        precondition(comm.reduce(MPI_MIN, int(b.size() == size_t(N) &&
-                    x.size() == size_t(N) && &b != &x && tol > 0 && tol < 1 &&
-                    A.loc_cols() == N)), "pipelined_cg: invalid problem");
+        // Decide collectively whether the first residual needs a halo
+        // exchange. A zero local guess is insufficient on a partition.
+        const bool valid = b.size() == size_t(N) && x.size() == size_t(N) &&
+            &b != &x && tol > 0 && tol < 1 && A.loc_cols() == N;
         double local = 0;
         for (double v : b) local = std::isfinite(v) ? (std::max)(local,std::abs(v))
             : (std::numeric_limits<double>::infinity)();
-        const double scale = comm.reduce(MPI_MAX,local);
+        const bool nonzero = std::any_of(x.begin(), x.end(), [](double v) { return v != 0; });
+        double state[] = {valid ? 0.0 : 1.0, local, nonzero ? 1.0 : 0.0};
+        if (comm.size > 1) MPI_Allreduce(MPI_IN_PLACE,state,3,MPI_DOUBLE,MPI_MAX,comm);
+        precondition(!state[0], "pipelined_cg: invalid problem");
+        const double scale = state[1];
         precondition(std::isfinite(scale), "pipelined_cg: invalid RHS");
         if (!scale) {
             backend::clear(x);
@@ -79,36 +84,47 @@ struct pipelined_cg {
         double b2 = 0, target = 0;
         double old = 0, alpha = 0;
         unsigned k = 0;
-        bool restart = true;
+        double gamma = 0, delta = 0, rr = 0;
+        double last_rr = 0;
+        bool restart = true, check_first = false;
         for (;;) {
             if (restart) {
-                backend::residual(b,A,x,r);
-                double rr = backend::inner_product(r,r);
-                if (!k) {
-                    // One collective for the initial residual and RHS norms.
-                    double norms[2] = {backend::inner_product(b,b),rr};
-                    if (comm.size > 1) MPI_Allreduce(MPI_IN_PLACE,norms,2,MPI_DOUBLE,MPI_SUM,comm);
-                    b2=norms[0];
-                    rr=norms[1];
-                    target=tol*tol*b2;
+                if (!k && !state[2]) {
+                    r = b;
+                    b2 = backend::inner_product(b,b);
+                    if (comm.size > 1) b2 = comm.reduce(MPI_SUM,b2);
+                    rr = b2;
+                    target = tol*tol*b2;
                 } else {
-                    if (comm.size > 1) rr=comm.reduce(MPI_SUM,rr);
+                    backend::residual(b,A,x,r);
+                    rr = backend::inner_product(r,r);
+                    if (k) {
+                        if (comm.size > 1) rr=comm.reduce(MPI_SUM,rr);
+                    } else {
+                        double norms[2] = {backend::inner_product(b,b),rr};
+                        if (comm.size > 1) MPI_Allreduce(MPI_IN_PLACE,norms,2,MPI_DOUBLE,MPI_SUM,comm);
+                        b2=norms[0];
+                        rr=norms[1];
+                        target=tol*tol*b2;
+                    }
                 }
                 precondition(std::isfinite(rr), "pipelined_cg: nonfinite residual");
                 if (rr <= target || k == maxiter)
                     return std::make_tuple(k,std::sqrt(rr/b2));
+                last_rr = rr;
+                check_first = false;
                 P.apply(r,u);
                 backend::spmv(1.,A,u,0.,w);
                 old = 0;
                 restart = false;
-            }
-
-            double gamma = 0, delta = 0, rr = 0;
-#pragma omp parallel for reduction(+:gamma,delta,rr)
-            for(ptrdiff_t i=0; i<N; ++i) {
-                gamma += r[i]*u[i];
-                delta += w[i]*u[i];
-                rr += r[i]*r[i];
+                gamma = delta = 0;
+#pragma omp parallel for reduction(+:gamma,delta)
+                for(ptrdiff_t i=0; i<N; ++i) {
+                    gamma += r[i]*u[i];
+                    delta += w[i]*u[i];
+                }
+                // The fresh residual was already checked collectively.
+                rr = 0;
             }
             double dots[3] = {gamma,delta,rr};
             // On one rank the dots are already global. Check stopping
@@ -119,11 +135,19 @@ struct pipelined_cg {
                 if (old && dots[2] <= target) { restart = true; continue; }
             }
             MPI_Request request = MPI_REQUEST_NULL;
-            if (pending)
+            if (pending) {
                 MPI_Iallreduce(MPI_IN_PLACE,dots,3,MPI_DOUBLE,MPI_SUM,comm,&request);
+                // Near convergence an extra AMG application can cost more
+                // than waiting for the reduction. Use the previous global
+                // norm so all ranks agree before entering P.apply().
+                if (check_first && old) {
+                    MPI_Wait(&request,MPI_STATUS_IGNORE);
+                    if (dots[2] <= target) { restart = true; continue; }
+                }
+            }
             try {
                 P.apply(w,m);
-                if (pending && poll) {
+                if (request != MPI_REQUEST_NULL && poll) {
                     int complete=0;
                     MPI_Test(&request,&complete,MPI_STATUS_IGNORE);
                 }
@@ -137,6 +161,12 @@ struct pipelined_cg {
                 restart = true;
                 continue;
             }
+            if (old) {
+                // If the most recent reduction factor repeats, will the
+                // next step reach tolerance? Keep overlapping on plateaus.
+                check_first = dots[2] / last_rr <= target / dots[2];
+                last_rr = dots[2];
+            }
             const double beta = old ? dots[0]/old : 0;
             const double denom = dots[1] - (old ? beta*dots[0]/alpha : 0);
             if (!(dots[0] > 0 && denom > 0 && std::isfinite(denom))) {
@@ -145,7 +175,10 @@ struct pipelined_cg {
             }
             alpha = dots[0]/denom;
             old = dots[0];
-#pragma omp parallel for
+            // Accumulate the next reduction while the updated entries
+            // are still available, avoiding a separate pass over r,u,w.
+            gamma = delta = rr = 0;
+#pragma omp parallel for reduction(+:gamma,delta,rr)
             for(ptrdiff_t i=0; i<N; ++i) {
                 p[i] = u[i] + (beta ? beta*p[i] : 0);
                 s[i] = w[i] + (beta ? beta*s[i] : 0);
@@ -155,6 +188,9 @@ struct pipelined_cg {
                 r[i] -= alpha*s[i];
                 u[i] -= alpha*q[i];
                 w[i] -= alpha*z[i];
+                gamma += r[i]*u[i];
+                delta += w[i]*u[i];
+                rr += r[i]*r[i];
             }
             ++k;
             restart = k == maxiter || (replace_every && k % replace_every == 0);

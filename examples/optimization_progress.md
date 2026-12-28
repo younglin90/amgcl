@@ -8,7 +8,7 @@ does not count as a pass.
 ## Remaining work by primary dependency
 
 Each open priority appears once, under its main pending check.
-Sixteen tasks have verified coverage below. Three cover measurement
+Eighteen tasks have verified coverage below. Three cover measurement
 and regression detection. Two cover the Schwarz implementations on
 the tested transport grids. Two cover MPI reordering on the tested
 single host. Two cover pressure tuning on the tested CPU matrices.
@@ -16,6 +16,7 @@ Three cover CPU batch products, residual norms and Jacobi sweeps.
 Two cover triangular scheduling and serial dispatch.
 One covers MPI rank sensitivity on the tested cfd1 splits.
 One covers distributed spectral estimation on the tested pressure systems.
+Two cover pipelined CG and collective fusion on the tested MPI layouts.
 A row can have additional dependencies
 in the evidence table. These counts are
 neither a count of running jobs nor a certification of completion.
@@ -26,7 +27,7 @@ neither a count of running jobs nor a certification of completion.
 | Production data | 5 | 53, 54, 55, 56, 57 | Check real transient loads and updates against the manufactured tests. |
 | Regression or no gain | 9 | 3, 8, 9, 12, 22, 25, 30, 32, 39 | Improve or reject the candidate that lost time or iterations, or failed to reduce total time. |
 | Policy refinement | 6 | 10, 15, 19, 20, 24, 27 | Select the policy and include its selection cost in the comparison. |
-| Timing unresolved | 9 | 4, 5, 6, 7, 18, 34, 35, 40, 58 | Repeat matched timing where noise or workload sensitivity obscured the result. |
+| Timing unresolved | 7 | 4, 5, 18, 34, 35, 40, 58 | Repeat matched timing where noise or workload sensitivity obscured the result. |
 
 ## Evidence by priority
 
@@ -37,8 +38,8 @@ neither a count of running jobs nor a certification of completion.
 | 3 | Halo and interior SpMV overlap | In progress | Existing local SpMV overlaps exchange. Direct receive path tested on 1/2/4/8. Polling tested on 1M transport and three pressure cases. Eight-rank pressure regressed. Experimental patch withheld. |
 | 4 | Halo packing and message aggregation | In progress | Optional direct builtin receive. Point-to-point and neighbor tests passed. Mixed timings, default unchanged. |
 | 5 | Wait and synchronization reduction | In progress | PMPI profiles show heavy wait at 4/8 ranks. Adaptive wait reduced observed cfd1 and cfd2 medians at eight ranks. High interference and a negative control prevent attribution. Trial withheld. |
-| 6 | Global reduction fusion | In progress | Pipelined CG fuses startup norms. 256x256 grid passed on 1/2/4/8. Timings variable. |
-| 7 | Pipelined CG | In progress | Paired 128 by 128 Poisson trial, 16 solves per method and rank. Eight-rank timing inconclusive. |
+| 6 | Global reduction fusion | Verified | Pipelined CG startup and local updates fused. PMPI blocking reductions fell from 4 to 3 per multi-rank solve and from 2 to 0 on one rank. 480 timed grid solves. See mpi_pipeline.md. |
+| 7 | Pipelined CG | Verified | Ratio-guided terminal wait. 440 one-shot and 160 reused solves matched steps and displayed residuals. At eight ranks total medians fell 10.9%, 3.6% and 6.0%. The cfd2 four-rank local preconditioner failed in both versions and required distributed damping. Small timing differences remain unresolved. See mpi_pipeline.md. |
 | 8 | Pipelined BiCGStab | In progress | 1M transport 24 iterations on 1/2/4/8. Four-rank regression. See mpi_transport.md. |
 | 9 | Active coarse communicators | In progress | Three CFD matrices in ABBA order. Two slowdowns at eight ranks. See optimization_benchmarks.md. |
 | 10 | Cost-aware rank merging | In progress | Opt-in message and value cost model. A two-leader cfd1 trial reduced waiting on ranks with no coarse rows. Automatic selection remains open. See optimization_benchmarks.md. |
