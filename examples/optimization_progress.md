@@ -72,7 +72,7 @@ neither a count of running jobs nor a certification of completion.
 | 35 | MPI and OpenMP tuning | In progress | Three matrices, 21 combinations, 336 matched solves and 24 follow-ups. Calibration requires 12 to 53 future solves in the measured searches. Eight-rank cfd2 timing unresolved. See mpi_transport.md. |
 | 36 | OpenMP team reuse | Verified | Zero start and checked continuation with persistent sweeps matched old steps and residuals. Three matrices at 1/4/8 threads, one and eight RHS. Original smoothing and manufactured solves timed separately. See host_batch.md. |
 | 37 | Triangular solve scheduling | Verified | Optional per-level work threshold avoided 8680 or 8714 barriers per factor solve on cfd1 and cfd2, retaining parallel parabolic_fem. Factor residuals below 2.5e-16. See host_batch.md. |
-| 38 | Small-level serial dispatch | Verified | Optional exclusive session cutoff tested on three vortex grids, 144 integrations at four and eight workers. Same iteration counts. Larger grid avoided the two-worker cap. See cfd_sequence.md for timing limits. |
+| 38 | Small-level serial dispatch | Verified | Optional exclusive session cutoff tested on three vortex grids, 144 integrations at four and eight workers. Same iteration counts. Larger grid avoided the two-worker cap. See cfd_sequence.md.for timing limits. |
 | 39 | SIMD | In progress | Interleaved SIMD lanes, eight RHS. Separate multiply and add restored 76 cfd1 iterations. In 48 further CG solves, four-thread SELL lost to CSR on all three inputs with separate operations. Kernel change withheld. See pressure_cache.md. |
 | 40 | Thread load balancing | In progress | Weighted partition tested including dynamic teams. Mixed timings on three large matrices. See pressure_cache.md. |
 | 41 | Shared memory halo | In progress | Opt-in shared windows, MPI fallback, 1/2/4/8 passed. Multi-node untested. |
@@ -95,6 +95,14 @@ neither a count of running jobs nor a certification of completion.
 | 58 | Million to ten-million row systems | In progress | 1M and 10M numerical tests passed. See mpi_transport.md for timing limits. |
 | 59 | Multi-node 16/32/64 ranks | In progress | Placement validation and 2-rank smoke passed. Single-host rejected in full mode. 16/32/64 ranks on distinct hosts pending. |
 | 60 | CI regression checks | Verified | CPU and two-rank pressure CI against 7c4255a passed at 7c9c1bd. Synthetic failing drivers confirmed rejection of bad residuals, time and iterations. All five hosted jobs and pressure checks passed on 9efb4a3 and a25e72d. Five CI jobs and the baseline pressure regression passed on 9721ffe. The same checks passed on a1192ef and 8108a93. |
+
+## CFD input replay
+
+Priorities 53–56 now have an ABBA driver for chronological Matrix Market
+operator and load pairs. Static controls with the supplied parabolic_fem
+and sherman5 right-hand sides passed the external residual checks.
+See [cfd_sequence.md](cfd_sequence.md) for timing, controls and limitations.
+Actual production time histories are still outstanding.
 
 ## Reproduction and outstanding checks
 

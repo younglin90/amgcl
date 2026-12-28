@@ -357,3 +357,51 @@ with four workers, cutoffs zero and 16384 both gave 44 calls, while
 16385 and 131072 gave ten including restoration. The cutoff is
 exclusive and disabled by default. These tests establish a useful
 range on one guest, not a portable optimal threshold.
+
+## Replay supplied matrices and loads
+
+Build the existing `cfd_matrix_sequence` target. The optional replay mode
+takes at least two chronological pairs, each a square Matrix Market
+real coordinate operator and a matching real array column. Keep the row
+count, unknown numbering and input files fixed throughout the comparison.
+Use `general` for nonsymmetric operators. The `spd` flag is a caller
+assertion. The driver streams one pair at a time, preserving the original
+coefficients and RHS. It does not create a new load or perturb a diagonal.
+
+```sh
+g++ -I. -std=c++17 -O2 -DNDEBUG -DAMGCL_NO_BOOST -fopenmp tests/cfd_matrix_sequence.cpp -o /tmp/sequence
+python3 tests/test_cfd_replay.py /tmp/sequence
+OMP_NUM_THREADS=1 /tmp/sequence spd --replay combined A0.mtx b0.mtx A1.mtx b1.mtx A2.mtx b2.mtx
+```
+
+Runs 0 and 3 use the default session with no history. Runs 1 and 2 use
+the requested policy. Choose `lag` for relative drift up to 0.001,
+`partial` for fine-only refresh of up to eight changed rows, `history`
+for three retained solution directions or `combined` for all three.
+Inspect the action column to confirm which paths actually ran. Compare
+the sums of `iterations` and `total_s` per run. Each step times session
+creation or refresh plus the solve, excluding file I/O, sorting, external
+verification and destruction. External FP64 checks use the original
+matrix and RHS, require a relative residual at most 1e-8 and require
+exactly zero residual for a zero load. Discard the whole comparison on
+nonzero exit. A successful replay only verifies convergence. Check total
+time and iteration changes separately before adopting a policy.
+
+### Static supplied-load controls
+
+For each SuiteSparse archive below, pass the same pair twice, for example
+`general --replay history sherman5.mtx sherman5_b.mtx sherman5.mtx sherman5_b.mtx`.
+The test used the archived RHS without perturbation, GCC 14.2 with the
+flags above, one pinned CPU and passive waiting on a shared host. Times
+sum both steps for each run, in execution order.
+
+| Matrix | Mode | Rows | Iterations default / history | Worst true residual | Seconds A/B/B/A |
+|---|---|---:|---:|---:|---|
+| [Wissgott/parabolic_fem](https://sparse.tamu.edu/Wissgott/parabolic_fem) | spd | 525825 | 14 / 7 | 3.35e-9 | 13.405 / 9.459 / 9.638 / 15.194 |
+| [HB/sherman5](https://sparse.tamu.edu/HB/sherman5) | general | 3312 | 56 / 28 | 1.23e-9 | 0.193 / 0.104 / 0.034 / 0.085 |
+
+Both policies reused the hierarchy on the second step. History supplied a
+converged guess for that identical solve. Timing varied substantially,
+especially on sherman5. These static controls check real RHS ingestion and
+a best case for history. They provide no evidence of speedup for changing
+loads or of partial refresh quality in a transient production trajectory.
