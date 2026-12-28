@@ -157,3 +157,59 @@ The one-rank layout needed 182 steps versus 141 at two ranks. Mean
 inner total rose 19.3% while the measured short workload fell 22.5%.
 The change is opt-in. These results do not justify selecting the same
 layout for a longer sequence.
+
+## Direct host receive storage
+
+Both arms used the direct persistent receive path with
+`AMGCL_MPI_DIRECT_HOST_HALO`. The baseline A was dd32b0c. B omitted
+the unused receive staging vector for the builtin host backend. This
+saves one vector of remote values, but leaves the message count, bytes
+on the wire and the actual receive target unchanged. A second trial
+tested for nonempty neighbor lists instead of reading the last
+receive offset on each call.
+
+Each table uses independent ABBA launches of `tests/mpi_pressure_modes.cpp`
+with arguments `matrix.mtx 1 1`, GCC -O2, OpenMP, C++17, NDEBUG and
+AMGCL_NO_BOOST, one thread per rank pinned to the corresponding
+logical CPU on one shared VM. Times are arithmetic means of two
+launches per arm. Setup includes partition preparation, total includes
+setup and FP64 CG, both use the slowest rank and exclude file input
+and external residual verification. The rank counts refer to processes
+on one host. These runs do not measure network scaling.
+
+### Remote count from receive offsets
+
+| Matrix | Ranks | Steps | Worst true relative residual | Setup s A / B | Total s A / B |
+|---|---:|---:|---:|---:|---:|
+| parabolic_fem | 2 | 10 | 5.17839e-09 | 0.71272 / 0.75864 | 1.15003 / 1.28872 |
+| cfd1 | 2 | 83 | 9.46341e-09 | 0.37572 / 0.36897 | 1.60269 / 1.64677 |
+| cfd2 | 2 | 141 | 9.88225e-09 | 0.62589 / 0.54432 | 4.35577 / 4.42049 |
+| parabolic_fem | 4 | 11 | 5.41506e-09 | 0.73736 / 0.63951 | 1.08665 / 1.00409 |
+| cfd1 | 4 | 92 | 9.8264e-09 | 0.34500 / 0.34107 | 1.50378 / 1.32146 |
+| cfd2 | 4 | 221 | 9.79511e-09 | 0.84803 / 0.54375 | 6.31733 / 4.93197 |
+| parabolic_fem | 8 | 11 | 7.4641e-09 | 0.87863 / 0.98462 | 1.71267 / 1.73298 |
+| cfd1 | 8 | 94 | 9.31264e-09 | 1.15309 / 0.99346 | 4.65188 / 4.73920 |
+| cfd2 | 8 | 198 | 9.87634e-09 | 1.24960 / 1.33448 | 12.88660 / 12.89710 |
+
+### Neighbor check on the hot path
+
+| Matrix | Ranks | Steps | Worst true relative residual | Setup s A / B | Total s A / B |
+|---|---:|---:|---:|---:|---:|
+| parabolic_fem | 2 | 10 | 5.17839e-09 | 0.73540 / 1.39658 | 1.35981 / 2.12369 |
+| cfd1 | 2 | 83 | 9.46341e-09 | 0.53859 / 0.46339 | 1.83336 / 2.11420 |
+| cfd2 | 2 | 141 | 9.88225e-09 | 0.65743 / 0.74149 | 5.15693 / 5.44658 |
+| parabolic_fem | 4 | 11 | 5.41506e-09 | 0.59180 / 0.93151 | 1.01796 / 1.55641 |
+| cfd1 | 4 | 92 | 9.8264e-09 | 0.48460 / 0.43516 | 2.00775 / 1.57839 |
+| cfd2 | 4 | 221 | 9.79511e-09 | 0.49908 / 0.51688 | 5.33196 / 5.44032 |
+| parabolic_fem | 8 | 11 | 7.4641e-09 | 1.00782 / 0.86224 | 1.76484 / 1.53187 |
+| cfd1 | 8 | 94 | 9.31264e-09 | 1.17924 / 1.13360 | 5.18637 / 5.17188 |
+| cfd2 | 8 | 198 | 9.87634e-09 | 1.08471 / 1.12268 | 12.40945 / 12.47135 |
+
+The first variant reduced mean total time only at four ranks. The
+second retained the two-rank slowdowns and failed to reproduce two
+of the three four-rank gains. All 72 solves matched iterations and
+cut counts within each layout and met the residual tolerance.
+Setup varied substantially even across control launches. With only
+two samples per arm and shared CPU time, the observed differences
+cannot be attributed to allocation cost alone. Neither change was
+adopted.
