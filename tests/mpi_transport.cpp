@@ -57,6 +57,10 @@ int solve(mpi::communicator comm, ptrdiff_t nx, ptrdiff_t ny, ptrdiff_t nz, meth
 #else
     mpi::dummy<B> P(comm,std::tie(n,ptr,col,val));
 #endif
+#ifdef AMGCL_BENCH_SHARED_HALO
+    const auto &pattern=P.system_matrix().cpat();
+    pattern.enable_shared_halo();
+#endif
     ptr.clear(); ptr.shrink_to_fit(); col.clear(); col.shrink_to_fit();
     val.clear(); val.shrink_to_fit();
     typename Solver::params prm;
@@ -81,6 +85,11 @@ int solve(mpi::communicator comm, ptrdiff_t nx, ptrdiff_t ny, ptrdiff_t nz, meth
     double err=0;
     for(ptrdiff_t i=0;i<n;++i) err=std::max(err,std::abs(x[i]-exact(first+i)));
     err=comm.reduce(MPI_MAX,err);
+#ifdef AMGCL_BENCH_SHARED_HALO
+    const auto shared=comm.reduce(MPI_SUM,pattern.shared_send_count());
+    const auto sent=comm.reduce(MPI_SUM,pattern.send.count());
+    if(!comm.rank) std::cout<<"shared "<<shared<<" fallback "<<sent-shared<<std::endl;
+#endif
     if(!comm.rank) std::cout<<N<<" "<<comm.size<<" "<<8*sizeof(Index)<<" "
         <<iterations<<" "<<rel<<" "<<err<<" "<<setup<<" "<<total<<std::endl;
     return !(rel<=1e-8 && err<1e-6);

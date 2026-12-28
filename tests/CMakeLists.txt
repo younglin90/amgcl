@@ -194,6 +194,9 @@ if (TARGET mpi_target)
     target_compile_definitions(mpi_pressure_profile PRIVATE AMGCL_MPI_LEVEL_PROFILE)
     add_executable(mpi_transport mpi_transport.cpp)
     target_link_libraries(mpi_transport amgcl mpi_target)
+    add_executable(mpi_transport_shared EXCLUDE_FROM_ALL mpi_transport.cpp)
+    target_link_libraries(mpi_transport_shared amgcl mpi_target)
+    target_compile_definitions(mpi_transport_shared PRIVATE AMGCL_MPI_SHARED_HALO AMGCL_BENCH_SHARED_HALO)
     foreach(width 32 64)
         add_test(NAME mpi_transport_${width} COMMAND ${MPIEXEC_EXECUTABLE}
             ${MPIEXEC_NUMPROC_FLAG} 2 ${MPIEXEC_PREFLAGS} $<TARGET_FILE:mpi_transport>

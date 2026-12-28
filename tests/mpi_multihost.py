@@ -5,6 +5,7 @@ import hashlib
 import json
 import math
 import os
+import re
 from pathlib import Path
 import shlex
 import socket
@@ -66,6 +67,24 @@ def transport(output, ranks, grid):
     return dict(sample(it, rel, total, setup), solution_error=float(err))
 
 
+def shared_transport(output, mapping, grid, smoke):
+    header, result = output.strip().splitlines()
+    match = re.fullmatch(r'shared (\d+) fallback (\d+)', header)
+    require(match, 'missing transport route counts')
+    local, remote = map(int, match.groups())
+    ranks = len(mapping)
+    # With at least one plane per rank, z neighbors span the entire halo
+    # on each side of the contiguous partition, including x and y edges.
+    if grid[2] >= ranks:
+        both = 2 * grid[0] * grid[1]
+        within = sum(a['host'] == b['host'] for a, b in zip(mapping, mapping[1:]))
+        require((local, remote) == (both * within, both * (ranks - 1 - within)),
+                'wrong transport route counts')
+    if not smoke:
+        require(local and remote, 'transport needs both routes, check rank order and grid size')
+    return dict(transport(result, ranks, grid), shared=local, fallback=remote)
+
+
 def pressure(output, matrix):
     name, mode, it, rel, total, setup, prep, cut = output.strip().rsplit(None, 7)
     require(name == str(matrix) and mode == '1' and int(it) <= 300, 'pressure mismatch')
@@ -85,6 +104,43 @@ def hierarchy(output, ranks, hosts):
         groups[key].append(sample(it, rel, float(ms) / 1000))
     require(all(len(rows) == 3 for rows in groups.values()), 'incomplete CG test')
     return groups
+
+
+def shared_halo(output, mapping, smoke):
+    # Independently reconstruct the asymmetric fixture in test_mpi_shared_halo.
+    # MPI splits each host in world-rank order, even for interleaved hosts.
+    positions, seen = {}, Counter()
+    for row in sorted(mapping, key=lambda row: row['rank']):
+        host = row['host']
+        positions[row['rank']] = (host, seen[host])
+        seen[host] += 1
+    expected = {limit: 0 for limit in (0, 1, 2, -1)}
+    total = 0
+    for dest, (host, i) in positions.items():
+        if dest % 3 == 2:
+            continue  # send-only rank
+        for src, (peer, j) in positions.items():
+            if src == dest:
+                continue
+            count = 1 + (src + dest) % 5
+            total += count
+            if host == peer:
+                expected[0] += count
+                if i // 2 == j // 2:
+                    expected[2] += count
+    if not smoke:
+        require(0 < expected[0] < total, 'need both intra-host and inter-host traffic')
+    rows = {}
+    for line in output.strip().splitlines():
+        match = re.fullmatch(r'bytes/value=(\d+) limit=(-?\d+) shared=(\d+) fallback=(\d+)', line)
+        require(match, 'malformed shared halo result')
+        width, limit, local, fallback = map(int, match.groups())
+        key = f'{width}/{limit}'
+        require(width in (4, 8) and limit in expected and key not in rows, 'unexpected halo case')
+        require(local == expected[limit] and local + fallback == total, 'wrong halo route counts')
+        rows[key] = dict(shared=local, fallback=fallback)
+    require(len(rows) == 2 * len(expected), 'incomplete shared halo test')
+    return rows
 
 
 def compare(ref, cand, tolerance):
@@ -120,8 +176,14 @@ def run(args, report, ranks):
     item['hosts'] = hosts
     item['hierarchy'] = hierarchy(launch(args.candidate / 'test_mpi_pipeline', 48, hosts),
                                   ranks, hosts)
+    if args.shared_halo:
+        item['shared_halo'] = shared_halo(launch(args.candidate / 'test_mpi_shared_halo'),
+                                          item['mapping'], args.smoke)
     cases = [('transport', ['mpi_transport', *args.grid, 64],
               lambda out: transport(out, ranks, args.grid))]
+    if args.shared_halo:
+        cases.append(('shared_transport', ['mpi_transport_shared', *args.grid, 64],
+                      lambda out: shared_transport(out, item['mapping'], args.grid, args.smoke)))
     for matrix in args.matrix:
         cases.append((str(matrix), ['mpi_pressure_modes', matrix, 1],
                       lambda out, path=matrix: pressure(out, path)))
@@ -130,7 +192,11 @@ def run(args, report, ranks):
         for i in range(args.repeat):
             for side in ((1, 0) if i % 2 else (0, 1)):
                 build = (args.reference, args.candidate)[side]
-                data[side].append(parse(launch(build / cmd[0], *cmd[1:])))
+                if name == 'shared_transport' and side == 0:
+                    output = launch(build / 'mpi_transport', *cmd[1:])
+                    data[side].append(transport(output, ranks, args.grid))
+                else:
+                    data[side].append(parse(launch(build / cmd[0], *cmd[1:])))
         if not args.smoke:
             item['comparisons'][name] = compare(*data, args.tolerance)
 
@@ -149,6 +215,8 @@ def main():
     parser.add_argument('--repeat', type=int, default=4)
     parser.add_argument('--timeout', type=int, default=900)
     parser.add_argument('--tolerance', type=float, default=0, help='allowed fractional slowdown')
+    parser.add_argument('--shared-halo', action='store_true',
+                        help='verify candidate shared and fallback routes against rank placement')
     parser.add_argument('--smoke', action='store_true', help='functional check only')
     args = parser.parse_args()
     args.reference, args.candidate = args.reference.resolve(), args.candidate.resolve()

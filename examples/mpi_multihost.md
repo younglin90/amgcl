@@ -47,3 +47,50 @@ add `--smoke --ranks 2 --repeat 1 --grid 12 10 8`. This relaxes host count
 and binding restrictions, omits performance comparisons, and always leaves
 `multihost_verified` false. Run parser tests with
 `python3 tests/test_mpi_multihost.py`.
+
+## Shared-memory checks
+
+Add `--shared-halo` to test the optional shared-memory route. Also build
+`test_mpi_shared_halo` and `mpi_transport_shared` in the candidate tree.
+For a full run, place consecutive ranks on each host, for example with
+`--map-by slot --bind-to core` and an allocation that spans at least two
+hosts at every rank count. Interleaving ranks across hosts may leave no
+on-host edges for the transport stencil. A full run rejects transport
+samples that do not use both shared windows and MPI fallback.
+
+For each placement the asymmetric five-row fixture checks FP32 and FP64,
+including delayed readers, forced fallback and groups of two. The harness
+reconstructs expected routing counts from the placement and fixture.
+It also compares reference `mpi_transport` against candidate
+`mpi_transport_shared` in a separate alternating series. Shared window setup
+is charged to setup and total time. Counts are collected after timing and
+report values per exchange summed over ranks. For grids with at least as
+many z planes as ranks, each boundary exchanges two planes in total, so
+the harness also checks exact transport counts against the host order.
+The same comparison thresholds apply as for the standard transport case.
+Smoke runs permit one route and do not establish speed or multi-host coverage.
+
+### Single-host validation against a175f0a
+
+Open MPI 5.0.7, GCC 14.2, C++17, -O2, OpenMP with one thread per rank.
+The asymmetric FP32 and FP64 checks passed at 1, 2, 4 and 8 ranks. At 4 and
+8 ranks with two-rank groups, the fixture sent 5 shared and 25 fallback
+values, and 18 shared and 108 fallback values respectively. The 48-by-48
+hierarchical CG checks had true relative residual at most 8.19e-9. The
+50-by-50 five-point test with diagonal 5 and neighbors -1 took 4, 5, 6 and
+6 pressure iterations at those rank counts.
+
+On a 48 by 40 by 32 transport grid with two bound ranks, four paired samples
+(two ABBA blocks) all took 25 iterations with relative residual 9.39e-10 and
+maximum error 4.39e-9 or less. Shared windows carried 3,840 values per
+exchange. Ordinary and shared total medians were 0.4703 and 0.2807 seconds,
+with ranges 0.2782–0.5338 and 0.2406–0.7778 seconds. This shared VM smoke
+run is too variable to establish a speed benefit. Full multi-host validation
+at 16, 32 and 64 ranks remains outstanding.
+
+A separate 12 by 10 by 8 sanity check at 1, 4 and 8 ranks matched 16
+iterations and a residual below 6.70e-10. Single ordinary/shared totals
+were 0.0020/0.0040, 0.654/0.955 and 2.554/3.994 seconds. The last two
+layouts oversubscribed two CPUs. Small-case setup overhead and those
+slowdowns rule out an unconditional switch. The new target only measures
+the existing opt-in implementation. Default solver behavior is unchanged.

@@ -1,6 +1,7 @@
 import unittest
 
-from mpi_multihost import placement, pressure, transport, hierarchy, compare, sample
+from mpi_multihost import (placement, pressure, transport, hierarchy, compare, sample,
+                           shared_halo, shared_transport)
 
 
 class MultiHostTests(unittest.TestCase):
@@ -40,6 +41,38 @@ class MultiHostTests(unittest.TestCase):
         for bad in [lines[1:], lines[:-1], ['shared_domains 1'] + lines[1:], lines + lines[1:]]:
             with self.assertRaises(ValueError):
                 hierarchy('\n'.join(bad), 16, 2)
+
+    def test_shared_transport(self):
+        line = '\n48 4 64 9 1e-10 1e-8 0.15 0.3'
+
+        def parse(header, hosts='aabb', smoke=False):
+            mapping = [dict(host=h) for h in hosts]
+            return shared_transport(header + line, mapping, [4, 3, 4], smoke)
+
+        self.assertEqual(parse('shared 48 fallback 24')['shared'], 48)
+        self.assertEqual(parse('shared 72 fallback 0', 'aaaa', True)['fallback'], 0)
+        with self.assertRaisesRegex(ValueError, 'both routes'):
+            parse('shared 0 fallback 72', 'abab')
+        for header in ['shared 24 fallback 48', 'shared 72 fallback 0', 'shared -1 fallback 73']:
+            with self.assertRaises(ValueError):
+                parse(header)
+
+    def test_shared_halo(self):
+        # Interleaved hosts. Rank 2 is send-only.
+        mapping = [dict(rank=i, host='ab'[i % 2]) for i in range(4)]
+        # 0 receives 2+3+4, 1 receives 2+4+5, 3 receives 4+5+1.
+        # 0<-2, 1<-3 and 3<-1 stay on-host.
+        lines = [f'bytes/value={w} limit={limit} shared={local} fallback={30-local}'
+                 for w in (4, 8) for limit, local in ((0, 13), (1, 0), (2, 13), (-1, 0))]
+        rows = shared_halo('\n'.join(lines), mapping[::-1], False)
+        self.assertEqual(rows['4/2'], dict(shared=13, fallback=17))
+        for bad in [lines[1:], lines + lines[:1], lines[:-1] + ['invalid'],
+                    [line.replace('shared=13 fallback=17', 'shared=0 fallback=30') for line in lines]]:
+            with self.assertRaises(ValueError):
+                shared_halo('\n'.join(bad), mapping, False)
+        single = [dict(row, host='one') for row in mapping]
+        with self.assertRaisesRegex(ValueError, 'inter-host'):
+            shared_halo('\n'.join(lines), single, False)
 
     def test_regression(self):
         ref = [sample(5, 1e-9, t) for t in [1, 1, 100]]
