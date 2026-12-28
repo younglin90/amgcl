@@ -73,3 +73,50 @@ The parabolic_fem solve median increased by 6.8% and the total effect
 changed sign across blocks. Two binary searches per thread are a small
 fraction of the work. These timings do not isolate the benefit of caching
 the cuts. The default weighted implementation is unchanged.
+
+## Restoring contiguous factor rows on retry
+
+After a complete factorization failed the positive inverse-pivot check,
+the trial used known lower and upper row counts to restore two spans
+from each input row. The first nonlower column had already been checked.
+Only rows with a unique diagonal separating the spans used this path.
+The usual split remained in effect after an exact zero-pivot exception.
+Factorization compacts each row, so both values and columns still need
+to be copied. The pivot floor test passed at 1/2/4/8 threads.
+
+Each condition used four separate ABBA launches of pressure_modes
+against dd32b0c and the proposed change. We used GCC -O2, C++17,
+NDEBUG, AMGCL_NO_BOOST, AMGCL_ENABLE_SPD_ZERO_RETRY and passive OpenMP
+bound to consecutive logical CPUs from zero. Times are arithmetic
+means in seconds including setup and solve, excluding input, load
+generation and independent residual evaluation. Mixed denotes mixed
+BiCGStab. The other modes used FP64. Other logical CPUs on the same VM
+also ran work, so cache and bandwidth contention remain possible.
+
+| Threads | Matrix | Solver | Steps | Worst true relative residual | Total s original / trial |
+|---:|---|---|---:|---:|---:|
+| 1 | cfd2 | BiCGStab | 67 | 8.00718e-09 | 6.8803 / 6.4015 |
+| 1 | cfd2 | CG | 182 | 9.95135e-09 | 7.5032 / 7.8495 |
+| 1 | cfd2 | Mixed | 68 | 9.48799e-09 | 6.6093 / 6.4095 |
+| 1 | cfd1 | BiCGStab | 46 | 5.65864e-09 | 2.2068 / 3.8590 |
+| 1 | cfd1 | CG | 79 | 8.03892e-09 | 1.6891 / 1.7164 |
+| 1 | cfd1 | Mixed | 47 | 8.86445e-10 | 2.8254 / 2.8569 |
+| 1 | parabolic_fem | BiCGStab | 8 | 9.48883e-09 | 1.8391 / 1.5728 |
+| 1 | parabolic_fem | CG | 13 | 8.28166e-09 | 1.7968 / 2.6042 |
+| 1 | parabolic_fem | Mixed | 8 | 7.45771e-09 | 1.4717 / 1.4546 |
+| 4 | cfd2 | BiCGStab | 69 | 8.39274e-09 | 5.6901 / 6.0196 |
+| 4 | cfd2 | CG | 182 | 9.95135e-09 | 7.5199 / 6.1134 |
+| 4 | cfd2 | Mixed | 72 | 7.65731e-09 | 5.6313 / 6.1503 |
+| 4 | cfd1 | BiCGStab | 46 | 5.65864e-09 | 2.1609 / 2.3277 |
+| 4 | cfd1 | CG | 76 | 8.95486e-09 | 1.8548 / 1.9913 |
+| 4 | cfd1 | Mixed | 47 | 2.13817e-09 | 2.7652 / 2.3863 |
+| 4 | parabolic_fem | BiCGStab | 8 | 9.48883e-09 | 1.5770 / 1.3726 |
+| 4 | parabolic_fem | CG | 13 | 8.28166e-09 | 1.0719 / 1.1623 |
+| 4 | parabolic_fem | Mixed | 8 | 7.4577e-09 | 1.0955 / 1.1443 |
+
+All 72 solves retained their per-layout iteration counts and passed
+the 1e-8 residual check. Mean total fell in 7 of 18 conditions.
+The two single-thread cfd1 BiCGStab trial times were 5.554 and
+2.164 s. Both were retained. Four-thread cfd2 CG improved while both
+BiCGStab modes on the same layout slowed. The measurements do not
+establish a consistent net benefit. No change was adopted.
