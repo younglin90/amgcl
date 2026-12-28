@@ -870,3 +870,81 @@ ILU tests at 1, 2, 4 and 8 ranks. The repeated-block matrix needed four
 CG steps at each rank count. Across the twelve combinations of cfd1,
 cfd2 and parabolic_fem with those rank counts, every step count and
 printed true residual agreed with the f5e0d03 reference.
+
+## Hosted pressure regression audit through d5f421e
+
+Of the first 25 commits after 7c4255a, 21 have a completed pressure
+workflow. The four earlier commits have no pressure results. The
+separate general CI workflow succeeded on 14 commits, failed on six
+and was cancelled on five. Both workflows passed on d5f421e. A pressure
+pass does not override a compiler or test failure in general CI.
+
+The table uses the actual header reference from each job log. Six
+runs compare with 7c4255a and 15 with the preceding commit. The four
+numeric columns show the median paired candidate / reference ratio
+of total seconds. Values above one are slower. Each row links to
+its run. All 84 comparisons met the workflow budget and kept the same
+median iteration count, respectively 4, 8, 4 and 9. For comparisons
+against 7c4255a alone, ratios ranged from 0.9740 to 1.0134. Do not
+chain ratios across hosts or use these manufactured grids to infer
+large CFD, multi-node or GPU performance.
+
+| Commit | Reference | Cube CPU | Cube MPI | Duct CPU | Duct MPI | General CI |
+|---|---|---:|---:|---:|---:|---|
+| [d5f421e](https://github.com/younglin90/amgcl/actions/runs/52195482609) | d880c20 | 0.9975 | 1.0026 | 1.0075 | 1.0085 | success |
+| [d880c20](https://github.com/younglin90/amgcl/actions/runs/52192293021) | f5e0d03 | 1.0065 | 1.0017 | 0.9996 | 1.0046 | success |
+| [f5e0d03](https://github.com/younglin90/amgcl/actions/runs/52190269824) | 73b921f | 1.0010 | 1.0059 | 1.0019 | 1.0036 | success |
+| [73b921f](https://github.com/younglin90/amgcl/actions/runs/52188222354) | 7c4255a | 0.9943 | 1.0007 | 0.9985 | 0.9994 | success |
+| [7c9c1bd](https://github.com/younglin90/amgcl/actions/runs/52186630371) | 7c4255a | 1.0028 | 1.0106 | 0.9928 | 1.0064 | cancelled |
+| [9df77e5](https://github.com/younglin90/amgcl/actions/runs/52185318256) | 7c4255a | 1.0029 | 0.9996 | 1.0134 | 0.9826 | success |
+| [e6f9738](https://github.com/younglin90/amgcl/actions/runs/52179847028) | 7c4255a | 1.0017 | 1.0001 | 0.9818 | 0.9740 | success |
+| [8108a93](https://github.com/younglin90/amgcl/actions/runs/52147733843) | a1192ef | 0.9945 | 1.0096 | 1.0040 | 0.9973 | success |
+| [a1192ef](https://github.com/younglin90/amgcl/actions/runs/52143889714) | 7c4255a | 1.0014 | 1.0100 | 0.9960 | 1.0039 | success |
+| [9721ffe](https://github.com/younglin90/amgcl/actions/runs/52140816639) | 7c4255a | 1.0128 | 1.0128 | 0.9907 | 0.9929 | success |
+| [a25e72d](https://github.com/younglin90/amgcl/actions/runs/52135667595) | 9efb4a3 | 1.0057 | 1.0020 | 0.9972 | 1.0082 | success |
+| [9efb4a3](https://github.com/younglin90/amgcl/actions/runs/52134645665) | 095cfd5 | 1.0152 | 1.0061 | 0.9909 | 1.0290 | success |
+| [095cfd5](https://github.com/younglin90/amgcl/actions/runs/52133134437) | dda591e | 0.9960 | 1.0069 | 1.0055 | 0.9861 | cancelled |
+| [dda591e](https://github.com/younglin90/amgcl/actions/runs/52130454927) | e08db6d | 1.0143 | 0.9964 | 1.0012 | 0.9984 | success |
+| [e08db6d](https://github.com/younglin90/amgcl/actions/runs/52129790381) | 3a05d99 | 0.9843 | 0.9921 | 0.9934 | 1.0012 | cancelled |
+| [3a05d99](https://github.com/younglin90/amgcl/actions/runs/52126582708) | a501bef | 0.9982 | 1.0013 | 1.0033 | 1.0266 | success |
+| [a501bef](https://github.com/younglin90/amgcl/actions/runs/52123240928) | 0ff0e02 | 1.0049 | 0.9948 | 1.0091 | 0.9943 | success |
+| [0ff0e02](https://github.com/younglin90/amgcl/actions/runs/52121985037) | a5ebc2d | 0.9966 | 1.0042 | 1.0050 | 1.0031 | failure |
+| [a5ebc2d](https://github.com/younglin90/amgcl/actions/runs/52121345184) | 078b37c | 1.0068 | 1.0044 | 1.0093 | 1.0140 | cancelled |
+| [078b37c](https://github.com/younglin90/amgcl/actions/runs/52119941668) | b13b9af | 1.0117 | 1.0088 | 0.9913 | 1.0168 | failure |
+| [b13b9af](https://github.com/younglin90/amgcl/actions/runs/52119064393) | 1d7d062 | 1.0069 | 1.0005 | 0.9892 | 0.9998 | failure |
+
+## Pressure tuner experiment pending full validation
+
+This is an unmerged experiment against d5f421e for priorities 21 and
+23. Adjacent candidates with the same cycle, coarse threshold, direct
+solver setting, transfer drop and smoother type share one hierarchy.
+Only the sweep count and extra coarse smoothing flag can vary. Each
+eligible pilot starts from zero and is charged the same standalone
+setup cost. The winning settings are restored before the second RHS.
+An over-budget hierarchy is rejected once for the adjacent group,
+and FGMRES allocation is deferred until the first eligible hierarchy.
+
+The rejection test used two ILU V-cycle candidates from pressure_tune,
+an all-ones RHS, maximum operator complexity 1.0 and FP64. GCC -O2
+with OpenMP, passive waiting and pinned CPUs. Each row contains two
+measurements per build in ABBA order, 24 runs in total. All searches
+rejected both candidates as required. Times cover construction up to
+the expected exception. Memory is peak process RSS including input.
+
+| Matrix | Threads | Rejection seconds d5f421e / trial | Peak MiB d5f421e / trial |
+|---|---:|---:|---:|
+| cfd1 | 1 | 0.5822 / 0.2280 | 220.1 / 164.0 |
+| cfd2 | 1 | 1.1010 / 0.5051 | 366.5 / 269.7 |
+| parabolic_fem | 1 | 1.8538 / 0.8948 | 791.1 / 380.1 |
+| cfd1 | 4 | 0.6072 / 0.2498 | 222.6 / 165.1 |
+| cfd2 | 4 | 1.0003 / 0.4860 | 371.4 / 272.1 |
+| parabolic_fem | 4 | 1.0271 / 0.4367 | 796.8 / 381.9 |
+
+No linear solve is timed in that table. In the separate feasible
+one-thread cfd1 comparison, both pilots took 87 steps in both builds.
+Median calibration was 2.9799 / 2.7913 s. Total including the second
+RHS was 4.9300 / 4.7942 s. All four launches exceeded 5% peak guest
+steal. An earlier prototype took longer on this case. Timing remains
+inconclusive. The remaining feasible matrix and thread combinations
+need their outputs checked after an execution interruption. Neither
+priority has been counted as verified.
