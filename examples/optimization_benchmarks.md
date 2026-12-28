@@ -1307,3 +1307,43 @@ count matched. The VM was shared with other benchmarks.
 The marker array used half as much memory for these products, but both
 rebuild and total time rose on cfd1. The change was withheld. The
 observations cannot isolate marker access costs from host interference.
+
+## Comparing weighted leader counts at four ranks
+
+An experiment at 3ec8770 compared the configured weighted placement
+to one leader and half as many leaders as nonempty ranks. The setup
+used a single allgather of per-rank scores for all distinct maps after
+computing global work offsets. Mapping would recompute the choice to
+avoid retaining a stale result. The opt-in cost guard used a message
+cost of 4096 equivalent nonzeros and a value cost of one, with the
+pressure row limits in both modes. This is a sensitivity test of that
+particular charge. It was not inferred from network timings.
+
+The standard cost-merge unit tests with additional checks for the
+minimum score, uneven stencils and full solves passed on 1/2/4/8
+ranks. The four-rank driver used the same FP64 adaptive ILU CG
+pressure search, fixed input ordering, passive waiting and one thread
+per rank on CPUs 4–7. ABBA means include selection in setup. Total
+is maximum rank time through CG, excluding file input and independent
+residual verification. All 12 solves matched on iterations and printed
+residual.
+
+| Matrix | Steps | Relative residual | Setup s fixed / search | Total s fixed / search |
+|---|---:|---:|---:|---:|
+| cfd1 | 93 | 8.80025e-09 | 1.5004 / 1.2912 | 8.0213 / 7.6663 |
+| cfd2 | 218 | 9.71599e-09 | 1.8134 / 1.8368 | 23.4341 / 25.0898 |
+| parabolic_fem | 11 | 5.39434e-09 | 2.3709 / 2.7397 | 4.4605 / 4.4644 |
+
+A separate setup trace recorded the estimated peak cost at the first
+eligible coarse level. The three columns show the existing unmerged
+layout and the two proposed costs in equivalent nonzeros.
+
+| Matrix | Coarse rows | Unmerged | Fixed proposal | Best proposal |
+|---|---:|---:|---:|---:|
+| cfd1 | 2766 | 57033 | 181322 | 100027 |
+| cfd2 | 4955 | 76907 | 136124 | 136124 |
+| parabolic_fem | 1036 | 20625 | 29739 | 21184 |
+
+Both paths rejected all three merges. Thus the differing total times
+cannot be credited to better distribution. No leader-search change
+was adopted. Calibration of the communication charge remains open.

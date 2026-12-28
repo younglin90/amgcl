@@ -84,3 +84,76 @@ Searches took 5.284 and 2.974 seconds over six and four launches,
 respectively. This is a launch-count check on one VM. It does not measure
 physical NUMA locality. The real topology was hidden and strict mode
 rejected it as expected.
+
+## Optional limit for a short sequence
+
+Pass `--future-solves N` to mpi_layout.py when N more solves of
+the same type are planned after calibration. This mode includes
+pruning and times the baseline twice first. It spends at least two
+launches to check the reference. It cannot guarantee an upper time
+limit because the duration of the next solve is unknown.
+
+With a valid baseline, let B be its median seconds and E elapsed
+calibration time, including launcher and input. Stop trying new
+layouts when E/N reaches B. After observing a first candidate time
+T, a two-pass median can never be smaller than T/2. Skip that
+candidate's second launch when E/N reaches B minus T/2 or the first
+time failed the original 10% gain rule. The final winner must also
+recover calibration cost over the planned sequence. A failed
+baseline allows a full fallback comparison. A noisy baseline
+invalidates the search. Without the flag the old order, gain test
+and reporting are unchanged.
+
+For deterministic observations, three layouts, all three baselines,
+two observations per layout drawn from failure or 8, 9, 10 seconds,
+N in 2, 4, 8, 80 and a fixed charge of ten seconds per launch gave
+49,152 simulations. At the same elapsed charge, decisions and
+failures matched evaluating every observation with the repayment
+rule. The bounded simulation omitted 65,808 of 294,912 launches.
+This checks the bound, without assuming real launches take ten seconds.
+
+A live comparison on 3ec8770 used mpi_pressure_modes.cpp, GCC -O2,
+FP64 adaptive ILU CG, Open MPI, passive waiting, CPUs 0 and 1,
+one baseline rank with two threads or two single-threaded ranks.
+A used `--prune`, B used `--future-solves 2`, in ABBA order.
+Time pairs are means of two observations per arm. Calibration is
+measured. The last column adds twice the winning layout's measured
+median to calibration and is a projection only. All measurements
+were retained, including high CPU steal. Two reference launches
+already consume the short horizon under these conditions.
+
+| Matrix | Launches ABBA | Selected ranks ABBA | Steps at 1 / 2 ranks | Worst true residual | Calibration s A / B | Projected s A / B |
+|---|---|---|---|---:|---:|---:|
+| parabolic_fem | 3/2/2/4 | 1/1/1/2 | 14 / 10 | 5.17839e-09 | 28.9325 / 19.9731 | 35.5448 / 32.0355 |
+| cfd1 | 4/2/2/4 | 2/1/1/2 | 76 / 83 | 9.46341e-09 | 23.3531 / 11.4233 | 29.6250 / 19.6639 |
+| cfd2 | 3/2/2/4 | 1/1/1/2 | 182 / 141 | 9.95135e-09 | 41.1632 / 26.2636 | 59.7381 / 47.9955 |
+
+The savings here come from fewer calibration launches. A different
+rank count can change the number of iterations. For example, on
+parabolic_fem one rank takes 14 steps and two ranks take 10. This
+option does not change the numerical solver or establish a speedup
+for a single solve. Eight-rank timings remain open.
+
+### Measured follow-up
+
+We then executed each winning command twice in the same ABBA order.
+All 34 calibration solves and 24 follow-up solves met 1e-8. For each
+matrix and fixed layout, step counts matched across launches. The
+last timing adds measured calibration to elapsed time for the two
+follow-up launches, including launcher and file input. These were
+separate launches after the calibration experiment. The inner time
+column counts only the two solver-reported totals. Values are means
+per arm.
+
+| Matrix | All steps A / B | Two inner totals s A / B | All elapsed s A / B | Worst follow-up residual |
+|---|---:|---:|---:|---:|
+| parabolic_fem | 67.0000 / 56.0000 | 4.0761 / 3.6688 | 39.0545 / 28.4204 | 5.17839e-09 |
+| cfd1 | 484.0000 / 304.0000 | 4.3912 / 4.3809 | 30.5306 / 18.3869 | 9.46341e-09 |
+| cfd2 | 898.5000 / 728.0000 | 12.9434 / 15.4399 | 58.1359 / 45.0605 | 9.95135e-09 |
+
+On cfd2 the bounded mode kept the one-rank reference for both launches
+of the search, whereas one of the two controls selected two ranks.
+The one-rank layout needed 182 steps versus 141 at two ranks. Mean
+inner total rose 19.3% while the measured short workload fell 22.5%.
+The change is opt-in. These results do not justify selecting the same
+layout for a longer sequence.

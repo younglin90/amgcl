@@ -1,4 +1,4 @@
-from mpi_layout import local_layouts, trials, choose, sample, topology, estimate, reliable, main
+from mpi_layout import bounded_trials, local_layouts, trials, choose, sample, topology, estimate, reliable, main
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -67,6 +67,35 @@ class Layout(unittest.TestCase):
         self.assertEqual(run([10,None]), ([1,2,4,8,4,2,1],1))
         for ref in ([10,10], [10,None], [None,10], [10,15]):
             self.assertEqual(run(ref)[1],run(ref,False)[1])
+
+    def test_bounded(self):
+        def run(ref, future, noisy=()):
+            times={1:[],2:[],4:[]}
+            observed=[]
+            for r in bounded_trials(list(times),2,times,noisy,future,lambda: len(observed)*10):
+                t={1:[4,3],2:ref,4:[9,8]}[r][observed.count(r)]
+                observed.append(r)
+                if t is not None:
+                    times[r].append(t)
+            return observed
+        self.assertEqual(run([10,10],2),[2,2])
+        self.assertEqual(run([10,10],4),[2,2,1,4])
+        self.assertEqual(run([10,10],6),[2,2,1,4,1])
+        self.assertEqual(run([10,None],1),[2,2,1,4,4,1])
+        self.assertEqual(run([10,10],100,{2}),[2,2])
+
+    @patch('mpi_layout.os.sched_getaffinity', return_value={0,1})
+    @patch('sys.argv',['layout','solver','matrix','--workers','2','--future-solves','10'])
+    @patch('builtins.print')
+    def test_horizon_choice(self, output, *_):
+        def result(t):
+            return CompletedProcess([],0,stdout=json.dumps(
+                dict(code=0,output=[f'a 1 30 1e-9 {t} 0 0 0'])))
+        for cost, expected in [(6,2),(6.1,1)]:
+            with patch('mpi_layout.subprocess.run',side_effect=list(map(result,[1,1,.4,.4]))), \
+                    patch('mpi_layout.time.monotonic',side_effect=[0,1,2,cost]):
+                main()
+            self.assertEqual(json.loads(output.call_args[0][0])['ranks'],expected)
 
     def test_amortization(self):
         t = {1: [4, 6], 2: [3, 4]}

@@ -96,6 +96,33 @@ def trials(layouts, baseline, times, noisy, prune):
         yield from deferred
 
 
+def bounded_trials(layouts, baseline, times, noisy, future, elapsed):
+    """Bound the extra search by the remaining reference runtime."""
+    yield baseline
+    yield baseline
+    if baseline in noisy:
+        return
+    alternatives = [r for r in layouts if r != baseline]
+    if len(times[baseline]) != 2:
+        # No usable reference. Preserve a two-pass fallback search.
+        yield from alternatives
+        yield from reversed(alternatives)
+        return
+    ref = times[baseline]
+    bound = statistics.median(ref)
+    for ranks in alternatives:
+        if elapsed() / future >= bound:
+            return
+        yield ranks
+    for ranks in reversed(alternatives):
+        if ranks in noisy or not times[ranks]:
+            continue
+        first = times[ranks][0]
+        # Even a zero-time second trial cannot beat this lower bound.
+        if first < 0.9 * ref[0] and elapsed() / future < bound - 0.5 * first:
+            yield ranks
+
+
 def estimate(times, baseline, best, cost):
     # Calibration is extra work. Count only future solves and exclude
     # launcher savings when projecting the break-even point.
@@ -122,9 +149,13 @@ def main():
                     help='use one CPU per core and keep each rank inside one NUMA node')
     ap.add_argument('--prune', action='store_true',
                     help='skip second trials that cannot pass the two-pass gain test')
+    ap.add_argument('--future-solves', type=int,
+                    help='time the baseline twice first and limit calibration to the projected solve budget')
     ap.add_argument('--max-steal', type=float,
                     help='exclude layouts with missing or excessive per-CPU steal')
     args = ap.parse_args()
+    if args.future_solves is not None and args.future_solves < 1:
+        ap.error('--future-solves must be positive')
     if args.max_steal is not None and not 0 <= args.max_steal <= 1:
         ap.error('--max-steal must be between zero and one')
     start = time.monotonic()
@@ -146,7 +177,11 @@ def main():
     times = {r: [] for r in layouts}
     commands = {}
     noisy = set()
-    for ranks in trials(layouts, args.baseline, times, noisy, args.prune):
+    plan = (trials(layouts, args.baseline, times, noisy, args.prune)
+            if args.future_solves is None else
+            bounded_trials(layouts, args.baseline, times, noisy, args.future_solves,
+                           lambda: time.monotonic() - start))
+    for ranks in plan:
         cmd = [sys.executable, str(Path(__file__).with_name('mpi_bench_host.py')),
                '-n', str(ranks), '--threads', str(n//ranks),
                '--pin-threads', '--cpus', ','.join(map(str, ids[:n])), args.binary, args.matrix, '1']
@@ -164,6 +199,9 @@ def main():
         ap.error('inconclusive timing for the baseline layout')
     best = choose({r: t for r,t in times.items() if r not in noisy}, args.baseline)
     cost = time.monotonic() - start
+    projected = estimate(times, args.baseline, best, cost)
+    if args.future_solves is not None and projected is not None and projected > args.future_solves:
+        best = args.baseline
     print(json.dumps(dict(topology=source, ranks=best, threads=n//best,
                           seconds=times, command=commands[best],
                           environment={'OMP_PROC_BIND':'close'},
