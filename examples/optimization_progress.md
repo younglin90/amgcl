@@ -8,10 +8,10 @@ does not count as a pass.
 ## Remaining work by primary dependency
 
 Each open priority appears once, under its main pending check.
-Twenty-two tasks have verified coverage below. Three cover measurement
+Twenty-three tasks have verified coverage below. Three cover measurement
 and regression detection. Two cover the Schwarz implementations on
 the tested transport grids. Two cover MPI reordering on the tested
-single host. Three cover pressure tuning on the tested CPU matrices.
+single host. Four cover pressure tuning on the tested CPU matrices.
 Three cover CPU batch products, residual norms and Jacobi sweeps.
 Two cover triangular scheduling and serial dispatch.
 One covers MPI rank sensitivity on the tested cfd1 splits.
@@ -29,7 +29,7 @@ neither a count of running jobs nor a certification of completion.
 | Physical hardware | 15 | 11, 29, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 59 | Run on physical GPUs, a visible NUMA topology or multiple hosts as applicable. |
 | Production data | 5 | 53, 54, 55, 56, 57 | Check real transient loads and updates against the manufactured tests. |
 | Regression or no gain | 7 | 3, 9, 12, 22, 25, 32, 39 | Improve or reject the candidate that lost time or iterations, or failed to reduce total time. |
-| Policy refinement | 4 | 10, 19, 20, 27 | Select the policy and include its selection cost in the comparison. |
+| Policy refinement | 3 | 10, 19, 27 | Select the policy and include its selection cost in the comparison. |
 | Timing unresolved | 7 | 4, 5, 18, 34, 35, 40, 58 | Repeat matched timing where noise or workload sensitivity obscured the result. |
 
 ## Evidence by priority
@@ -55,7 +55,7 @@ neither a count of running jobs nor a certification of completion.
 | 17 | Selective overlap | Verified | Asymmetric selection matched the Thomas reference. Selective setup and total medians decreased on all 12 tested selective combinations versus d880c20 after repeats. The overlap threshold remains an explicit choice. See mpi_transport.md. |
 | 18 | Adaptive pivot repair | In progress | Fixed-count retry restored five cfd2 conditions. The other 13 matched in iterations. Opt-in exact zero recovery restored six blocked CPU cases. 168 real CPU runs and 12 real MPI solves preserved convergence. Four-thread cfd1 median block ratio 1.0655 for retry. Schedule reuse and prefix skipping trial 1.0405 against retry. A further 72-solve early termination trial lost time on four-thread cfd2 CG. See pressure_retry_trials.md. |
 | 19 | Coarse correction | In progress | Matched V, limited W and K pilots on three large pressure matrices. Independent calibration of correction accuracy remains open. See pressure_tuner.md. |
-| 20 | Coarse solver selection | In progress | Direct vs smoother tested on 1024 rows. Larger direct thresholds tested with ILU. |
+| 20 | Coarse solver selection | Verified | Opt-in elimination of equivalent direct thresholds preserved candidate steps and reduced mean total at 1/4 threads. Separate direct vs smoother checks passed on the same three matrices at one thread. See pressure_tuner.md. |
 | 21 | Operator complexity | Verified | Tested equality and rejection at the complexity cap. Sharing repeated rejections reduced median time by 44.9–64.8% on three matrices at 1/4 threads. See pressure_tuner.md. |
 | 22 | Interpolation sparsification | In progress | Interpolation row sums, R=P transpose and coarse coverage checked. Dropping hurt cfd1 iterations. |
 | 23 | Adaptive smoothing | Verified | Both policies matched pilot steps with and without hierarchy reuse at 1/4 threads. Calibration fell in all six cases. Total was variable on four-thread cfd2. See pressure_tuner.md for the same-binary control. |
@@ -69,7 +69,7 @@ neither a count of running jobs nor a certification of completion.
 | 31 | SpMV bandwidth | Verified | Interleaving eight FP64 vectors reduced time for twelve products including conversion by 26.6–74.5% over independent CSR on three matrices at 1/4/8 threads. Single-vector results in pressure_cache.md. See host_batch.md. |
 | 32 | Local index compression | In progress | Checked local narrowing and storage donation tests passed. Slower 10M total in two-rank trials. Conversion and row split variants withheld. See mpi_transport.md. |
 | 33 | Vector fusion | Verified | Optional fused residual squares reduced kernel medians in 18 CPU cases. All Jacobi checks passed. Two total-time slowdowns did not repeat under phase timing. See host_batch.md. |
-| 34 | RAP workspace reuse | In progress | Five operators, 240 solves. Rebuild time fell in 8 of 10 conditions but total fell in 5. Eager first-rebuild storage withheld. |
+| 34 | RAP workspace reuse | In progress | Five operators, 240 solves. Rebuild time fell in 8 of 10 conditions but total fell in 5. Eager first-rebuild storage withheld. Narrow markers increased cfd1 total in a 72-solve follow-up. See optimization_benchmarks.md. |
 | 35 | MPI and OpenMP tuning | In progress | Three matrices, 21 combinations, 336 matched solves and 24 follow-ups. Calibration requires 12 to 53 future solves in the measured searches. Eight-rank cfd2 timing unresolved. See mpi_transport.md. |
 | 36 | OpenMP team reuse | Verified | Zero start and checked continuation with persistent sweeps matched old steps and residuals. Three matrices at 1/4/8 threads, one and eight RHS. Original smoothing and manufactured solves timed separately. See host_batch.md. |
 | 37 | Triangular solve scheduling | Verified | Optional per-level work threshold avoided 8680 or 8714 barriers per factor solve on cfd1 and cfd2, retaining parallel parabolic_fem. Factor residuals below 2.5e-16. See host_batch.md. |

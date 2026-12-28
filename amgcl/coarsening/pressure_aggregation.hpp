@@ -17,6 +17,8 @@ struct pressure_aggregation : smoothed_aggregation<Backend> {
     using base = smoothed_aggregation<Backend>;
     struct statistics {
         size_t coarse_nnz = 0, transfer_nnz = 0, dropped = 0, levels = 1;
+        // Bounds for coarse_enough that would stop at the same level.
+        size_t last_rows = 0, min_fine_rows = 0;
     };
     struct params : base::params {
         float drop = 0;
@@ -74,6 +76,10 @@ struct pressure_aggregation : smoothed_aggregation<Backend> {
     std::shared_ptr<Matrix> coarse_operator(const Matrix &A, const Matrix &P, const Matrix &R) const {
         auto C = base::coarse_operator(A,P,R);
         if (trace) {
+            const size_t n = backend::rows(A);
+            if (!trace->min_fine_rows || n < trace->min_fine_rows)
+                trace->min_fine_rows = n;
+            trace->last_rows = backend::rows(*C);
             trace->coarse_nnz += C->nnz;
             ++trace->levels;
         }

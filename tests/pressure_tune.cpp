@@ -5,9 +5,13 @@
 #include <amgcl/io/mm.hpp>
 int main(int argc, char **argv) {
     const bool reuse = argc == 3 && std::string(argv[2]) == "--reuse";
+    const bool solvers = argc == 3 && std::string(argv[2]) == "--coarse-solvers";
+    const bool unique = argc == 3 && std::string(argv[2]) == "--unique-solvers";
+    const bool thresholds = solvers || (argc == 3 && std::string(argv[2]) == "--thresholds");
+    const bool skip = unique || (argc == 3 && std::string(argv[2]) == "--unique-thresholds");
     const bool cycles = argc == 3 && std::string(argv[2]) == "--cycles";
     const bool shared = argc == 3 && std::string(argv[2]) == "--shared-cycles";
-    if(argc != 2 && !reuse && !cycles && !shared) return 2;
+    if(argc != 2 && !reuse && !cycles && !shared && !thresholds && !skip) return 2;
     using tune = amgcl::solver::pressure_tuner;
     using M = tune::matrix;
     amgcl::io::mm_reader mm(argv[1]);
@@ -29,6 +33,16 @@ int main(int argc, char **argv) {
         {amgcl::cycle_kind::standard,1,500,true,0,true,false},
         {amgcl::cycle_kind::standard,1,500,true,0,true,true}
     };
+    if (thresholds || skip) {
+        o.deduplicate_thresholds=skip;
+        o.candidates[1]=o.candidates[0];
+        o.candidates[1].coarse_enough=512;
+        if (solvers || unique) {
+            auto smoother=o.candidates[1];
+            smoother.direct=false;
+            o.candidates.push_back(smoother);
+        }
+    }
     if (cycles || shared) {
         o.reuse_cycle_trials=shared;
         o.candidates.resize(1);
@@ -48,6 +62,10 @@ int main(int argc, char **argv) {
                   << " " << t.complexity << " " << t.iterations << " " << t.residual
                   << " " << t.setup << " " << t.solve << " " << t.rejection << std::endl;
     }
+    if (thresholds || skip)
+        std::cout<<"bounds "<<T.trials[0].stats.last_rows<<" "<<T.trials[0].stats.min_fine_rows
+                 <<" duplicate "<<T.trials[1].duplicate<<std::endl;
+    if ((solvers || unique) && T.trials[2].duplicate) return 8;
     if (shared && (!T.trials[1].reused || !T.trials[2].reused)) return 7;
     if (reuse && !T.trials[1].reused) return 6;
     std::fill(b.begin(),b.end(),1.);

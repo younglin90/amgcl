@@ -1286,3 +1286,24 @@ difference cannot be attributed to actually repeating elimination
 after a zero pivot. The extra schedule state and changed compaction
 loop did not improve this workload. The experimental change is
 withheld. The existing retry remains opt-in.
+
+### Narrow numeric product markers
+
+An isolated trial at 841efcc used int instead of ptrdiff_t for each
+thread's column-to-position marker when the cached product's terminal
+offset was below INT_MAX. Position arithmetic stayed in ptrdiff_t.
+Both builds ran only the cached sequence above, in ABBA order on
+CPU 3, one thread, GCC -O2 -DNDEBUG -fopenmp -DAMGCL_NO_BOOST.
+Times are means in seconds, baseline / narrow. The initial operator
+plus five diagonal updates gave 72 solves. Every per-step iteration
+count matched. The VM was shared with other benchmarks.
+
+| Matrix | Steps by solve | Rebuild s | Total s | Worst true residual |
+|---|---|---:|---:|---:|
+| parabolic_fem | 9/8/7/7/7/7 | 3.6339 / 3.4336 | 13.2456 / 12.0114 | 9.83469e-10 |
+| cfd1 | 59/42/39/35/36/33 | 1.7151 / 1.8676 | 18.0422 / 20.4739 | 9.66674e-10 |
+| cfd2 | 115/58/53/45/46/48 | 5.0109 / 3.6826 | 57.9554 / 51.1615 | 9.9997e-10 |
+
+The marker array used half as much memory for these products, but both
+rebuild and total time rose on cfd1. The change was withheld. The
+observations cannot isolate marker access costs from host interference.

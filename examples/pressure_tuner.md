@@ -251,3 +251,59 @@ was only 1.2%. The reduction in setup count from three to one is
 deterministic. The timing differences include shared-host interference
 and changes in which cycle won. They do not establish a faster individual
 cycle or a general speedup on future right-hand sides.
+
+## Skipping equivalent coarse solver thresholds
+
+The option is disabled by default.
+Use `deduplicate_thresholds` to avoid consecutive pilot solves that
+differ only in coarse size threshold. For terminal size L and minimum
+finer size U, every threshold in [L,U) stops at the same level. With
+a single level use the input size for L and no upper bound. A rejected
+trial or hierarchy that stopped above its threshold cannot justify a
+skip. A duplicate keeps the earlier measured statistics and score,
+sets `duplicate` and `reused`, and cannot displace the original on
+a tie. Its times are copied values. Use calibration for wall time.
+A new cycle group after a skip starts with fresh workspace.
+
+The same FP64 search protocol and ABBA order as above were used
+in a separate build for this option. The integrated unit tests cover
+both interval endpoints, changes in six other candidate properties,
+a chain of single-level skips, and a K pilot after a skipped V.
+They passed with 1, 2, 4 and 8 OpenMP threads with and without Boost,
+and in serial without Boost.
+
+### Coarse threshold pilots
+
+Compare `--thresholds` with `--unique-thresholds` for direct V
+pilots at 500 and 512. Each B launch skipped the second pilot.
+Both direct configurations had matching iteration counts in A.
+
+| Matrix | Threads | L / U | Steps | Calibration s A / B | Total s A / B | Worst second residual |
+|---|---:|---:|---:|---:|---:|---:|
+| cfd1 | 1 | 238 / 2972 | 87 | 12.4213 / 6.0464 | 20.9336 / 15.0785 | 8.93568e-09 |
+| cfd2 | 1 | 492 / 5072 | 149 | 22.4082 / 11.7921 | 60.1436 / 45.5186 | 9.82694e-09 |
+| parabolic_fem | 1 | 281 / 4193 | 13 | 11.3335 / 6.8960 | 14.0790 / 9.6226 | 4.51349e-09 |
+| cfd1 | 4 | 238 / 2972 | 87 | 14.1228 / 5.6583 | 21.4951 / 18.2360 | 8.93555e-09 |
+| cfd2 | 4 | 492 / 5072 | 149 | 24.9421 / 14.4165 | 58.0356 / 46.1895 | 9.82698e-09 |
+| parabolic_fem | 4 | 281 / 4193 | 13 | 10.4844 / 5.5266 | 13.0888 / 8.6245 | 4.51346e-09 |
+
+The one-thread comparison below adds a third V candidate with a
+smoother at 512. Use `--coarse-solvers` and `--unique-solvers`.
+Only the second direct candidate can be skipped. The last candidate
+is solved independently in both modes. Winners 0 and 1 denote direct
+and 2 denotes the smoother.
+
+| Matrix | Steps by candidate | First setup s A / B | Calibration s A / B | Total s A / B | Worst second residual | Winners |
+|---|---:|---:|---:|---:|---:|---|
+| parabolic_fem | 13 / 13 / 18 | 1.7575 / 1.6563 | 12.2608 / 8.1834 | 14.4541 / 10.7785 | 4.51349e-09 | 0001 |
+| cfd1 | 87 / 87 / 87 | 0.8046 / 0.8391 | 17.6810 / 13.2518 | 26.5497 / 20.5284 | 9.01332e-09 | 2000 |
+| cfd2 | 149 / 149 / 149 | 2.0191 / 1.8990 | 48.9317 / 35.9119 | 99.9069 / 88.3332 | 9.82694e-09 | 1022 |
+
+The threshold-only tests executed 60 solves, and the searches with
+a third candidate executed 42. Copied scores are excluded from those
+counts. All 102 solves passed. Mean total fell by 15.2–34.1% across
+the six threshold-only cases and by 11.6–25.4% with a third candidate.
+These savings require redundant thresholds. The measured costs of
+distinct direct and smoother solves can change the winner, as seen
+on one-thread cfd2. There is no automatic change to the coarse solver
+outside the explicitly configured search.

@@ -64,7 +64,7 @@ private:
 }
 
 /// Measured candidate selection for repeated real SPD pressure solves.
-/// Each eligible candidate solves the same pilot from
+/// Each distinct eligible candidate solves the same pilot from
 /// zero. Total calibration cost includes all candidates, including rejects.
 struct pressure_tuner {
     using B = backend::builtin<double>;
@@ -94,6 +94,7 @@ struct pressure_tuner {
         size_t iterations = 0;
         std::string rejection;
         bool reused = false;
+        bool duplicate = false;
     };
     struct options {
         double max_complexity = 3, tolerance = 1e-8;
@@ -112,6 +113,8 @@ struct pressure_tuner {
         // Also permit adjacent V, limited W and K pilots to share setup.
         // Allocate the strongest requested cycle workspace once per group.
         bool reuse_cycle_trials = false;
+        // Skip adjacent equivalent threshold trials after a successful pilot.
+        bool deduplicate_thresholds = false;
     };
 
     std::vector<trial> trials;
@@ -142,6 +145,19 @@ struct pressure_tuner {
             trials.emplace_back();
             trial &t = trials.back();
             t.config = c;
+            if (o.deduplicate_thresholds && trials.size() > 1) {
+                const auto &prior = trials[trials.size()-2];
+                if (prior.rejection.empty() && equivalent_threshold(prior,c,A.nrows)) {
+                    // Preserve the measured score for reporting. An equivalent
+                    // pilot cannot beat the earlier trial under the strict tie rule.
+                    t = prior;
+                    t.config = c;
+                    t.duplicate = true;
+                    t.reused = true;
+                    cached.reset(); // The next group may need a different cycle workspace.
+                    continue;
+                }
+            }
             const trial *prev = trials.size() > 1 && reuse ?
                 &trials[trials.size()-2] : nullptr;
             if (!prev || !same_hierarchy(c, prev->config, o.reuse_cycle_trials)) {
@@ -278,6 +294,19 @@ struct pressure_tuner {
     }
 
 private:
+    static bool equivalent_threshold(const trial &previous, const choice &b, size_t n) {
+        const auto &a = previous.config;
+        if (a.coarse_enough == b.coarse_enough || a.direct != b.direct ||
+                a.cycle != b.cycle || a.drop != b.drop || a.ilu != b.ilu ||
+                a.sweeps != b.sweeps || a.extra_coarse != b.extra_coarse) return false;
+        // A truncated hierarchy may not have reached the requested threshold.
+        // Reject that case, including an early stop on a diagonal system.
+        const auto &s = previous.stats;
+        const size_t last = s.levels == 1 ? n : s.last_rows;
+        return last && last <= a.coarse_enough && last <= b.coarse_enough &&
+            (!s.min_fine_rows || b.coarse_enough < s.min_fine_rows);
+    }
+
     static bool same_hierarchy(const choice &a, const choice &b, bool cycles) {
         return (cycles || a.cycle == b.cycle) && a.coarse_enough == b.coarse_enough &&
             a.direct == b.direct && a.drop == b.drop && a.ilu == b.ilu;

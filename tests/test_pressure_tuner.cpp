@@ -100,6 +100,71 @@ int main() {
         }
     }
 
+    // A cutoff can vary between the final row count (inclusive)
+    // and the smallest finer level (exclusive) without changing the solve.
+    const auto lo=T.trials[0].stats.last_rows;
+    const auto hi=T.trials[0].stats.min_fine_rows;
+    if (!lo || lo>=hi || hi>size_t(N)) return 14;
+    auto unique=o;
+    unique.deduplicate_thresholds=true;
+    auto exact=a, edge=a, above=a;
+    exact.coarse_enough=lo;
+    edge.coarse_enough=hi-1;
+    above.coarse_enough=hi;
+    unique.candidates={exact,edge,above};
+    tune bounded(A,b,unique);
+    if (bounded.trials[0].duplicate || !bounded.trials[1].duplicate ||
+            bounded.trials[2].duplicate || bounded.trials[1].config.coarse_enough!=hi-1 ||
+            bounded.trials[0].iterations!=bounded.trials[1].iterations ||
+            bounded.trials[0].residual!=bounded.trials[1].residual) return 15;
+    auto unfiltered=unique;
+    unfiltered.deduplicate_thresholds=false;
+    tune check(A,b,unfiltered);
+    if (check.trials[1].duplicate ||
+            check.trials[1].iterations!=bounded.trials[1].iterations ||
+            !(std::abs(check.trials[1].residual-bounded.trials[1].residual)<1e-12)) return 16;
+    for (int change=0;change<6;++change) {
+        auto alt=edge;
+        switch (change) {
+            case 0: alt.direct=false; break;
+            case 1: alt.sweeps=2; break;
+            case 2: alt.extra_coarse=true; break;
+            case 3: alt.ilu=true; break;
+            case 4: alt.cycle=amgcl::cycle_kind::kappa; break;
+            case 5: alt.drop=0.25f; break;
+        }
+        unique.candidates={exact,alt};
+        tune distinct(A,b,unique);
+        if (distinct.trials[1].duplicate) return 17;
+    }
+
+    // The fine matrix itself can be the coarse system. Restore a
+    // genuinely different cutoff below it, even after chained skips.
+    auto flat=a;
+    flat.direct=false;
+    flat.coarse_enough=N;
+    auto larger=flat, largest=flat, lower=flat;
+    larger.coarse_enough=N+1;
+    largest.coarse_enough=N+2;
+    lower.coarse_enough=N-1;
+    auto tiny=unique;
+    tiny.maxiter=1000;
+    tiny.candidates={flat,larger,largest,lower};
+    tune single_level(A,b,tiny);
+    if (single_level.trials[0].stats.levels!=1 ||
+            !single_level.trials[1].duplicate || !single_level.trials[2].duplicate ||
+            single_level.trials[3].duplicate) return 18;
+
+
+    auto mixed=unique;
+    mixed.reuse_cycle_trials=true;
+    auto krylov=edge;
+    krylov.cycle=amgcl::cycle_kind::krylov;
+    mixed.candidates={exact,edge,krylov};
+    tune regroup(A,b,mixed);
+    if (!regroup.trials[1].duplicate || regroup.trials[2].reused ||
+            !regroup.trials[2].rejection.empty()) return 19;
+
     // A V-first group must initialize the limited-W mask and K vectors
     // before its first pilot. Reverse order checks that V ignores both.
     auto w=d, k=d;
