@@ -26,3 +26,38 @@ two-rank two-thread affinity probe returning [0,2] and [4,6], and 1/2/4/8
 rank solves on a million-cell transport system. One eight-rank sample
 reported 61–72% steal over its launch window. No NUMA topology or
 multi-node placement was available in this guest.
+
+## Skipping ineligible second trials
+
+Use `mpi_layout.py --prune` with the same workers, baseline rank count
+and steal limit as a full run. Selection requires two valid samples and
+a saving greater than 10% on both passes. A failed or noisy candidate
+cannot qualify. When a candidate misses the first gain test, defer its
+second launch until the baseline has two samples. If the baseline fails,
+run those deferred candidates so the fastest valid fallback is still
+available. A noisy baseline still invalidates the search. The default
+remains a complete forward and reverse sweep.
+
+An exhaustive replay of three layouts with each trial set to failure,
+8, 9 or 10 seconds and each of the three possible baselines matched
+the original choices or failures in 12,288 searches. It skipped 14,208
+of 73,728 launches. This checks selection for fixed inputs. A new run
+can observe different host interference and choose a different layout.
+
+Live checks used the same a175f0a pressure driver for each arm, GCC 14.2
+-O2, Open MPI on two virtual CPUs, passive waiting, baseline two ranks
+and one thread each, with one rank and two threads as the alternative.
+Each search tried both layouts on its first pass. All selected two ranks.
+
+| Matrix | Iterations at 1 / 2 ranks | Worst true residual | Full / pruned launches | Full / pruned calibration seconds |
+|---|---:|---:|---:|---:|
+| cfd1 | 76 / 83 | 9.464e-9 | 4 / 3 | 12.667 / 8.193 |
+| cfd2 | 182 / 141 | 9.952e-9 | 4 / 3 | 33.338 / 21.641 |
+| parabolic_fem | 14 / 10 | 5.179e-9 | 4 / 3 | 14.930 / 12.457 |
+
+Each retained layout matched the full search at the same rank count in
+iterations and printed residual. This is one search per arm per matrix
+with peak CPU steal up to 36.7%. The reduction in launch count follows
+from the eligibility test. Calibration seconds include process startup
+and I/O and do not imply a faster individual solver. Eight-rank cfd2
+timing remains unresolved.

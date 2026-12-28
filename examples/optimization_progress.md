@@ -96,6 +96,18 @@ neither a count of running jobs nor a certification of completion.
 | 59 | Multi-node 16/32/64 ranks | In progress | Placement validation and 2-rank smoke passed. Single-host rejected in full mode. 16/32/64 ranks on distinct hosts pending. |
 | 60 | CI regression checks | Verified | CPU and two-rank pressure CI against 7c4255a passed at 7c9c1bd. Synthetic failing drivers confirmed rejection of bad residuals, time and iterations. All five hosted jobs and pressure checks passed on 9efb4a3 and a25e72d. Five CI jobs and the baseline pressure regression passed on 9721ffe. The same checks passed on a1192ef and 8108a93. |
 
+## Follow-up MPI trials
+
+- 3–5 remain open. In [100 paired transport and pressure solves](mpi_halo_trials.md),
+  halo packing and early receive posting preserved iteration counts and
+  displayed residuals but timing reversed in repeat trials. Neither
+  experimental implementation was adopted.
+- 41 and 59 now have [shared route checks](mpi_multihost.md) and paired
+  ordinary vs shared transport timing. Single-host tests at 1/2/4/8 ranks
+  do not satisfy the physical multi-host requirement.
+- 35 has an optional [second-pass filter](mpi_host_controls.md) for the
+  layout search. The eight-rank cfd2 timing uncertainty remains open.
+
 ## CFD input replay
 
 Priorities 53–56 now have an ABBA driver for chronological Matrix Market

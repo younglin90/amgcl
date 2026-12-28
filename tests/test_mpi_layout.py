@@ -1,4 +1,4 @@
-from mpi_layout import choose, sample, topology, estimate, reliable, main
+from mpi_layout import trials, choose, sample, topology, estimate, reliable, main
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -27,6 +27,21 @@ class Layout(unittest.TestCase):
         self.assertEqual(choose({1:[],2:[2,4]},1),2)
         with self.assertRaises(ValueError):
             choose({1:[3]},1)
+
+    def test_prune(self):
+        def run(ref, prune=True):
+            times = {r: [] for r in (1,2,4,8)}
+            launches = []
+            for r in trials(list(times), 2, times, {8}, prune):
+                t = {1:[9,8],2:ref,4:[8,12],8:[5,6]}[r][len(times[r])]
+                launches.append(r)
+                if t is not None:
+                    times[r].append(t)
+            return launches, choose({r:t for r,t in times.items() if r!=8},2)
+        self.assertEqual(run([10,10]), ([1,2,4,8,4,2],2))
+        self.assertEqual(run([10,None]), ([1,2,4,8,4,2,1],1))
+        for ref in ([10,10], [10,None], [None,10], [10,15]):
+            self.assertEqual(run(ref)[1],run(ref,False)[1])
 
     def test_amortization(self):
         t = {1: [4, 6], 2: [3, 4]}

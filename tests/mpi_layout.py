@@ -46,6 +46,23 @@ def choose(groups, baseline):
     return min(eligible, key=med.get) if eligible else baseline
 
 
+def trials(layouts, baseline, times, noisy, prune):
+    """Resume after each measured launch. Never prune a possible fallback."""
+    yield from layouts
+    deferred = []
+    for ranks in reversed(layouts):
+        if prune and ranks != baseline:
+            if ranks in noisy or not times[ranks]:
+                continue
+            if times[baseline] and times[ranks][0] >= 0.9 * times[baseline][0]:
+                # If the reference later fails, even slow layouts may win.
+                deferred.append(ranks)
+                continue
+        yield ranks
+    if len(times[baseline]) != 2 and baseline not in noisy:
+        yield from deferred
+
+
 def estimate(times, baseline, best, cost):
     # Calibration is extra work. Count only future solves and exclude
     # launcher savings when projecting the break-even point.
@@ -68,6 +85,8 @@ def main():
     ap.add_argument('matrix')
     ap.add_argument('--workers', required=True, type=int)
     ap.add_argument('--baseline', type=int, default=1, help='reference ranks')
+    ap.add_argument('--prune', action='store_true',
+                    help='skip second trials that cannot pass the two-pass gain test')
     ap.add_argument('--max-steal', type=float,
                     help='exclude layouts with missing or excessive per-CPU steal')
     args = ap.parse_args()
@@ -82,7 +101,7 @@ def main():
     times = {r: [] for r in layouts}
     commands = {}
     noisy = set()
-    for ranks in layouts + layouts[::-1]:
+    for ranks in trials(layouts, args.baseline, times, noisy, args.prune):
         cmd = [sys.executable, str(Path(__file__).with_name('mpi_bench_host.py')),
                '-n', str(ranks), '--threads', str(n//ranks),
                '--pin-threads', '--cpus', ','.join(map(str, ids[:n])), args.binary, args.matrix, '1']
