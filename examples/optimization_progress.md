@@ -161,3 +161,39 @@ remain outside master.
   entries, iterations, residuals and total times at two and four ranks
   on cfd1, cfd2 and parabolic_fem. No completed timing comparison was
   confirmed before the executor disconnected.
+
+## FP64 duct pressure timing follow-up
+
+The following Ubuntu 24.04 pressure jobs used GCC -O2 and one thread
+for the CPU driver. Times are per-arm medians. Change is the median
+of paired candidate/reference ratios minus one. The last column gives
+the relative median absolute deviation of the ratios.
+
+| Run | Reference | Reference s | Candidate s | Paired change | Relative MAD |
+|---|---|---:|---:|---:|---:|
+| [4575a54](https://github.com/younglin90/amgcl/actions/runs/52331093684) | 7c4255a | 0.3187870 | 0.3281055 | 2.59% | 0.46% |
+| [a6ee9da](https://github.com/younglin90/amgcl/actions/runs/52330977874) | 7c4255a | 0.3325815 | 0.3407475 | 2.22% | 0.31% |
+| [e2a3097](https://github.com/younglin90/amgcl/actions/runs/52329431802) | 1ff2894 | 0.2801415 | 0.2805330 | -0.01% | 0.69% |
+| [1ff2894](https://github.com/younglin90/amgcl/actions/runs/52328810919) | 7c4255a | 0.2507850 | 0.2496465 | -0.18% | 3.19% |
+| [3ec8770](https://github.com/younglin90/amgcl/actions/runs/52322954265) | 9d99c9f | 0.2777700 | 0.2848535 | 2.40% | 2.05% |
+
+Each run retained four iterations and met the 1e-8 residual check.
+Revisions 4575a54 and a6ee9da have identical headers and show a small
+slowdown relative to 7c4255a. The isolated block SIMD change gave a near-zero change in this scalar test.
+The pressure_single driver uses smoothed_aggregation and the builtin
+CSR operator. Commit 3ec8770 moved construction of P to a helper,
+so the tentative prolongation and aggregation data are released
+before the transpose in the default path. This is a candidate for
+a controlled comparison. Causality is unverified. The earlier
+1ff2894 comparison also contains that change and did not reproduce
+the slowdown. Keep the timing issue open until the allocation and
+transpose costs can be isolated.
+
+Across the 20 consecutive pressure workflows from f08c979 through
+4575a54, all 80 CPU and two-rank MPI comparisons on cube and duct
+reported matching median iteration counts and within-budget timings.
+Ten workflows used 7c4255a and ten used other references. The timing
+gate allows small increases. These jobs do not certify performance
+on the three large input matrices. The next CPU check should time
+setup, transpose and solve separately on a fixed worker with the
+same matrix and alternating builds.
