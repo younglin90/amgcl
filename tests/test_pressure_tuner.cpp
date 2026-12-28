@@ -65,6 +65,41 @@ int main() {
               << " second rhs " << true_rel << std::endl;
     if (!(rel <= o.tolerance && true_rel <= o.tolerance)) return 5;
 
+    // A denser pair is rejected once. A changed transfer has to be
+    // built separately and is admissible exactly at its own ceiling.
+    auto shared = o;
+    shared.reuse_smoothing_trials = true;
+    auto a = o.candidates[0], d = o.candidates[1];
+    auto heavier = d;
+    heavier.extra_coarse = true;
+    heavier.sweeps = 3;
+    shared.max_complexity = T.trials[1].complexity;
+    if (!(T.trials[0].complexity > shared.max_complexity)) return 8;
+    shared.candidates = {a, a, d, heavier};
+    tune limited(A,b,shared);
+    const auto &checks = limited.trials;
+    if (checks[0].rejection != "operator complexity" || checks[0].reused ||
+            !checks[1].reused || checks[1].rejection != checks[0].rejection ||
+            checks[1].setup || checks[1].solve || checks[1].iterations ||
+            checks[0].complexity != checks[1].complexity ||
+            checks[2].reused || !checks[3].reused ||
+            checks[2].setup != checks[3].setup ||
+            !checks[2].rejection.empty() || !checks[3].rejection.empty()) return 9;
+    for (size_t k : {2u,3u}) {
+        auto only = o;
+        only.candidates = {checks[k].config};
+        tune fresh(A,b,only);
+        if (fresh.trials[0].iterations != checks[k].iterations ||
+                std::abs(fresh.trials[0].residual - checks[k].residual) > 1e-12) return 10;
+        if (limited.best == k) {
+            std::vector<double> y, z;
+            limited.solve(b,y);
+            fresh.solve(b,z);
+            for (int i=0;i<N;++i)
+                if (!(std::abs(y[i]-z[i]) < 1e-11)) return 11;
+        }
+    }
+
     o.max_complexity = 1;
     try { tune invalid(A,b,o); return 6; }
     catch (const std::runtime_error&) {}

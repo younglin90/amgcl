@@ -4,7 +4,8 @@
 
 #include <amgcl/io/mm.hpp>
 int main(int argc, char **argv) {
-    if(argc != 2) return 2;
+    const bool reuse = argc == 3 && std::string(argv[2]) == "--reuse";
+    if(argc != 2 && !reuse) return 2;
     using tune = amgcl::solver::pressure_tuner;
     using M = tune::matrix;
     amgcl::io::mm_reader mm(argv[1]);
@@ -19,6 +20,7 @@ int main(int argc, char **argv) {
 
     tune::options o;
     o.rhs_count=10;
+    o.reuse_smoothing_trials=reuse;
     o.maxiter=600;
     o.restart=50;
     o.candidates={
@@ -35,6 +37,7 @@ int main(int argc, char **argv) {
                   << " " << t.complexity << " " << t.iterations << " " << t.residual
                   << " " << t.setup << " " << t.solve << " " << t.rejection << std::endl;
     }
+    if (reuse && !T.trials[1].reused) return 6;
     std::fill(b.begin(),b.end(),1.);
     const double rel = T.solve(b,x);
     amgcl::backend::residual(b,A,x,r);

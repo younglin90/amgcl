@@ -118,3 +118,80 @@ one build, one pilot, the all-ones solve and external verification.
 | cfd1 | 8.94e-9 / 8.85e-9 | 8.66 / 7.89 |
 | cfd2 | 9.83e-9 / 9.98e-9 | 41.73 / 37.70 |
 | parabolic_fem | 4.51e-9 / 4.59e-9 | 5.51 / 7.83 |
+
+## Reusing adjacent smoothing trials
+
+Set `o.reuse_smoothing_trials = true` to share an AMG hierarchy
+between consecutive choices with equal cycle type, coarse threshold,
+direct solver flag, drop fraction and smoother type. The default is
+false. The pre- and post-sweep counts and the extra coarse sweep
+flag can vary. These settings are fixed during each FGMRES solve and
+restored to the winning configuration before solving a new RHS.
+
+The first candidate in each group pays setup once. The standalone
+score of a reused candidate includes that same setup time so that a
+later choice has no artificial cost advantage. Check `trial.reused`
+before summing individual times, or use `calibration` to measure
+overall tuning cost. An over-budget group reuses its rejection with
+zero extra setup and solve times. FGMRES workspace allocation waits
+for the first eligible hierarchy. This reduces the cost of rejected
+searches, but does not cap the memory for building the first hierarchy.
+
+### Complexity ceiling
+
+GCC -O2 -DNDEBUG -fopenmp with the 8891eb8 and experimental headers.
+The same two ILU choices, all-ones pilot and maximum complexity of
+1.0 forced both trials to exceed the ceiling. Each row reports ABBA
+medians from two runs per build. Times end at the expected exception.
+Peak RSS includes input storage. No pilot solve ran in this test.
+
+| Matrix | Threads | Rejection s before / reuse | Change | Peak MiB before / reuse | Change |
+|---|---:|---:|---:|---:|---:|
+| cfd1 | 1 | 0.6008 / 0.3308 | -44.9% | 220.1 / 163.9 | -25.5% |
+| cfd2 | 1 | 1.1488 / 0.4715 | -59.0% | 366.5 / 269.7 | -26.4% |
+| parabolic_fem | 1 | 2.5462 / 0.8956 | -64.8% | 791.1 / 380.1 | -52.0% |
+| cfd1 | 4 | 0.6829 / 0.3059 | -55.2% | 222.7 / 164.9 | -25.9% |
+| cfd2 | 4 | 1.1719 / 0.5210 | -55.5% | 371.6 / 272.2 | -26.8% |
+| parabolic_fem | 4 | 1.2605 / 0.4826 | -61.7% | 796.4 / 381.8 | -52.1% |
+
+The 32 by 32 unit test accepted an equal ceiling, recorded the repeated
+rejection, rebuilt on a transfer change, and matched the independent
+solutions for the selected sweep policy. Both the serial no-Boost
+build and the Boost OpenMP build with 1, 2, 4 and 8 threads passed.
+
+### Feasible searches
+
+Build tests/pressure_tune.cpp with GCC -O2 -DNDEBUG -fopenmp
+-DAMGCL_NO_BOOST -std=c++17, use the matrix path alone at 8891eb8
+and append --reuse for the shared version. A complete launch includes
+two pilot solves and the all-ones second solve. Times exclude matrix
+input and common RHS construction. Each group ran ABBA and BAAB
+on different pinned CPU sets with passive waiting. Cases with less
+than 1% reduction in median total after four samples per build ran
+another ABBA and BAAB. All observations were retained. The last
+column counts launches with peak CPU steal of at most 5%.
+
+| Matrix | Threads | Runs per build | Pilot steps uniform / extra | Calibration s before / reuse | Total s before / reuse | Change | Worst second residual | Low steal |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| cfd1 | 1 | 4 | 87 / 87 | 3.5618 / 3.2138 | 5.8756 / 5.4342 | -7.5% | 8.93568e-09 | 0/8 |
+| cfd2 | 1 | 4 | 149 / 146 | 8.4294 / 7.9050 | 20.9242 / 20.3967 | -2.5% | 9.97638e-09 | 0/8 |
+| parabolic_fem | 1 | 8 | 13 / 12 | 3.4462 / 2.3863 | 4.0842 / 3.0915 | -24.3% | 4.58578e-09 | 0/16 |
+| cfd1 | 4 | 4 | 87 / 87 | 2.7108 / 2.4359 | 4.4535 / 4.2949 | -3.6% | 8.93555e-09 | 2/8 |
+| cfd2 | 4 | 8 | 149 / 146 | 6.4624 / 6.1705 | 15.8547 / 16.1292 | +1.7% | 9.97638e-09 | 2/16 |
+| parabolic_fem | 4 | 4 | 13 / 12 | 1.6424 / 1.0906 | 1.9884 / 1.4422 | -27.5% | 4.58581e-09 | 4/8 |
+
+The four-thread cfd2 slowdown came after calibration. Across the
+separate executables the median post-calibration time increased
+from 9.44 to 9.97 s, with peak steal medians of 5.5% and 7.5%.
+For a control we ran the same new executable on CPUs 0–3 with and
+without --reuse in ABBA BAAB order. Median calibration fell from
+6.6303 to 5.8599 s. The median remainder rose from 9.8012 to
+10.0328 s. Median total fell from 16.8633 to 15.8927 s (-5.8%).
+All four independent builds of the hierarchy selected uniform
+smoothing. Three of four reuse runs selected extra smoothing.
+Both pilot iteration counts remained 149 and 146, and the worst
+second residual was 9.97638e-9.
+The timings do not isolate
+the effect of host interference from that of selection. Reuse
+is optional. The measured calibration saving does not guarantee
+a faster solve for a new RHS.

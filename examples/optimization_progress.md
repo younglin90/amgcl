@@ -8,10 +8,11 @@ does not count as a pass.
 ## Remaining work by primary dependency
 
 Each open priority appears once, under its main pending check.
-Seven tasks have verified coverage below. Three cover measurement
+Nine tasks have verified coverage below. Three cover measurement
 and regression detection. Two cover the Schwarz implementations on
 the tested transport grids. Two cover MPI reordering on the tested
-single host. A row can have additional dependencies
+single host. Two cover pressure tuning on the tested CPU matrices.
+A row can have additional dependencies
 in the evidence table. These counts are
 neither a count of running jobs nor a certification of completion.
 
@@ -22,7 +23,7 @@ neither a count of running jobs nor a certification of completion.
 | Regression or no gain | 10 | 3, 8, 9, 12, 14, 22, 25, 30, 32, 39 | Improve or reject the candidate that lost time or iterations, or failed to reduce total time. |
 | Policy refinement | 7 | 10, 15, 19, 20, 24, 27, 38 | Select the policy and include its selection cost in the comparison. |
 | Timing unresolved | 11 | 4, 5, 6, 7, 18, 33, 34, 35, 37, 40, 58 | Repeat matched timing where noise or workload sensitivity obscured the result. |
-| Coverage review | 5 | 13, 21, 23, 31, 36 | Check existing evidence against the requested scope and fill missing coverage. |
+| Coverage review | 3 | 13, 31, 36 | Check existing evidence against the requested scope and fill missing coverage. |
 
 ## Evidence by priority
 
@@ -48,9 +49,9 @@ neither a count of running jobs nor a certification of completion.
 | 18 | Adaptive pivot repair | In progress | Fixed-count retry restored five cfd2 conditions. The other 13 matched in iterations. Opt-in exact zero recovery restored six blocked CPU cases. 168 real CPU runs and 12 real MPI solves preserved convergence. Four-thread cfd1 timing needs isolated confirmation. |
 | 19 | Coarse correction | In progress | FP64 FGMRES pilot with V, limited W and K cycles. See pressure_tuner.md. |
 | 20 | Coarse solver selection | In progress | Direct vs smoother tested on 1024 rows. Larger direct thresholds tested with ILU. |
-| 21 | Operator complexity | In progress | Complexity cap rejects over-budget hierarchies. Small and large pilots measured. |
+| 21 | Operator complexity | Verified | Tested equality and rejection at the complexity cap. Sharing repeated rejections reduced median time by 44.9–64.8% on three matrices at 1/4 threads. See pressure_tuner.md. |
 | 22 | Interpolation sparsification | In progress | Interpolation row sums, R=P transpose and coarse coverage checked. Dropping hurt cfd1 iterations. |
-| 23 | Adaptive smoothing | In progress | Optional extra symmetric sweeps below half the finest NNZ. Three large pilots passed. |
+| 23 | Adaptive smoothing | Verified | Both policies matched pilot steps with and without hierarchy reuse at 1/4 threads. Calibration fell in all six cases. Total was variable on four-thread cfd2. See pressure_tuner.md for the same-binary control. |
 | 24 | Cycle choice | In progress | Seven candidates on small grids. Two ILU candidates on three large grids. Calibration costs remain. |
 | 25 | Graph partitioning | In progress | Opt-in BFS and candidate comparison. METIS reduced cfd1 off-rank entries by 72% at eight ranks with five fewer iterations. Timing did not improve. See optimization_benchmarks.md. |
 | 26 | Distributed reordering | Verified | Exact local and remote CSR comparison at 1/2/3/4/8/9 ranks where a move applies. Fixed-layout sparse total down 9.9–12.4% at 2/4/8 ranks on parabolic_fem. See mpi_frontier.md. |

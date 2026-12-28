@@ -19,14 +19,19 @@ template<class Backend>
 struct pressure_smoother {
     using diagonal = relaxation::spai0<Backend>;
     using factor = relaxation::ilu0<Backend>;
-    struct params { bool ilu = false; size_t extra_below = 0; };
+    struct params {
+        bool ilu = false;
+        size_t extra_below = 0;
+        std::shared_ptr<bool> enable_extra;
+    };
     std::shared_ptr<diagonal> d;
     std::shared_ptr<factor> f;
     bool extra;
+    std::shared_ptr<bool> enable_extra;
 
     template<class M>
     pressure_smoother(const M &A, const params &p, const typename Backend::params &bp)
-        : extra(A.nnz < p.extra_below)
+        : extra(A.nnz < p.extra_below), enable_extra(p.enable_extra)
     {
         if (p.ilu) {
             typename factor::params q;
@@ -40,15 +45,15 @@ struct pressure_smoother {
 
     template<class... Args> void apply_pre_zero(Args&... args) const {
         if(f) f->apply_pre_zero(args...); else d->apply_pre_zero(args...);
-        if(extra) sweep(args...);
+        if(extra && (!enable_extra || *enable_extra)) sweep(args...);
     }
     template<class... Args> void apply_pre(Args&... args) const {
         sweep(args...);
-        if(extra) sweep(args...);
+        if(extra && (!enable_extra || *enable_extra)) sweep(args...);
     }
     template<class... Args> void apply_post(Args&... args) const {
         if(f) f->apply_post(args...); else d->apply_post(args...);
-        if(extra) sweep(args...);
+        if(extra && (!enable_extra || *enable_extra)) sweep(args...);
     }
     size_t bytes() const {return f ? f->bytes() : d->bytes();}
 private:
@@ -59,7 +64,7 @@ private:
 }
 
 /// Measured candidate selection for repeated real SPD pressure solves.
-/// Each candidate builds a fresh hierarchy and solves the same pilot from
+/// Each eligible candidate solves the same pilot from
 /// zero. Total calibration cost includes all candidates, including rejects.
 struct pressure_tuner {
     using B = backend::builtin<double>;
@@ -88,6 +93,7 @@ struct pressure_tuner {
         double residual = (std::numeric_limits<double>::infinity)();
         size_t iterations = 0;
         std::string rejection;
+        bool reused = false;
     };
     struct options {
         double max_complexity = 3, tolerance = 1e-8;
@@ -101,6 +107,8 @@ struct pressure_tuner {
             {cycle_kind::standard,1,500,true,0,true},
             {cycle_kind::standard,1,500,true,0,true,true}
         };
+        // Compare adjacent smoothing choices on the same hierarchy.
+        bool reuse_smoothing_trials = false;
     };
 
     std::vector<trial> trials;
@@ -121,35 +129,62 @@ struct pressure_tuner {
         f.tol = tol;
         f.M = (std::min)(o.restart,o.maxiter);
         f.maxiter = o.maxiter;
-        solver = std::make_shared<outer>(A.nrows, f);
+        if (!o.reuse_smoothing_trials) solver = std::make_shared<outer>(A.nrows, f);
         double best_cost = (std::numeric_limits<double>::infinity)();
+        std::shared_ptr<hierarchy> cached;
         for (const choice &c : o.candidates) {
             precondition(c.sweeps && c.coarse_enough && c.drop >= 0 && c.drop < 1,
                     "invalid pressure candidate");
             trials.emplace_back();
             trial &t = trials.back();
             t.config = c;
-            hierarchy::params p;
-            p.coarsening.drop = c.drop;
-            p.coarsening.estimate_spectral_radius = c.ilu;
-            p.relax.ilu = c.ilu;
-            p.relax.extra_below = c.extra_coarse ? A.nnz/2 : 0;
-            p.coarsening.trace = std::make_shared<C::statistics>();
-            p.npre = p.npost = c.sweeps;
-            p.coarse_enough = c.coarse_enough;
-            p.direct_coarse = c.direct;
-            p.cycle.type = c.cycle;
-            p.allow_rebuild = false;
-            auto begin = clock::now();
+            const trial *prev = trials.size() > 1 && o.reuse_smoothing_trials ?
+                &trials[trials.size()-2] : nullptr;
+            if (!prev || !same_hierarchy(c, prev->config)) {
+                cached.reset();
+            } else if (prev->complexity > o.max_complexity) {
+                t.reused = true;
+                t.stats = prev->stats;
+                t.complexity = prev->complexity;
+                t.rejection = prev->rejection;
+                continue;
+            }
+            clock::time_point begin;
             try {
-                auto candidate = std::make_shared<hierarchy>(A,p);
-                t.setup = seconds(begin);
-                t.stats = *p.coarsening.trace;
+                auto candidate = cached;
+                if (candidate) {
+                    // Score both pilots with the same standalone setup cost.
+                    t.reused = true;
+                    t.setup = prev->setup;
+                    t.stats = prev->stats;
+                    configure(*candidate,c);
+                } else {
+                    hierarchy::params p;
+                    p.coarsening.drop = c.drop;
+                    p.coarsening.estimate_spectral_radius = c.ilu;
+                    p.relax.ilu = c.ilu;
+                    p.relax.extra_below = (c.extra_coarse || o.reuse_smoothing_trials) ? A.nnz/2 : 0;
+                    if (o.reuse_smoothing_trials)
+                        p.relax.enable_extra = std::make_shared<bool>(c.extra_coarse);
+                    p.coarsening.trace = std::make_shared<C::statistics>();
+                    p.npre = p.npost = c.sweeps;
+                    p.coarse_enough = c.coarse_enough;
+                    p.direct_coarse = c.direct;
+                    p.cycle.type = c.cycle;
+                    p.allow_rebuild = false;
+                    begin = clock::now();
+                    candidate = std::make_shared<hierarchy>(A,p);
+                    t.setup = seconds(begin);
+                    t.stats = *p.coarsening.trace;
+                }
                 t.complexity = 1 + double(t.stats.coarse_nnz) / A.nnz;
                 if (t.complexity > o.max_complexity) {
                     t.rejection = "operator complexity";
                     continue;
                 }
+                if (o.reuse_smoothing_trials) cached = candidate;
+                // A search rejected on complexity needs no Krylov basis.
+                if (!solver) solver = std::make_shared<outer>(A.nrows, f);
                 std::vector<double> x(A.nrows,0);
                 begin = clock::now();
                 t.iterations = std::get<0>((*solver)(A,*candidate,b,x));
@@ -166,10 +201,13 @@ struct pressure_tuner {
                     selected.swap(candidate);
                 }
             } catch (const std::runtime_error &e) {
+                cached.reset();
                 t.rejection = e.what();
             }
         }
         precondition(bool(selected), "no pressure hierarchy met all tuning limits");
+        // The last pilot on this hierarchy may have lost or failed.
+        if (o.reuse_smoothing_trials) configure(*selected,trials[best].config);
         calibration = seconds(start);
     }
 
@@ -219,6 +257,15 @@ struct pressure_tuner {
     }
 
 private:
+    static bool same_hierarchy(const choice &a, const choice &b) {
+        return a.cycle == b.cycle && a.coarse_enough == b.coarse_enough &&
+            a.direct == b.direct && a.drop == b.drop && a.ilu == b.ilu;
+    }
+    static void configure(hierarchy &h, const choice &c) {
+        h.prm.npre = h.prm.npost = c.sweeps;
+        *h.prm.relax.enable_extra = c.extra_coarse;
+    }
+
     double tol;
     std::shared_ptr<hierarchy> selected;
     std::shared_ptr<outer> solver;
