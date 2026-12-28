@@ -375,3 +375,42 @@ All took 24 steps with recomputed relative residual below 8.81e-10.
 | 1 | 0.65719 | 0.54043 | 0.62850 | -17.8% |
 | 2 | 0.40288 | 0.31786 | 0.34143 | -21.1% |
 | 4 | 0.39258 | 0.30102 | 0.34583 | -23.3% |
+
+## Second local index comparison
+
+Open MPI with two ranks and a single OpenMP thread per rank on a shared
+VM. FP64, GCC 14.2 -O3 -march=native. Each row reports the mean of two
+observations per arm in ABBA order, with setup included in total time.
+The operator and error check are the same as in the first transport test.
+
+- width compares 64 and 32-bit local CSR on a175f0a.
+- pairedwidth compares 32-bit baseline and a trial using one parallel
+  region for conversion with separate loops for owned and borrowed data.
+- pairedsplit compares the same baseline and a trial counting local and
+  remote entries per row without first clearing the pointer arrays.
+
+| Trial | Rows | Iterations | True residual | Setup s A / B | Total s A / B |
+|---|---:|---:|---:|---:|---:|
+| width | 1000000 | 24 | 8.80126e-10 | 0.2080 / 0.2278 | 1.2253 / 0.8820 |
+| width | 10000000 | 23 | 8.19768e-10 | 2.1565 / 2.7051 | 10.9806 / 14.2890 |
+| pairedwidth | 1000000 | 24 | 8.80126e-10 | 0.4089 / 0.2307 | 1.2073 / 1.3071 |
+| pairedwidth | 10000000 | 23 | 8.19768e-10 | 2.4538 / 2.6961 | 12.7551 / 14.4509 |
+| pairedsplit | 1000000 | 24 | 8.80126e-10 | 0.2464 / 0.1417 | 1.6719 / 1.1058 |
+| pairedsplit | 10000000 | 23 | 8.19768e-10 | 2.6617 / 3.0914 | 11.5290 / 13.3889 |
+
+All 24 runs agreed on iterations and reported residual at each size.
+The 10M width comparison added 0.55 s in setup and 3.31 s in total.
+Index conversion alone therefore cannot account for the gap. Neither
+trial improved both sizes consistently. Input storage stayed wide.
+
+The split trial also passed distributed SpMV at 1/2/3/4/8 ranks.
+Two-rank pressure checks used the same ABBA order at -O2 with mode 1.
+
+| Matrix | Steps | True residual | Baseline / split mean total s |
+|---|---:|---:|---:|
+| cfd1 | 83 | 9.46341e-09 | 1.4149 / 1.2248 |
+| cfd2 | 141 | 9.88225e-09 | 3.9581 / 4.7729 |
+| parabolic_fem | 10 | 5.17839e-09 | 1.1943 / 1.1851 |
+
+Shared VM interference remains substantial. Neither implementation was
+adopted. The 10M timings still need a controlled host.

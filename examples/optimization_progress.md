@@ -67,7 +67,7 @@ neither a count of running jobs nor a certification of completion.
 | 29 | NUMA placement | In progress | NUMA detection with affinity fallback tested. Hardware binding unverified. |
 | 30 | Cache-aware ordering | Verified | Optional minimum locality saving. In 72 solves, the 25% filter avoided iteration increases on cfd1 and cfd2 and preserved the parabolic_fem gain. Median totals below unrestricted ordering at 1/4 threads. No default change or claim against skipping search. See pressure_cache.md. |
 | 31 | SpMV bandwidth | Verified | Interleaving eight FP64 vectors reduced time for twelve products including conversion by 26.6–74.5% over independent CSR on three matrices at 1/4/8 threads. Single-vector results in pressure_cache.md. See host_batch.md. |
-| 32 | Local index compression | In progress | Checked local narrowing and storage donation tests passed. Slower 10M total, opt-in only. |
+| 32 | Local index compression | In progress | Checked local narrowing and storage donation tests passed. Slower 10M total in two-rank trials. Conversion and row split variants withheld. See mpi_transport.md. |
 | 33 | Vector fusion | Verified | Optional fused residual squares reduced kernel medians in 18 CPU cases. All Jacobi checks passed. Two total-time slowdowns did not repeat under phase timing. See host_batch.md. |
 | 34 | RAP workspace reuse | In progress | Five operators, 240 solves. Rebuild time fell in 8 of 10 conditions but total fell in 5. Eager first-rebuild storage withheld. |
 | 35 | MPI and OpenMP tuning | In progress | Three matrices, 21 combinations, 336 matched solves and 24 follow-ups. Calibration requires 12 to 53 future solves in the measured searches. Eight-rank cfd2 timing unresolved. See mpi_transport.md. |
@@ -93,7 +93,7 @@ neither a count of running jobs nor a certification of completion.
 | 55 | Warm starts and recycling | In progress | Retained history plus partial updates reduced cfd1 iterations from 248 to 143 and cfd2 from 341 to 253. Taylor–Green 256 by 256 reduced iterations from 224 to 138. A 60-update projection regression covers both equilibration settings. Storage and vector fusion trial withheld after mixed total times. Production loads pending. |
 | 56 | Nonsymmetric CFD | In progress | Five real operators with manufactured loads tested. See nonsymmetric_direct.md. Production CFD validation pending. |
 | 57 | Coupled flow systems | In progress | Four preconditioners passed at 6912 DOF. Schur workspace comparison reached 76800 DOF. Setup fell but passive four-thread totals did not improve. Pivoted solves also passed on ex40 and Goodwin_127 with manufactured loads. See coupled_flow.md and nonsymmetric_direct.md. |
-| 58 | Million to ten-million row systems | In progress | 1M and 10M numerical tests passed. See mpi_transport.md for timing limits. |
+| 58 | Million to ten-million row systems | In progress | 24 further 1M and 10M solves passed numerical checks at two ranks. Both 10M candidates lost time. See mpi_transport.md for timing limits. |
 | 59 | Multi-node 16/32/64 ranks | In progress | Placement validation and 2-rank smoke passed. Single-host rejected in full mode. 16/32/64 ranks on distinct hosts pending. |
 | 60 | CI regression checks | Verified | CPU and two-rank pressure CI against 7c4255a passed at 7c9c1bd. Synthetic failing drivers confirmed rejection of bad residuals, time and iterations. All five hosted jobs and pressure checks passed on 9efb4a3 and a25e72d. Five CI jobs and the baseline pressure regression passed on 9721ffe. The same checks passed on a1192ef and 8108a93. |
 
