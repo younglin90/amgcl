@@ -54,7 +54,7 @@ neither a count of running jobs nor a certification of completion.
 | 15 | Adaptive damping | Verified | Opt-in adaptive_spd_ilu0. Four-rank cfd2 CG fell from 221 to 180 steps and total time fell 18.6%. Pipelined CG now converges there. Three loads, 364 solves including controls. Four-rank cfd1 timing unresolved. See mpi_distributed_ilu.md. |
 | 16 | Overlapping Schwarz | Verified | Direct subdomain CSR assembly. Full overlap retained all iteration counts against d880c20. Restricted corrections took six steps on both grids at 1/2/4/8 ranks. Summed corrections and zero-width owners checked. See mpi_transport.md. |
 | 17 | Selective overlap | Verified | Asymmetric selection matched the Thomas reference. Selective setup and total medians decreased on all 12 tested selective combinations versus d880c20 after repeats. The overlap threshold remains an explicit choice. See mpi_transport.md. |
-| 18 | Adaptive pivot repair | In progress | Fixed-count retry restored five cfd2 conditions. The other 13 matched in iterations. Opt-in exact zero recovery restored six blocked CPU cases. 168 real CPU runs and 12 real MPI solves preserved convergence. Four-thread cfd1 median block ratio 1.0655 for retry. Schedule reuse and prefix skipping trial 1.0405 against retry. A further 72-solve early termination trial lost time on four-thread cfd2 CG. See pressure_retry_trials.md. |
+| 18 | Adaptive pivot repair | In progress | Fixed-count retry restored five cfd2 conditions. The other 13 matched in iterations. Opt-in exact zero recovery restored six blocked CPU cases. 168 real CPU runs and 12 real MPI solves preserved convergence. Four-thread cfd1 median block ratio 1.0655 for retry. Schedule reuse and prefix skipping trial 1.0405 against retry. Early termination lost time on four-thread cfd2 CG. Restoring contiguous rows reduced mean total in 7/18 conditions over 72 solves. Both trials withheld. See pressure_retry_trials.md. |
 | 19 | Coarse correction | Verified | Follow-up K decision checks skipped eight redundant pilots and preserved pilot steps. Mean total fell on three matrices at 1/4 threads, with 88 actual solves. See pressure_tuner.md. |
 | 20 | Coarse solver selection | Verified | Opt-in elimination of equivalent direct thresholds preserved candidate steps and reduced mean total at 1/4 threads. Separate direct vs smoother checks passed on the same three matrices at one thread. See pressure_tuner.md. |
 | 21 | Operator complexity | Verified | Tested equality and rejection at the complexity cap. Sharing repeated rejections reduced median time by 44.9–64.8% on three matrices at 1/4 threads. See pressure_tuner.md. |
@@ -63,7 +63,7 @@ neither a count of running jobs nor a certification of completion.
 | 24 | Cycle choice | Verified | Opt-in setup sharing across V, limited W and K. All 96 solves passed, pilot steps matched and mean total fell on three matrices at 1/4 threads. One-thread cfd1 calibration rose 3.5%. See pressure_tuner.md. |
 | 25 | Graph partitioning | In progress | Opt-in BFS and candidate comparison. METIS reduced cfd1 off-rank entries by 72% at eight ranks with five fewer iterations. Timing did not improve. See optimization_benchmarks.md. |
 | 26 | Distributed reordering | Verified | Exact local and remote CSR comparison at 1/2/3/4/8/9 ranks where a move applies. Fixed-layout sparse total down 9.9–12.4% at 2/4/8 ranks on parabolic_fem. See mpi_frontier.md. |
-| 27 | Dynamic repartitioning | In progress | Migration charge rejected a cfd2 move that missed tolerance at 300 steps. A migration bound passed 80 solves but never pruned at unit cost. Mixed total times, trial withheld. Calibrating the charge for changing loads remains open. See mpi_frontier.md. |
+| 27 | Dynamic repartitioning | In progress | Migration charge rejected a cfd2 move that missed tolerance at 300 steps. A migration bound passed 80 solves but never pruned at unit cost. Mixed total times, trial withheld. A payload-based charge with an eight-product horizon passed 1/2/4/8-rank unit tests. Its end-to-end comparison and changing-load calibration remain open. See mpi_frontier.md. |
 | 28 | Communication volume objective | Verified | On parabolic_fem the eight-rank halo fell from 1816378 to 8471, steps from 17 to 12 and total from 2.061 to 0.818 s. All three distributed sizes improved on this guest. Forced low-cut search remains experimental under 27. |
 | 29 | NUMA placement | In progress | Strict rank-local placement planner tested with a synthetic map and live MPI. See mpi_host_controls.md. Hardware binding unverified. |
 | 30 | Cache-aware ordering | Verified | Optional minimum locality saving. In 72 solves, the 25% filter avoided iteration increases on cfd1 and cfd2 and preserved the parabolic_fem gain. Median totals below unrestricted ordering at 1/4 threads. No default change or claim against skipping search. See pressure_cache.md. |
@@ -76,7 +76,7 @@ neither a count of running jobs nor a certification of completion.
 | 37 | Triangular solve scheduling | Verified | Optional per-level work threshold avoided 8680 or 8714 barriers per factor solve on cfd1 and cfd2, retaining parallel parabolic_fem. Factor residuals below 2.5e-16. See host_batch.md. |
 | 38 | Small-level serial dispatch | Verified | Optional exclusive session cutoff tested on three vortex grids, 144 integrations at four and eight workers. Same iteration counts. Larger grid avoided the two-worker cap. See cfd_sequence.md.for timing limits. |
 | 39 | SIMD | Verified | Aligned dense CPU blocks of width 2/3/4/5/6/8. All 96 timed solves matched steps and passed the CSR residual check. Mean total fell in 24 of 24 comparisons. Scalar SELL trial withheld after four-thread regressions. See pressure_cache.md. |
-| 40 | Thread load balancing | In progress | Weighted partition tested including dynamic teams. 24 four-thread CG solves with cached partitions matched iterations. The parabolic_fem solve median increased. See pressure_retry_trials.md. |
+| 40 | Thread load balancing | In progress | Weighted partition tested including dynamic teams. 24 four-thread CG solves with cached partitions matched iterations. The parabolic_fem solve median increased. A separate weighted dense-block trial on two irregular systems preserved steps in 192 solves but lost median total time at width 6 on the smaller system. Independent baseline comparison pending. See pressure_retry_trials.md. |
 | 41 | Shared memory halo | In progress | Opt-in shared windows, MPI fallback, 1/2/4/8 passed. Multi-node untested. |
 | 42 | CPU topology | In progress | Sibling, incomplete node and affinity checks passed. Strict mode rejects hidden topology. No physical topology visible. |
 | 43 | GPU AMG setup | Local trial | Region-constrained device setup passed virtual H100. Physical testing pending. |
@@ -135,3 +135,29 @@ duct (4 CPU, 9 MPI). Timing was inconclusive in all four comparisons, with
 relative MAD between 27% and 50%. Recheck on isolated workers. The candidate
 was built before the SPD pivot floor experiment. Preserve the baseline SHA
 and rebuild after header changes.
+
+## Resume after e2a3097
+
+The last accepted kernel is the aligned CPU block product. Preserve
+unpublished accelerator trials separately. The following experiments
+remain outside master.
+
+* 40. For a chain of W cubed cells with a shifted graph Laplacian
+  (shift 2), connect the first quarter to neighbors up to 24 indices
+  away within that quarter. Use the dense coupling and load from
+  pressure_block_simd. Compare static block rows with cuts weighted by
+  scalar row and nonzero counts, rounded down to complete block rows.
+  Use the same cuts for packing and execution. At W=20, width 6,
+  two-thread median total increased from 0.33899 to 0.35269 s and
+  four-thread from 0.34055 to 0.44141 s. At W=22 the corresponding
+  totals fell from 0.44902 to 0.38579 s and 0.48462 to 0.24572 s.
+  These are ABBA then BAAB within one build. Check the independent
+  baseline runs against e2a3097 before any adoption.
+* 27. Test the same decision with and without screening before
+  transpose and triple product. Charge the index and value bytes of
+  all entries on moved rows divided by eight times the scalar size.
+  Reject early only when this lower bound cannot satisfy the strict
+  improvement and inclusive savings tests. Compare decisions, moved
+  entries, iterations, residuals and total times at two and four ranks
+  on cfd1, cfd2 and parabolic_fem. No completed timing comparison was
+  confirmed before the executor disconnected.
