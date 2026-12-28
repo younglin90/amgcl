@@ -49,6 +49,15 @@ static void products() {
     op.residual(A,b,x,y);
     for(int i=0;i<n;++i) for(unsigned k=0;k<K;++k)
         close(y[K*i+k],b[K*i+k]-ref(x,i,k));
+    const auto norms=op.residual_squares(A,b,x);
+    for (unsigned k=0;k<K;++k) {
+        double sum=0;
+        for (int i=0;i<n;++i) {
+            const double r=y[K*i+k];
+            sum+=r*r;
+        }
+        check(std::abs(norms[k]-sum)<=100*std::numeric_limits<T>::epsilon()*(1+sum));
+    }
     for (unsigned steps : {0,1,2,5}) {
         V expected=x;
         for (unsigned it=0;it<steps;++it) {

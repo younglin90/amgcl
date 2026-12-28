@@ -8,10 +8,11 @@ does not count as a pass.
 ## Remaining work by primary dependency
 
 Each open priority appears once, under its main pending check.
-Nine tasks have verified coverage below. Three cover measurement
+Ten tasks have verified coverage below. Three cover measurement
 and regression detection. Two cover the Schwarz implementations on
 the tested transport grids. Two cover MPI reordering on the tested
 single host. Two cover pressure tuning on the tested CPU matrices.
+One covers fused residual norms.
 A row can have additional dependencies
 in the evidence table. These counts are
 neither a count of running jobs nor a certification of completion.
@@ -22,7 +23,7 @@ neither a count of running jobs nor a certification of completion.
 | Production data | 5 | 53, 54, 55, 56, 57 | Check real transient loads and updates against the manufactured tests. |
 | Regression or no gain | 10 | 3, 8, 9, 12, 14, 22, 25, 30, 32, 39 | Improve or reject the candidate that lost time or iterations, or failed to reduce total time. |
 | Policy refinement | 7 | 10, 15, 19, 20, 24, 27, 38 | Select the policy and include its selection cost in the comparison. |
-| Timing unresolved | 11 | 4, 5, 6, 7, 18, 33, 34, 35, 37, 40, 58 | Repeat matched timing where noise or workload sensitivity obscured the result. |
+| Timing unresolved | 10 | 4, 5, 6, 7, 18, 34, 35, 37, 40, 58 | Repeat matched timing where noise or workload sensitivity obscured the result. |
 | Coverage review | 3 | 13, 31, 36 | Check existing evidence against the requested scope and fill missing coverage. |
 
 ## Evidence by priority
@@ -61,7 +62,7 @@ neither a count of running jobs nor a certification of completion.
 | 30 | Cache-aware ordering | In progress | Optional cache-scored BFS / reverse ordering. Reordering increased iterations on cfd1 and cfd2. See pressure_cache.md. |
 | 31 | SpMV bandwidth | In progress | Batched eight-RHS and single-vector SpMV. Three large inputs at 1/4 threads. See host_batch.md and pressure_cache.md. |
 | 32 | Local index compression | In progress | Checked local narrowing and storage donation tests passed. Slower 10M total, opt-in only. |
-| 33 | Vector fusion | In progress | Fused residual and norm checked on 500k rows at 1/4 threads. Timing variable. |
+| 33 | Vector fusion | Verified | Optional fused residual squares reduced kernel medians in 18 CPU cases. All Jacobi checks passed. Two total-time slowdowns did not repeat under phase timing. See host_batch.md. |
 | 34 | RAP workspace reuse | In progress | Five operators, 240 solves. Rebuild time fell in 8 of 10 conditions but total fell in 5. Eager first-rebuild storage withheld. |
 | 35 | MPI and OpenMP tuning | In progress | Three matrices, 21 combinations, 336 matched solves and 24 follow-ups. Calibration requires 12 to 53 future solves in the measured searches. Eight-rank cfd2 timing unresolved. See mpi_transport.md. |
 | 36 | OpenMP team reuse | In progress | Single and eight RHS measured at 1/2/3/4/8 threads, all converged in 40 sweeps. See host_batch.md. |

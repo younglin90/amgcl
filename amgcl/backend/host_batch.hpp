@@ -4,6 +4,7 @@
 #include <amgcl/backend/builtin.hpp>
 #include <amgcl/relaxation/detail/level_schedule.hpp>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <memory>
 #include <type_traits>
@@ -48,6 +49,31 @@ struct host_batch {
 #endif
             for (unsigned k=0;k<K;++k) r[K*i+k]=b[K*i+k]-s[k];
         });
+    }
+
+    /// Sum squared residuals in double precision per lane, without storing r.
+    std::array<double,K> residual_squares(const matrix &A,const vector &b,
+            const vector &x) const {
+        precondition(fits(x,A.ncols) && fits(b,A.nrows),"invalid batch norm");
+        using sums=std::array<double,K>;
+        std::vector<sums> partial(workers(work(A)),sums{});
+        team(work(A),[&](int id,int nt) {
+            sums local{};
+            const size_t end=boundary(A,id+1,nt);
+            for (auto i=boundary(A,id,nt);i<end;++i) {
+                T s[K]={};
+                accumulate(A,i,x.data(),s);
+                for (unsigned k=0;k<K;++k) {
+                    const double r=b[K*i+k]-s[k];
+                    local[k]+=r*r;
+                }
+            }
+            partial[id]=local;
+        });
+        sums total{};
+        for (const auto &p : partial)
+            for (unsigned k=0;k<K;++k) total[k]+=p[k];
+        return total;
     }
 
     /// inv contains one inverse diagonal per matrix row, not per RHS lane.
