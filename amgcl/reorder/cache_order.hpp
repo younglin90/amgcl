@@ -23,6 +23,14 @@ struct cache_order {
 
     template<class Matrix,class Vector>
     static result get(const Matrix &A,Vector &perm) {
+        return get(A,perm,0.0);
+    }
+
+    /// Require a fractional reduction in line touches to justify renumbering.
+    /// This is a locality filter, not an estimate of solver iterations.
+    template<class Matrix,class Vector>
+    static result get(const Matrix &A,Vector &perm,double min_saving) {
+        precondition(min_saving>=0 && min_saving<=1,"invalid cache saving fraction");
         const size_t n=backend::rows(A), cells=n/Block;
         precondition(backend::cols(A)==n && n%Block==0 && perm.size()==n,
                 "invalid cache ordering dimensions");
@@ -85,7 +93,8 @@ struct cache_order {
                 for (unsigned k=0;k<Block;++k)
                     candidate[i*Block+k]=queue[i]*Block+k;
             const auto cost=score(candidate);
-            if (cost<picked.final) {
+            if (cost<picked.final &&
+                    double(picked.initial-cost)>=min_saving*picked.initial) {
                 picked.final=cost;
                 picked.selected=mode;
                 for (size_t i=0;i<n;++i) perm[i]=candidate[i];

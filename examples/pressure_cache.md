@@ -96,3 +96,40 @@ The three extra steps disappeared at four threads on cfd1, yet SELL
 still took more total time than the matching CSR build in all three
 four-thread tests. Even the CSR control varied between builds.
 The SIMD kernel change was withheld.
+
+## Optional minimum locality improvement
+
+The overload `cache_order<>::get(A, order, min_saving)` takes a fraction
+from zero to one. For example, 0.25 only permits permutations eliminating
+at least one quarter of the initial line touches. The existing two-argument
+API still selects any strict improvement. This filter cannot predict
+convergence from cache behavior. It leaves the pressure default unchanged.
+
+Use `pressure_cache input.mtx --guard` after building as above. The six
+zero-start solves use original / unrestricted / filtered / filtered /
+unrestricted / original order. The 0.25 threshold is an experimental
+setting selected after the earlier three-matrix study. It rejects the
+small locality gains on cfd1 and cfd2 and accepts the reverse degree
+order on parabolic_fem. This is an in-sample check.
+
+Two sweeps with different CPU placements, passive OpenMP and GCC 14.2
+on a shared virtual host. Four samples per method per row. Time includes
+permutation search, matrix assembly for selected orders, setup, solve
+and inverse permutation. Verification uses the original input system.
+
+| Matrix | Threads | Iterations original / unrestricted / filtered | Median total s in the same order | Worst true residual |
+|---|---:|---:|---:|---:|
+| cfd1 | 1 | 49 / 60 / 49 | 4.2998 / 4.2757 / 3.5689 | 9.43301e-09 |
+| cfd1 | 4 | 50 / 78 / 50 | 7.2430 / 9.3346 / 7.0259 | 7.38646e-09 |
+| cfd2 | 1 | 67 / 80 / 67 | 7.7151 / 9.7379 / 7.8460 | 9.92986e-09 |
+| cfd2 | 4 | 69 / 80 / 69 | 11.9539 / 19.8599 / 14.8354 | 9.2381e-09 |
+| parabolic_fem | 1 | 8 / 3 / 3 | 2.8395 / 2.2422 / 1.6706 | 7.41382e-09 |
+| parabolic_fem | 4 | 8 / 3 / 3 | 3.7243 / 3.6167 / 2.8831 | 7.41382e-09 |
+
+The filtered medians improved over unrestricted ordering on all six
+layouts. All 72 solves passed the true residual check. The cfd1 and cfd2
+iteration increases were eliminated. Both policies chose the same
+parabolic_fem permutation, so its timing difference shows host noise.
+For cfd2 the filtered path still took longer than skipping the search
+entirely. These results support opt-in filtering of an existing ordering
+request only. They do not justify enabling automatic reordering by default.

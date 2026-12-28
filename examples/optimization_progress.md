@@ -8,7 +8,7 @@ does not count as a pass.
 ## Remaining work by primary dependency
 
 Each open priority appears once, under its main pending check.
-Twenty tasks have verified coverage below. Three cover measurement
+Twenty-one tasks have verified coverage below. Three cover measurement
 and regression detection. Two cover the Schwarz implementations on
 the tested transport grids. Two cover MPI reordering on the tested
 single host. Two cover pressure tuning on the tested CPU matrices.
@@ -19,6 +19,7 @@ One covers distributed spectral estimation on the tested pressure systems.
 One covers adaptive interface damping on the tested pressure splits.
 One covers MPI pipelined BiCGStab on two transport grids and Schwarz tests.
 Two cover pipelined CG and collective fusion on the tested MPI layouts.
+One covers filtering CPU cache permutations on three matrices.
 A row can have additional dependencies
 in the evidence table. These counts are
 neither a count of running jobs nor a certification of completion.
@@ -27,7 +28,7 @@ neither a count of running jobs nor a certification of completion.
 |---|---:|---|---|
 | Physical hardware | 15 | 11, 29, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 59 | Run on physical GPUs, a visible NUMA topology or multiple hosts as applicable. |
 | Production data | 5 | 53, 54, 55, 56, 57 | Check real transient loads and updates against the manufactured tests. |
-| Regression or no gain | 8 | 3, 9, 12, 22, 25, 30, 32, 39 | Improve or reject the candidate that lost time or iterations, or failed to reduce total time. |
+| Regression or no gain | 7 | 3, 9, 12, 22, 25, 32, 39 | Improve or reject the candidate that lost time or iterations, or failed to reduce total time. |
 | Policy refinement | 5 | 10, 19, 20, 24, 27 | Select the policy and include its selection cost in the comparison. |
 | Timing unresolved | 7 | 4, 5, 18, 34, 35, 40, 58 | Repeat matched timing where noise or workload sensitivity obscured the result. |
 
@@ -64,7 +65,7 @@ neither a count of running jobs nor a certification of completion.
 | 27 | Dynamic repartitioning | In progress | Migration charge rejected a cfd2 move that missed tolerance at 300 steps. Calibrating the charge for changing loads remains open. See mpi_frontier.md. |
 | 28 | Communication volume objective | Verified | On parabolic_fem the eight-rank halo fell from 1816378 to 8471, steps from 17 to 12 and total from 2.061 to 0.818 s. All three distributed sizes improved on this guest. Forced low-cut search remains experimental under 27. |
 | 29 | NUMA placement | In progress | NUMA detection with affinity fallback tested. Hardware binding unverified. |
-| 30 | Cache-aware ordering | In progress | Optional cache-scored BFS / reverse ordering. Reordering increased iterations on cfd1 and cfd2. See pressure_cache.md. |
+| 30 | Cache-aware ordering | Verified | Optional minimum locality saving. In 72 solves, the 25% filter avoided iteration increases on cfd1 and cfd2 and preserved the parabolic_fem gain. Median totals below unrestricted ordering at 1/4 threads. No default change or claim against skipping search. See pressure_cache.md. |
 | 31 | SpMV bandwidth | Verified | Interleaving eight FP64 vectors reduced time for twelve products including conversion by 26.6–74.5% over independent CSR on three matrices at 1/4/8 threads. Single-vector results in pressure_cache.md. See host_batch.md. |
 | 32 | Local index compression | In progress | Checked local narrowing and storage donation tests passed. Slower 10M total, opt-in only. |
 | 33 | Vector fusion | Verified | Optional fused residual squares reduced kernel medians in 18 CPU cases. All Jacobi checks passed. Two total-time slowdowns did not repeat under phase timing. See host_batch.md. |

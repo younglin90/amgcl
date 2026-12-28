@@ -11,7 +11,8 @@ static double elapsed(clock_type::time_point start) {
 }
 
 int main(int argc,char **argv) {
-    if(argc!=2) return 2;
+    const bool compare=argc==3 && std::string(argv[2])=="--guard";
+    if(argc!=2 && !compare) return 2;
     using namespace amgcl;
     using P=solver::pressure;
     using H=backend::host_operator<>;
@@ -29,14 +30,15 @@ int main(int argc,char **argv) {
     for(ptrdiff_t i=0;i<n;++i) exact[i]=1+std::sin(.013*i);
     backend::spmv(1.,A,exact,0.,b);
     const double norm=solver::detail::scaled_norm(b);
-    for(bool reorder : {false,true,true,false}) {
+    for(int mode : (compare ? I{0,1,2,2,1,0} : I{0,1,1,0})) {
+        std::fill(x.begin(),x.end(),0.);
         const auto t=clock_type::now();
         R::result picked;
         P::params prm;
         P::result result;
-        if(reorder) {
+        if(mode) {
             I order(n);
-            picked=R::get(A,order);
+            picked=R::get(A,order,mode==2 ? 0.25 : 0.0);
             if(picked.selected!=R::original) {
                 I inv(n),p(1,0),c;
                 V v,g(n),y(n);
@@ -57,10 +59,11 @@ int main(int argc,char **argv) {
         double total=elapsed(t);
         backend::residual(b,A,x,r);
         double rel=solver::detail::scaled_norm(r)/norm;
-        std::cout<<"solve "<<reorder<<" "<<picked.selected<<" "<<picked.initial<<" "
+        std::cout<<"solve "<<mode<<" "<<picked.selected<<" "<<picked.initial<<" "
                  <<picked.final<<" "<<result.iterations<<" "<<rel<<" "<<total<<std::endl;
         if(!(rel<=prm.tol && result.residual<=prm.tol)) return 1;
     }
+    if(compare) return 0;
     auto M=std::make_shared<H::matrix>(n,n,ptr,col,val);
     for(auto mode:{H::native,H::weighted,H::automatic,H::automatic,H::weighted,H::native}) {
         const auto t=clock_type::now();

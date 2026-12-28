@@ -175,6 +175,15 @@ static void locality() {
     for(int i=0;i<n;i+=2) check(order[i]%2==0 && order[i+1]==order[i]+1);
     std::sort(order.begin(),order.end());
     for(int i=0;i<n;++i) check(order[i]==i);
+    auto guarded=Ordering::get(A,order,1.0);
+    check(guarded.selected==Ordering::original && guarded.initial==guarded.final);
+    for(int i=0;i<n;++i) check(order[i]==i);
+    auto zero=Ordering::get(A,order,0.0);
+    check(zero.selected==stats.selected && zero.final==stats.final);
+    bool rejected=false;
+    try { Ordering::get(A,order,-0.01); }
+    catch (const std::exception&) { rejected=true; }
+    check(rejected);
     amgcl::adapter::reorder<Ordering> transform(A);
     std::vector<double> x(n),y(n),t(n),s(n);
     for (int i=0;i<n;++i) x[i]=i;
