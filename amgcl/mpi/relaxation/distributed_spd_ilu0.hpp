@@ -56,7 +56,7 @@ struct distributed_spd_ilu0 : spd_ilu0<Backend> {
 
         // B is the locally damped, block-diagonal inverse. BA is
         // self-adjoint in the A inner product, so use (Ax,B Ax)/(x,Ax).
-        double previous = 0;
+        double first = 0, previous = 0, older = 0;
         for (int k = 0; k < p.damping_iters; ++k) {
             for (size_t i = 0; i < send.size(); ++i) send[i] = x[C.send.col[i]];
             C.exchange(send.data(), recv.data());
@@ -86,7 +86,19 @@ struct distributed_spd_ilu0 : spd_ilu0<Backend> {
                     "distributed SPD ILU: invalid spectral probe");
             ++probe_steps;
             estimate = (std::max)(estimate, rho);
-            if (k >= 4 && std::abs(rho - previous) <= 0.001 * rho) break;
+            if (k == 0) first = rho;
+            if (probe_steps == p.damping_iters) break;
+            const double change = std::abs(rho - previous);
+            if (k >= 4 && change <= 0.001 * rho) break;
+            // A late interface mode may still be accelerating at step
+            // five. Only shorten a rising sequence when relative growth
+            // slows and another increment would leave unit scaling.
+            if (p.short_power && k >= 4 && first < 0.9 &&
+                    rho > previous && previous > older &&
+                    estimate + change < 1.5 &&
+                    change / previous <= (previous - older) / older)
+                break;
+            older = previous;
             previous = rho;
             const double inv = 1.0 / std::sqrt(sums[2]);
 #pragma omp parallel for
@@ -110,9 +122,10 @@ private:
         const int steps = p.adaptive_damping && p.damping_iters > 0 ? p.damping_iters : 0;
         int invalid = p.damping_iters < 0 || !A.local() || !A.remote() ||
             A.loc_rows() != A.loc_cols();
-        int state[] = {steps, -steps, invalid};
-        MPI_Allreduce(MPI_IN_PLACE, state, 3, MPI_INT, MPI_MAX, A.comm());
-        precondition(!state[2] && state[0] == -state[1],
+        const int shorten = steps > 5 && p.short_power;
+        int state[] = {steps, -steps, invalid, shorten, -shorten};
+        MPI_Allreduce(MPI_IN_PLACE, state, 5, MPI_INT, MPI_MAX, A.comm());
+        precondition(!state[2] && state[0] == -state[1] && state[3] == -state[4],
                 "distributed SPD ILU: invalid matrix or mismatched probe settings");
         return p;
     }

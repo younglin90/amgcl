@@ -8,13 +8,14 @@ does not count as a pass.
 ## Remaining work by primary dependency
 
 Each open priority appears once, under its main pending check.
-Fifteen tasks have verified coverage below. Three cover measurement
+Sixteen tasks have verified coverage below. Three cover measurement
 and regression detection. Two cover the Schwarz implementations on
 the tested transport grids. Two cover MPI reordering on the tested
 single host. Two cover pressure tuning on the tested CPU matrices.
 Three cover CPU batch products, residual norms and Jacobi sweeps.
 Two cover triangular scheduling and serial dispatch.
 One covers MPI rank sensitivity on the tested cfd1 splits.
+One covers distributed spectral estimation on the tested pressure systems.
 A row can have additional dependencies
 in the evidence table. These counts are
 neither a count of running jobs nor a certification of completion.
@@ -23,7 +24,7 @@ neither a count of running jobs nor a certification of completion.
 |---|---:|---|---|
 | Physical hardware | 15 | 11, 29, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 59 | Run on physical GPUs, a visible NUMA topology or multiple hosts as applicable. |
 | Production data | 5 | 53, 54, 55, 56, 57 | Check real transient loads and updates against the manufactured tests. |
-| Regression or no gain | 10 | 3, 8, 9, 12, 14, 22, 25, 30, 32, 39 | Improve or reject the candidate that lost time or iterations, or failed to reduce total time. |
+| Regression or no gain | 9 | 3, 8, 9, 12, 22, 25, 30, 32, 39 | Improve or reject the candidate that lost time or iterations, or failed to reduce total time. |
 | Policy refinement | 6 | 10, 15, 19, 20, 24, 27 | Select the policy and include its selection cost in the comparison. |
 | Timing unresolved | 9 | 4, 5, 6, 7, 18, 34, 35, 40, 58 | Repeat matched timing where noise or workload sensitivity obscured the result. |
 
@@ -44,7 +45,7 @@ neither a count of running jobs nor a certification of completion.
 | 11 | Hierarchical MPI | In progress | Existing hierarchical dot tested on one host. Multi-node pending. |
 | 12 | Weighted load balancing | In progress | METIS weighted by rows and nonzeros, nine pressure configurations. Seven observed total times increased. Default unchanged. |
 | 13 | Rank sensitivity of convergence | Verified | Opt-in pressure interpolation on a single host. With the original cfd1 load, 2/4/8 ranks changed from 83/92/94 to 83/83/85 steps. Four and eight ranks took 9.8% and 5.8% less total time. No iteration increases across 404 guarded solves. No speed claim for unchanged weights or the second trigonometric load at eight ranks. See optimization_benchmarks.md. |
-| 14 | Distributed spectral estimation | In progress | Optional distributed_spd_ilu0 smoke passed 1/2/4/8. Shortening only the distributed phase from 12 to 5 recovered cfd1 steps but raised cfd2 at four ranks from 186 to 221. See mpi_distributed_ilu.md. |
+| 14 | Distributed spectral estimation | Verified | Optional short_power for distributed_spd_ilu0. Guarded growth check preserved the late-mode tests and avoided iteration increases in 424 solves. Primary cfd1 at 2/4/8 ranks used 83/92/94 vs 89/96/99 steps. Placement sensitivity and single-rank control in mpi_distributed_ilu.md. |
 | 15 | Adaptive damping | In progress | A 12-point follow-up on two coarse leaders found 0.82 preserved 92 cfd1 iterations. Optional scaled_spd_ilu0 tested on five inputs. Default remains 0.80. Automatic selection still open. |
 | 16 | Overlapping Schwarz | Verified | Direct subdomain CSR assembly. Full overlap retained all iteration counts against d880c20. Restricted corrections took six steps on both grids at 1/2/4/8 ranks. Summed corrections and zero-width owners checked. See mpi_transport.md. |
 | 17 | Selective overlap | Verified | Asymmetric selection matched the Thomas reference. Selective setup and total medians decreased on all 12 tested selective combinations versus d880c20 after repeats. The overlap threshold remains an explicit choice. See mpi_transport.md. |

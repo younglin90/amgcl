@@ -3,6 +3,9 @@
 #include <amgcl/mpi/amg.hpp>
 #include <amgcl/mpi/coarsening/smoothed_aggregation.hpp>
 #include <amgcl/mpi/relaxation/ilu0.hpp>
+#ifdef AMGCL_BENCH_DISTRIBUTED_DAMPING
+#include <amgcl/mpi/relaxation/distributed_spd_ilu0.hpp>
+#endif
 #include <amgcl/mpi/inner_product.hpp>
 #ifndef AMGCL_LEGACY_PARTITION
 #include <amgcl/mpi/partition/pressure.hpp>
@@ -27,6 +30,8 @@ int main(int argc, char **argv) {
     typedef mpi::amg<B,mpi::coarsening::smoothed_aggregation<B>,mpi::relaxation::ilu0<B>> AMG;
 #elif defined(AMGCL_MPI_SPLIT_LEADERS)
     typedef mpi::amg<B,mpi::coarsening::smoothed_aggregation<B>,mpi::relaxation::scaled_spd_ilu0<B,82>> AMG;
+#elif defined(AMGCL_BENCH_DISTRIBUTED_DAMPING)
+    typedef mpi::amg<B,mpi::coarsening::smoothed_aggregation<B>,mpi::relaxation::distributed_spd_ilu0<B>> AMG;
 #else
     typedef mpi::amg<B,mpi::coarsening::smoothed_aggregation<B>,mpi::relaxation::spd_ilu0<B>> AMG;
 #endif
@@ -39,7 +44,12 @@ int main(int argc, char **argv) {
 #else
     const bool transfer = false;
 #endif
-    const bool paired = transfer || (argc==5 && std::string(argv[4])=="paired");
+#ifdef AMGCL_BENCH_DISTRIBUTED_DAMPING
+    const bool damping = argc==5 && std::string(argv[4])=="damping";
+#else
+    const bool damping = false;
+#endif
+    const bool paired = damping || transfer || (argc==5 && std::string(argv[4])=="paired");
 #ifdef AMGCL_REFERENCE_ILU
     if (paired) return 2;
 #endif
@@ -63,7 +73,9 @@ int main(int argc, char **argv) {
     for(int run=0;run<repeat;++run) {
 
         // In paired mode use ABBA to reduce sensitivity to host drift.
-        const bool use_policy = !paired || run%4==1 || run%4==2;
+        // Reverse every other block for the distributed probe comparison.
+        const bool reverse = damping && (run/4)%2;
+        const bool use_policy = !paired || ((run%4==1 || run%4==2) != reverse);
         MPI_Barrier(comm);
         const auto cpu_start = paired ? std::clock() : std::clock_t();
         const double start=MPI_Wtime();
@@ -104,7 +116,7 @@ int main(int argc, char **argv) {
         AMG::params p;
         p.coarse_enough=500;
 #ifndef AMGCL_REFERENCE_ILU
-        if ((transfer || use_policy) && std::atoi(argv[2]))
+        if ((damping || transfer || use_policy) && std::atoi(argv[2]))
             p.repart = AMG::params::repart_params::pressure(comm.size, !order.empty());
 #ifdef AMGCL_MPI_SPLIT_LEADERS
         p.repart.target_rows=2048;
@@ -115,6 +127,9 @@ int main(int argc, char **argv) {
         p.coarsening.estimate_spectral_radius=true;
 #ifdef AMGCL_BENCH_TRANSFER
         p.coarsening.pressure_interpolation=transfer && use_policy;
+#endif
+#ifdef AMGCL_BENCH_DISTRIBUTED_DAMPING
+        p.relax.short_power=damping && use_policy;
 #endif
         AMG P(comm,std::tie(rows,offsets,c,v),p);
         double setup=MPI_Wtime()-start;

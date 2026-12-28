@@ -38,6 +38,21 @@ void probe(mpi::communicator comm, T w) {
             "wrong distributed probe count");
 
     auto p = S::defaults();
+    p.short_power = true;
+    S quick(A,p);
+    comm.check(quick.local->prm.damping == d,
+            "short probe failed to preserve the two-row guard");
+    if (comm.size > 1) {
+        bool rejected = false;
+        p.short_power = comm.rank != 0;
+        try { S inconsistent(A,p); }
+        catch (const std::runtime_error&) { rejected = true; }
+        comm.check(rejected, "mismatched short probe accepted");
+        p.short_power = true;
+        p.damping_iters = 3;
+        S capped(A,p);
+        comm.check(capped.probe_steps == 3, "probe budget exceeded");
+    }
     p.adaptive_damping = false;
     S fixed(A,p);
     comm.check(fixed.probe_steps == 0 && fixed.local->prm.damping == 1,
@@ -65,9 +80,50 @@ void probe(mpi::communicator comm, T w) {
                   << " d=" << d << " steps=" << smooth.probe_steps << std::endl;
 }
 
+// Two identity blocks with a single symmetric interface pair. The
+// isolated eigenvalue 1 + weight may take many steps to dominate.
+template<class T>
+void sparse_interface(mpi::communicator comm, ptrdiff_t width, T weight) {
+    using B = amgcl::backend::builtin<T>;
+    using S = mpi::relaxation::distributed_spd_ilu0<B>;
+    const ptrdiff_t n = comm.rank < 2 ? width : 0;
+    std::vector<ptrdiff_t> ptr{0}, col;
+    std::vector<T> val;
+    for (ptrdiff_t i = 0; i < n; ++i) {
+        if (!i && comm.rank) {col.push_back(0);val.push_back(-weight);}
+        col.push_back(i+comm.rank*n);val.push_back(1);
+        if (!i && !comm.rank) {col.push_back(n);val.push_back(-weight);}
+        ptr.push_back(col.size());
+    }
+    mpi::distributed_matrix<B> A(comm, std::tie(n,ptr,col,val));
+    auto p = S::defaults();
+    p.damping = weight > T(0.9) ? T(0.85) : T(0.7);
+    S ref(A,p);
+    p.short_power = true;
+    S quick(A,p);
+    if (weight > T(0.9)) {
+        comm.check(ref.multiplier < 1 && std::abs(quick.estimate - ref.estimate) < 1e-11 &&
+                quick.probe_steps == ref.probe_steps, "missed a late interface mode");
+    } else {
+        comm.check(quick.probe_steps == 5 && ref.probe_steps > 5 &&
+                quick.multiplier == 1 && ref.multiplier == 1,
+                "weak mode was not shortened safely");
+    }
+    if (!comm.rank) std::cout << "late " << width << " " << weight << " "
+        << ref.estimate << " " << quick.estimate << " " << ref.probe_steps
+        << " " << quick.probe_steps << " " << ref.multiplier << " "
+        << quick.multiplier << std::endl;
+}
+
 int main(int argc, char **argv) {
     mpi::init init(&argc,&argv);
     mpi::communicator comm(MPI_COMM_WORLD);
+    if (comm.size > 1) {
+        sparse_interface<double>(comm,1,0.1);
+        sparse_interface<float>(comm,1,0.1f);
+        for (int n : {64,128,256,512,1024,2048,4096,8192})
+            sparse_interface<double>(comm,n,0.99);
+    }
     probe<float>(comm, 0.01f);
     probe<float>(comm, 0.99f);
     probe<double>(comm, 0.01);
