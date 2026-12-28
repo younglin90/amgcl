@@ -5,7 +5,9 @@
 #include <amgcl/io/mm.hpp>
 int main(int argc, char **argv) {
     const bool reuse = argc == 3 && std::string(argv[2]) == "--reuse";
-    if(argc != 2 && !reuse) return 2;
+    const bool cycles = argc == 3 && std::string(argv[2]) == "--cycles";
+    const bool shared = argc == 3 && std::string(argv[2]) == "--shared-cycles";
+    if(argc != 2 && !reuse && !cycles && !shared) return 2;
     using tune = amgcl::solver::pressure_tuner;
     using M = tune::matrix;
     amgcl::io::mm_reader mm(argv[1]);
@@ -27,6 +29,15 @@ int main(int argc, char **argv) {
         {amgcl::cycle_kind::standard,1,500,true,0,true,false},
         {amgcl::cycle_kind::standard,1,500,true,0,true,true}
     };
+    if (cycles || shared) {
+        o.reuse_cycle_trials=shared;
+        o.candidates.resize(1);
+        for (auto kind : {amgcl::cycle_kind::kappa, amgcl::cycle_kind::krylov}) {
+            auto next=o.candidates.front();
+            next.cycle=kind;
+            o.candidates.push_back(next);
+        }
+    }
     const auto start=tune::clock::now();
     tune T(A,b,o);
 
@@ -37,6 +48,7 @@ int main(int argc, char **argv) {
                   << " " << t.complexity << " " << t.iterations << " " << t.residual
                   << " " << t.setup << " " << t.solve << " " << t.rejection << std::endl;
     }
+    if (shared && (!T.trials[1].reused || !T.trials[2].reused)) return 7;
     if (reuse && !T.trials[1].reused) return 6;
     std::fill(b.begin(),b.end(),1.);
     const double rel = T.solve(b,x);

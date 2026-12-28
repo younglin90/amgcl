@@ -100,6 +100,42 @@ int main() {
         }
     }
 
+    // A V-first group must initialize the limited-W mask and K vectors
+    // before its first pilot. Reverse order checks that V ignores both.
+    auto w=d, k=d;
+    w.cycle=amgcl::cycle_kind::kappa;
+    k.cycle=amgcl::cycle_kind::krylov;
+    for (bool direct : {true,false}) {
+        d.direct=w.direct=k.direct=direct;
+        auto group=o;
+        group.candidates={d,w,k,w,d};
+        auto other=d;
+        other.direct=!direct;
+        group.candidates.push_back(other);
+        group.reuse_smoothing_trials=true;
+        tune separate(A,b,group);
+        group.reuse_smoothing_trials=false;
+        group.reuse_cycle_trials=true;
+        tune combined(A,b,group);
+        for (size_t j=0;j<group.candidates.size();++j) {
+            const auto &before=separate.trials[j], &after=combined.trials[j];
+            if (before.reused || after.reused!=(j>0 && j<5) ||
+                    !after.rejection.empty() || !before.rejection.empty() ||
+                    before.iterations!=after.iterations ||
+                    !(std::abs(before.residual-after.residual)<1e-12) ||
+                    before.complexity!=after.complexity ||
+                    (after.reused && after.setup!=combined.trials[0].setup)) return 12;
+        }
+        auto single=o;
+        single.candidates={group.candidates[combined.best]};
+        tune fresh(A,b,single);
+        std::vector<double> y,z,g=b;
+        for(int j=0;j<N;++j) g[j]+=0.1*std::sin(0.021*j);
+        combined.solve(g,y);
+        fresh.solve(g,z);
+        for(int j=0;j<N;++j)
+            if (!(std::abs(y[j]-z[j])<1e-10)) return 13;
+    }
     o.max_complexity = 1;
     try { tune invalid(A,b,o); return 6; }
     catch (const std::runtime_error&) {}

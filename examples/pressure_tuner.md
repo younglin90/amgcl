@@ -195,3 +195,59 @@ The timings do not isolate
 the effect of host interference from that of selection. Reuse
 is optional. The measured calibration saving does not guarantee
 a faster solve for a new RHS.
+
+## Sharing cycle setup
+
+Cycle reuse is disabled by default.
+Use `reuse_cycle_trials` to share setup among consecutive candidates
+with the same ILU flag, transfer drop, coarse size threshold and direct
+solver choice. This also enables smoothing reuse. Build the level mask
+for the strongest cycle in each group and allocate K workspace only
+if requested. A V pilot still uses one visit. The winning cycle and
+smoothing settings are restored before the next RHS. K workspace can
+remain allocated even when another cycle wins. All pilots in the group
+are charged the same measured group setup in the score.
+
+### Matched FP64 pressure searches
+
+Starting at 841efcc, build tests/pressure_tune.cpp with GCC, C++17,
+-O2 -DNDEBUG -fopenmp -DAMGCL_NO_BOOST. Use the matrix path followed
+by the indicated option. Each comparison ran A B B A on pinned CPUs
+with passive OpenMP waiting. Seconds are means of the two runs per
+mode. Total starts before constructing the tuner and includes calibration,
+pilot checks, reporting and a second solve with a fresh all-ones RHS
+and an independent residual check. File input and construction of
+the pilot RHS A times (1 + sin(0.013 i)) are outside the timer.
+The score uses ten projected solves, not ten actual solves. All
+pilots use restarted FGMRES(50), 600 steps maximum and a relative
+residual limit of 1e-8, with damped ILU, one sweep and no dropping.
+
+The comparison used the same executable for both modes. Unit tests
+exercised direct and relaxed coarse solves, cycle transitions and the
+selected hierarchy against a fresh solve on another RHS. Tests ran
+in serial and with 1, 2, 4 and 8 OpenMP threads, both with and without
+Boost for OpenMP.
+
+### Cycle pilots
+
+Compare `--cycles` with `--shared-cycles` at threshold 500.
+Winner digits follow launch order, with 0 for V, 1 for limited W
+and 2 for K. Pilot steps matched by cycle. The winning cycle can
+change with measured solve cost.
+
+| Matrix | Threads | Steps V / W / K | Calibration s A / B | Total s A / B | Worst second residual | Winners |
+|---|---:|---:|---:|---:|---:|---|
+| cfd1 | 1 | 87 / 86 / 86 | 12.3660 / 12.7981 | 18.9220 / 18.6966 | 8.93568e-09 | 0022 |
+| cfd2 | 1 | 149 / 145 / 147 | 27.7311 / 27.7024 | 59.5554 / 56.5624 | 9.82694e-09 | 2021 |
+| parabolic_fem | 1 | 13 / 10 / 10 | 14.8252 / 9.6773 | 16.3879 / 11.5059 | 9.65867e-09 | 2221 |
+| cfd1 | 4 | 87 / 86 / 86 | 36.2367 / 26.1552 | 50.1797 / 38.0867 | 8.93555e-09 | 0202 |
+| cfd2 | 4 | 149 / 145 / 147 | 73.9542 / 59.2252 | 138.2390 / 127.3345 | 9.82698e-09 | 1201 |
+| parabolic_fem | 4 | 13 / 10 / 10 | 16.0819 / 10.9010 | 18.5911 / 13.0289 | 6.62437e-09 | 2220 |
+
+Across 24 launches, 72 pilot solves and 24 follow-up solves met
+the true residual target. Total means decreased in all six comparisons.
+On one-thread cfd1, calibration increased 3.5% and the total difference
+was only 1.2%. The reduction in setup count from three to one is
+deterministic. The timing differences include shared-host interference
+and changes in which cycle won. They do not establish a faster individual
+cycle or a general speedup on future right-hand sides.
