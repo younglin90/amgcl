@@ -106,13 +106,18 @@ private:
     }
     void pack_blocks(size_t d) {
         width=d;
+        offsets.reserve(rows()/d+1);
+        columns.reserve(nonzeros()/(d*d));
+        values.resize(nonzeros());
         offsets.push_back(0);
         for(size_t i=0;i<rows();i+=d) {
             for(auto j=a->ptr[i];j<a->ptr[i+1];j+=d) {
+                const size_t base=columns.size()*d*d;
                 columns.push_back(a->col[j]);
                 for(size_t r=0;r<d;++r) {
                     auto p=a->val+a->ptr[i+r]+(j-a->ptr[i]);
-                    values.insert(values.end(),p,p+d);
+                    // Adjacent lanes correspond to output components.
+                    for (size_t k=0;k<d;++k) values[base+k*d+r]=p[k];
                 }
             }
             offsets.push_back(columns.size());
@@ -127,16 +132,31 @@ private:
     }
     template<class X,class Store>
     void block_apply(const X &x,Store store) const {
-        const size_t d=width;
+        switch(width) {
+            case 2: return block_rows<2>(x,store);
+            case 3: return block_rows<3>(x,store);
+            case 4: return block_rows<4>(x,store);
+            case 5: return block_rows<5>(x,store);
+            case 6: return block_rows<6>(x,store);
+            case 8: return block_rows<8>(x,store);
+        }
+    }
+    template<size_t D,class X,class Store>
+    void block_rows(const X &x,Store store) const {
 #pragma omp parallel for schedule(static)
-        for(ptrdiff_t i=0;i<ptrdiff_t(rows()/d);++i) {
-            double sum[8]={};
+        for(ptrdiff_t i=0;i<ptrdiff_t(rows()/D);++i) {
+            double sum[D]={};
             for(size_t t=offsets[i];t<offsets[i+1];t+=tile)
                 for(size_t j=t;j<(std::min)(t+tile,offsets[i+1]);++j)
-                    for(size_t r=0;r<d;++r)
-                        for(size_t k=0;k<d;++k)
-                            sum[r]+=values[(j*d+r)*d+k]*x[columns[j]+k];
-            for(size_t r=0;r<d;++r) store(i*d+r,sum[r]);
+                    for(size_t k=0;k<D;++k) {
+                        const double u=x[columns[j]+k];
+                        const double *v=values.data()+(j*D+k)*D;
+#if defined(_OPENMP) && _OPENMP >= 201307 && !defined(_MSC_VER)
+#pragma omp simd
+#endif
+                        for(size_t r=0;r<D;++r) sum[r]+=v[r]*u;
+                    }
+            for(size_t r=0;r<D;++r) store(i*D+r,sum[r]);
         }
     }
     static int threads() {

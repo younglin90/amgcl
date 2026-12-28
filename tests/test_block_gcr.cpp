@@ -6,6 +6,34 @@ int main(){
     using H=amgcl::backend::host_operator<>;
     using G=amgcl::solver::block_gcr;
     for(int d:{2,3,4,5,6,8}) {
+        // Unequal row widths, an empty block row, and distinct off-diagonal
+        // entries expose transposition and accumulation mistakes.
+        {
+            std::vector<int> ptr{0},col;
+            std::vector<double> val;
+            for(int i=0;i<3*d;++i) {
+                if(i/d!=1) for(int j=0;j<(i/d==0?2:1)*d;++j) {
+                    col.push_back(j+d);
+                    val.push_back((3*i-j+2)*.125);
+                }
+                ptr.push_back(col.size());
+            }
+            auto M=std::make_shared<H::matrix>(3*d,3*d,ptr,col,val);
+            H packed(M,H::blocked);
+            G::vector u(3*d),y(3*d),ref(3*d);
+            for(double beta : {0.,-.25}) {
+                for(int i=0;i<3*d;++i) {
+                    u[i]=(i-2)*.25+beta;
+                    y[i]=ref[i]=beta==0 ? std::numeric_limits<double>::quiet_NaN() : i;
+                }
+                packed.product(1.5,u,beta,y);
+                amgcl::backend::spmv(1.5,*M,u,beta,ref);
+                if(y!=ref) return 5;
+                packed.defect(u,u,y);
+                amgcl::backend::residual(u,*M,u,ref);
+                if(y!=ref) return 6;
+            }
+        }
         int n=d*64;
         std::vector<int> p{0},c;
         G::vector v;

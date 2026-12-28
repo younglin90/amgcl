@@ -8,7 +8,7 @@ does not count as a pass.
 ## Remaining work by primary dependency
 
 Each open priority appears once, under its main pending check.
-Twenty-five tasks have verified coverage below. Three cover measurement
+Twenty-six tasks have verified coverage below. Three cover measurement
 and regression detection. Two cover the Schwarz implementations on
 the tested transport grids. Two cover MPI reordering on the tested
 single host. Six cover pressure tuning on the tested CPU matrices.
@@ -20,6 +20,7 @@ One covers adaptive interface damping on the tested pressure splits.
 One covers MPI pipelined BiCGStab on two transport grids and Schwarz tests.
 Two cover pipelined CG and collective fusion on the tested MPI layouts.
 One covers filtering CPU cache permutations on three matrices.
+One covers SIMD on aligned dense CPU blocks.
 A row can have additional dependencies
 in the evidence table. These counts are
 neither a count of running jobs nor a certification of completion.
@@ -28,7 +29,7 @@ neither a count of running jobs nor a certification of completion.
 |---|---:|---|---|
 | Physical hardware | 15 | 11, 29, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 59 | Run on physical GPUs, a visible NUMA topology or multiple hosts as applicable. |
 | Production data | 5 | 53, 54, 55, 56, 57 | Check real transient loads and updates against the manufactured tests. |
-| Regression or no gain | 6 | 3, 9, 12, 25, 32, 39 | Improve or reject the candidate that lost time or iterations, or failed to reduce total time. |
+| Regression or no gain | 5 | 3, 9, 12, 25, 32 | Improve or reject the candidate that lost time or iterations, or failed to reduce total time. |
 | Policy refinement | 2 | 10, 27 | Select the policy and include its selection cost in the comparison. |
 | Timing unresolved | 7 | 4, 5, 18, 34, 35, 40, 58 | Repeat matched timing where noise or workload sensitivity obscured the result. |
 
@@ -74,7 +75,7 @@ neither a count of running jobs nor a certification of completion.
 | 36 | OpenMP team reuse | Verified | Zero start and checked continuation with persistent sweeps matched old steps and residuals. Three matrices at 1/4/8 threads, one and eight RHS. Original smoothing and manufactured solves timed separately. See host_batch.md. |
 | 37 | Triangular solve scheduling | Verified | Optional per-level work threshold avoided 8680 or 8714 barriers per factor solve on cfd1 and cfd2, retaining parallel parabolic_fem. Factor residuals below 2.5e-16. See host_batch.md. |
 | 38 | Small-level serial dispatch | Verified | Optional exclusive session cutoff tested on three vortex grids, 144 integrations at four and eight workers. Same iteration counts. Larger grid avoided the two-worker cap. See cfd_sequence.md.for timing limits. |
-| 39 | SIMD | In progress | Interleaved SIMD lanes, eight RHS. Separate multiply and add restored 76 cfd1 iterations. In 48 further CG solves, four-thread SELL lost to CSR on all three inputs with separate operations. Kernel change withheld. See pressure_cache.md. |
+| 39 | SIMD | Verified | Aligned dense CPU blocks of width 2/3/4/5/6/8. All 96 timed solves matched steps and passed the CSR residual check. Mean total fell in 24 of 24 comparisons. Scalar SELL trial withheld after four-thread regressions. See pressure_cache.md. |
 | 40 | Thread load balancing | In progress | Weighted partition tested including dynamic teams. 24 four-thread CG solves with cached partitions matched iterations. The parabolic_fem solve median increased. See pressure_retry_trials.md. |
 | 41 | Shared memory halo | In progress | Opt-in shared windows, MPI fallback, 1/2/4/8 passed. Multi-node untested. |
 | 42 | CPU topology | In progress | Sibling, incomplete node and affinity checks passed. Strict mode rejects hidden topology. No physical topology visible. |
