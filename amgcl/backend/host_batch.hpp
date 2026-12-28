@@ -54,6 +54,23 @@ struct host_batch {
     /// Sum squared residuals in double precision per lane, without storing r.
     std::array<double,K> residual_squares(const matrix &A,const vector &b,
             const vector &x) const {
+        return squares<false>(A,b,x,nullptr,nullptr,T(0));
+    }
+
+    /// Return squared residuals at x and form the next iterate in next.
+    /// Keep x when the stopping test passes, otherwise swap x and next.
+    std::array<double,K> jacobi_check(const matrix &A,const vector &inv,
+            const vector &b,const vector &x,vector &next,T omega) const {
+        precondition(A.nrows==A.ncols && inv.size()==A.nrows &&
+                next.size()==x.size() && &next!=&x && &next!=&b &&
+                &next!=&inv && std::isfinite(omega),"invalid batch Jacobi check");
+        return squares<true>(A,b,x,inv.data(),next.data(),omega);
+    }
+
+private:
+    template<bool Update>
+    std::array<double,K> squares(const matrix &A,const vector &b,const vector &x,
+            const T *inv,T *next,T omega) const {
         precondition(fits(x,A.ncols) && fits(b,A.nrows),"invalid batch norm");
         using sums=std::array<double,K>;
         std::vector<sums> partial(workers(work(A)),sums{});
@@ -64,7 +81,9 @@ struct host_batch {
                 T s[K]={};
                 accumulate(A,i,x.data(),s);
                 for (unsigned k=0;k<K;++k) {
-                    const double r=b[K*i+k]-s[k];
+                    const T delta=b[K*i+k]-s[k];
+                    if (Update) next[K*i+k]=x[K*i+k]+(omega*inv[i])*delta;
+                    const double r=delta;
                     local[k]+=r*r;
                 }
             }
@@ -76,19 +95,47 @@ struct host_batch {
         return total;
     }
 
+public:
     /// inv contains one inverse diagonal per matrix row, not per RHS lane.
     /// The caller supplies a separate scratch vector of the same size as x.
     void jacobi(const matrix &A,const vector &inv,const vector &b,vector &x,
+                vector &tmp,unsigned steps,T omega) const {
+        jacobi_impl<false>(A,inv,b,x,tmp,steps,omega);
+    }
+
+    /// Start from zero without reading x or applying A to the zero vector.
+    /// With zero steps the result is the zero initial guess.
+    void jacobi_zero(const matrix &A,const vector &inv,const vector &b,vector &x,
+                vector &tmp,unsigned steps,T omega) const {
+        jacobi_impl<true>(A,inv,b,x,tmp,steps,omega);
+    }
+
+private:
+    template<bool Zero>
+    void jacobi_impl(const matrix &A,const vector &inv,const vector &b,vector &x,
                 vector &tmp,unsigned steps,T omega) const {
         precondition(A.nrows==A.ncols && fits(b,A.nrows) && x.size()==b.size() &&
                 tmp.size()==b.size() && inv.size()==A.nrows && &x!=&b && &x!=&tmp &&
                 &b!=&tmp && &x!=&inv && &tmp!=&inv && std::isfinite(omega),
                 "invalid batch Jacobi");
-        if (!steps || !A.nrows) return;
+        if (!steps || !A.nrows) {
+            if (Zero) std::fill(x.begin(),x.end(),T(0));
+            return;
+        }
         team(work(A),[&](int id,int nt) {
             const size_t beg=boundary(A,id,nt), end=boundary(A,id+1,nt);
             T *in=x.data(), *out=tmp.data();
-            for (unsigned j=0;j<steps;++j) {
+            if (Zero) {
+                for (size_t i=beg;i<end;++i) {
+                    const T d=omega*inv[i];
+                    for (unsigned k=0;k<K;++k) out[K*i+k]=d*b[K*i+k];
+                }
+                std::swap(in,out);
+                if (nt>1 && steps>1) {
+#pragma omp barrier
+                }
+            }
+            for (unsigned j=Zero ? 1 : 0;j<steps;++j) {
                 for (size_t i=beg;i<end;++i) {
                     T s[K]={};
                     accumulate(A,i,in,s);
@@ -108,6 +155,7 @@ struct host_batch {
         if (steps%2) x.swap(tmp);
     }
 
+public:
     /// In-place application of existing strict lower/upper factors and
     /// inverse upper diagonal. Factors must outlive this schedule.
     class triangular {

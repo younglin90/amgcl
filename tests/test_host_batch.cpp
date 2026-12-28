@@ -50,15 +50,29 @@ static void products() {
     for(int i=0;i<n;++i) for(unsigned k=0;k<K;++k)
         close(y[K*i+k],b[K*i+k]-ref(x,i,k));
     const auto norms=op.residual_squares(A,b,x);
+    V predicted(x.size()), actual=x;
+    const auto before=op.jacobi_check(A,inv,b,x,predicted,T(.7));
+    op.jacobi(A,inv,b,actual,tmp,1,T(.7));
+    for (size_t i=0;i<x.size();++i) close(actual[i],predicted[i]);
+    bool alias_rejected=false;
+    try { op.jacobi_check(A,inv,b,x,x,T(.7)); }
+    catch (const std::runtime_error&) { alias_rejected=true; }
+    check(alias_rejected);
     for (unsigned k=0;k<K;++k) {
         double sum=0;
         for (int i=0;i<n;++i) {
             const double r=y[K*i+k];
             sum+=r*r;
         }
+        check(std::abs(before[k]-sum)<=100*std::numeric_limits<T>::epsilon()*(1+sum));
         check(std::abs(norms[k]-sum)<=100*std::numeric_limits<T>::epsilon()*(1+sum));
     }
     for (unsigned steps : {0,1,2,5}) {
+        V expected_zero(x.size(),0), tmp_zero(x.size());
+        V dirty(x.size(),std::numeric_limits<T>::quiet_NaN()), other=dirty;
+        op.jacobi(A,inv,b,expected_zero,tmp_zero,steps,T(.7));
+        op.jacobi_zero(A,inv,b,dirty,other,steps,T(.7));
+        for (size_t i=0;i<x.size();++i) close(dirty[i],expected_zero[i]);
         V expected=x;
         for (unsigned it=0;it<steps;++it) {
             V old=expected;

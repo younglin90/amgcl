@@ -200,3 +200,141 @@ threads checks fell from 4.14 to 2.82 ms and total from 28.05 to
 25.58 ms. The slowdown did not repeat. Both probes perform the same
 40 sweeps, which dominate the timing. These measurements support
 the norm kernel, with uncertain single-RHS end-to-end gains.
+
+## Eight-column product throughput
+
+Build tests/host_products.cpp with -O3 -march=native -DNDEBUG -std=c++17
+-fopenmp -DAMGCL_NO_BOOST and pass a square Matrix Market matrix. In
+each sample the same eight FP64 right-hand sides are used twelve times,
+with the previous output scaled by 0.25 after the first product.
+The reference uses eight independent builtin SpMV calls per repetition.
+The alternative is the interleaved host_batch product already available
+at 2cd6821. Every output entry matched to 1e-11 times one plus its
+absolute reference value. Each row reports medians over four samples
+per layout in ABBA BAAB order with pinned CPUs and passive waiting.
+
+The rates count two operations per nonzero per RHS and measure the
+product loop alone. Total time also includes allocation and packing
+of the interleaved inputs and outputs and unpacking the final result.
+Both methods start with preallocated independent vectors. File input,
+shared input generation, result verification and deallocation are
+excluded. These are throughput measurements for repeated products.
+They do not imply a speedup for one application or one RHS.
+
+| Matrix | Workers | Independent GFLOP/s | Batch GFLOP/s | Independent ms | Batch ms | Change |
+|---|---:|---:|---:|---:|---:|---:|
+| cfd1 | 1 | 2.49 | 5.17 | 140.91 | 71.12 | -49.5% |
+| cfd2 | 1 | 2.33 | 4.71 | 254.75 | 138.96 | -45.5% |
+| parabolic_fem | 1 | 1.32 | 2.07 | 535.42 | 393.02 | -26.6% |
+| cfd1 | 4 | 5.73 | 15.21 | 61.30 | 24.83 | -59.5% |
+| cfd2 | 4 | 4.67 | 15.78 | 127.03 | 39.34 | -69.0% |
+| parabolic_fem | 4 | 2.62 | 5.33 | 268.82 | 161.52 | -39.9% |
+| cfd1 | 8 | 6.93 | 20.58 | 50.67 | 18.55 | -63.4% |
+| cfd2 | 8 | 4.82 | 21.85 | 123.08 | 31.36 | -74.5% |
+| parabolic_fem | 8 | 2.95 | 7.43 | 239.05 | 115.58 | -51.6% |
+
+## Zero-start and checked Jacobi sweeps
+
+For a zero initial guess, `op.jacobi_zero(A,inv,b,x,tmp,steps,omega)`
+does not read the initial contents of either work vector. With zero
+steps it clears x. Otherwise it computes the first update directly
+from the inverse diagonal and b and uses one team across the sweeps.
+As with jacobi, odd counts exchange the storage of x and tmp.
+Use finite data and an appropriate damping factor.
+
+`auto rr = op.jacobi_check(A,inv,b,x,tmp,omega);` returns squared
+residual norms **at x**. It also writes one further Jacobi update
+into tmp. Keep x on convergence. To continue for four sweeps,
+swap x with tmp and run three ordinary sweeps. Do not count the
+speculative update if it is discarded. The result vector tmp must
+be distinct from the input vectors. These are opt-in operations.
+
+Compile tests/host_zero.cpp with GCC -O3 -march=native -DNDEBUG
+-fopenmp -DAMGCL_NO_BOOST -std=c++17 and supply a square SPD Matrix
+Market input with a positive diagonal. Use passive waiting, close
+binding and one worker per consecutive virtual CPU starting at zero.
+The driver compares independent single sweeps (A), four sweeps per
+team (B) and a zero start with checked continuation (C). Each sample
+includes initialization, sweeps and stopping checks. Input, common
+matrix setup, RHS formation, workspace allocation and comparison of
+the final vectors are outside the timer.
+
+Case 0 runs four smoothing sweeps on the original matrix. Case 1
+adds twice the absolute off-diagonal row sum to each diagonal as
+a manufactured convergence test. It checks the worst relative
+residual across lanes every four steps against 1e-8. This is not
+a convergence result for the original system.
+
+With fixed damping 0.7 the original cfd1 and cfd2 had single-RHS
+relative residuals of 25.24 and 57.91 after four steps in all three
+paths. The driver bounds damping by 1.6 divided by the infinity
+norm of D^(-1/2) A D^(-1/2), where D is the positive diagonal.
+This bounds the eigenvalues of the symmetrically scaled SPD matrix
+and hence those of the similar Jacobi-scaled operator. With the
+same bound in all paths, damping fell to 0.17937 and 0.18160,
+respectively. The residuals fell to 0.206 and 0.168. For parabolic_fem
+the cap remained 0.7. This choice is confined to the benchmark.
+
+The first implementation only skipped the zero product. It lost
+time against B in seven of 18 manufactured solve cases. Sharing the
+residual product with the next step cut the number of products from
+25 to 20 for a 20-step solve and from 40 to 32 for 32 steps. A final
+speculative vector update is included. All times below are medians.
+The first four samples per mode showed a 6.3% slowdown vs B for
+one-thread cfd2 with eight RHS and 2.6% for eight-thread cfd1 with
+one RHS on case 1. If either A or B beat C, we repeated the entire
+matrix and thread combination twice and retained all samples.
+The change column compares C with B. Solutions were compared
+componentwise to 1e-12.
+
+| Matrix | Workers | Case | RHS | Samples/mode | Steps | Worst relative residual | A ms | B ms | C ms | Change |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| cfd1 | 1 | 0 | 1 | 12 | 4 | 0.206016 | 7.81 | 7.38 | 6.17 | -16.4% |
+| cfd1 | 1 | 0 | 8 | 12 | 4 | 0.181121 | 31.58 | 32.07 | 26.02 | -18.9% |
+| cfd1 | 1 | 1 | 1 | 12 | 20 | 4.62564e-09 | 40.75 | 40.39 | 33.39 | -17.3% |
+| cfd1 | 1 | 1 | 8 | 12 | 20 | 4.51314e-09 | 169.95 | 159.18 | 143.05 | -10.1% |
+| cfd2 | 1 | 0 | 1 | 12 | 4 | 0.167667 | 15.20 | 15.48 | 12.59 | -18.7% |
+| cfd2 | 1 | 0 | 8 | 12 | 4 | 0.195442 | 54.08 | 51.38 | 42.03 | -18.2% |
+| cfd2 | 1 | 1 | 1 | 12 | 20 | 3.17852e-09 | 76.38 | 78.92 | 64.92 | -17.7% |
+| cfd2 | 1 | 1 | 8 | 12 | 20 | 3.08066e-09 | 254.37 | 251.01 | 228.78 | -8.9% |
+| parabolic_fem | 1 | 0 | 1 | 4 | 4 | 0.0604731 | 33.09 | 31.24 | 24.71 | -20.9% |
+| parabolic_fem | 1 | 0 | 8 | 4 | 4 | 0.0489013 | 160.28 | 161.87 | 132.84 | -17.9% |
+| parabolic_fem | 1 | 1 | 1 | 4 | 32 | 1.30792e-09 | 261.84 | 272.27 | 255.99 | -6.0% |
+| parabolic_fem | 1 | 1 | 8 | 4 | 32 | 1.28609e-09 | 1219.32 | 1210.70 | 1069.55 | -11.7% |
+| cfd1 | 4 | 0 | 1 | 4 | 4 | 0.206016 | 3.32 | 3.40 | 2.65 | -22.2% |
+| cfd1 | 4 | 0 | 8 | 4 | 4 | 0.181121 | 10.60 | 10.38 | 7.80 | -24.9% |
+| cfd1 | 4 | 1 | 1 | 4 | 20 | 4.62564e-09 | 17.83 | 17.56 | 13.93 | -20.7% |
+| cfd1 | 4 | 1 | 8 | 4 | 20 | 4.51314e-09 | 49.07 | 48.13 | 38.71 | -19.6% |
+| cfd2 | 4 | 0 | 1 | 4 | 4 | 0.167667 | 8.91 | 7.90 | 5.16 | -34.7% |
+| cfd2 | 4 | 0 | 8 | 4 | 4 | 0.195442 | 20.86 | 16.58 | 14.30 | -13.8% |
+| cfd2 | 4 | 1 | 1 | 4 | 20 | 3.17852e-09 | 30.80 | 29.76 | 23.57 | -20.8% |
+| cfd2 | 4 | 1 | 8 | 4 | 20 | 3.08066e-09 | 85.19 | 83.37 | 69.05 | -17.2% |
+| parabolic_fem | 4 | 0 | 1 | 4 | 4 | 0.0604731 | 16.23 | 16.96 | 11.76 | -30.6% |
+| parabolic_fem | 4 | 0 | 8 | 4 | 4 | 0.0489013 | 68.16 | 71.24 | 57.65 | -19.1% |
+| parabolic_fem | 4 | 1 | 1 | 4 | 32 | 1.30792e-09 | 105.72 | 102.41 | 82.64 | -19.3% |
+| parabolic_fem | 4 | 1 | 8 | 4 | 32 | 1.28609e-09 | 523.01 | 500.78 | 458.09 | -8.5% |
+| cfd1 | 8 | 0 | 1 | 12 | 4 | 0.206016 | 3.71 | 3.46 | 3.20 | -7.4% |
+| cfd1 | 8 | 0 | 8 | 12 | 4 | 0.181121 | 10.28 | 9.02 | 7.81 | -13.5% |
+| cfd1 | 8 | 1 | 1 | 12 | 20 | 4.62564e-09 | 21.44 | 16.57 | 14.93 | -9.9% |
+| cfd1 | 8 | 1 | 8 | 12 | 20 | 4.51314e-09 | 47.48 | 43.92 | 34.19 | -22.2% |
+| cfd2 | 8 | 0 | 1 | 12 | 4 | 0.167667 | 7.62 | 7.74 | 6.35 | -18.0% |
+| cfd2 | 8 | 0 | 8 | 12 | 4 | 0.195442 | 14.23 | 12.38 | 11.59 | -6.4% |
+| cfd2 | 8 | 1 | 1 | 12 | 20 | 3.17852e-09 | 36.45 | 36.22 | 29.62 | -18.2% |
+| cfd2 | 8 | 1 | 8 | 12 | 20 | 3.08066e-09 | 76.84 | 70.08 | 61.67 | -12.0% |
+| parabolic_fem | 8 | 0 | 1 | 4 | 4 | 0.0604731 | 14.27 | 13.75 | 12.66 | -7.9% |
+| parabolic_fem | 8 | 0 | 8 | 4 | 4 | 0.0489013 | 58.97 | 57.45 | 50.27 | -12.5% |
+| parabolic_fem | 8 | 1 | 1 | 4 | 32 | 1.30792e-09 | 103.70 | 100.43 | 95.68 | -4.7% |
+| parabolic_fem | 8 | 1 | 8 | 4 | 32 | 1.28609e-09 | 459.54 | 467.41 | 351.35 | -24.8% |
+
+A separate control compiled the unmodified B kernel from 2cd6821
+under a different class name alongside C. We ran ABBA BAAB, with A
+denoting the previous kernel in this control only. Three eight-worker
+cases showed increases on the first launch (15.9% on cfd2 scalar and
+9.6% on parabolic_fem eight-RHS smoothing, 2.9% on cfd1 eight-RHS
+shifted solve). We reran all eight-worker cases twice. Including
+the initial observations, 240 smoothing samples and 240 solve samples
+matched on steps and reported residuals. Across the 18 configurations
+per case, C reduced median smoothing time by 3.4–34.2% and manufactured
+solve time by 11.3–30.2%. This compares the combination of team reuse
+and saved matrix products with a kernel that already reused teams.
+Team reuse by itself did not consistently beat separate calls.
