@@ -11,6 +11,7 @@
 #include <amgcl/io/mm.hpp>
 #include <cmath>
 #include <iostream>
+#include <string>
 
 int main(int argc, char **argv) {
     namespace mpi = amgcl::mpi;
@@ -22,7 +23,9 @@ int main(int argc, char **argv) {
     using V = std::vector<double>;
     mpi::init init(&argc,&argv);
     mpi::communicator comm(MPI_COMM_WORLD);
-    if(argc!=2) return 2;
+    const bool priced=argc==3 && std::string(argv[2])=="--price-migration";
+    const bool sparse=priced || (argc==3 && std::string(argv[2])=="--sparse");
+    if(argc!=2 && !sparse) return 2;
     mpi::inner_product dot(comm);
     std::vector<ptrdiff_t> ptr,col;
     V val;
@@ -40,7 +43,9 @@ int main(int argc, char **argv) {
     }
     std::vector<ptrdiff_t> c(col.begin()+ptr[first],col.begin()+ptr[first+n]);
     V v(val.begin()+ptr[first],val.begin()+ptr[first+n]);
-    for(int trial : {0,128,2048,-2048,-2048,2048,128,0}) {
+    const std::vector<int> trials=sparse ? std::vector<int>{-2048,-2048}
+        : std::vector<int>{0,128,2048,-2048,-2048,2048,128,0};
+    for(int trial : trials) {
         const unsigned rounds=std::abs(trial);
         V x(n),r(n),f(n);
         MPI_Barrier(comm);
@@ -49,6 +54,12 @@ int main(int argc, char **argv) {
         Policy::params options;
         options.max_rounds=rounds;
         options.sparse_frontier=trial<0;
+        if (priced) {
+            // Exercise the search even on weak cuts. Charge one remote
+            // entry per migrated row when deciding whether to accept it.
+            options.min_cut_fraction=0;
+            options.migration_cost=1;
+        }
         auto plan=Policy(options).select(*A);
         if(plan) {
             A->move_to_backend();

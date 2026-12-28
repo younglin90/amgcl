@@ -57,6 +57,17 @@ static void check_path(mpi::communicator comm, int active, bool interleaved, boo
     comm.check(bool(plan)==(interleaved && active>1),"unexpected BFS decision");
     if (!plan) return;
 
+    // The intermediate two-factor product has its own communication
+    // pattern. Omitting it must preserve row order and all coefficients.
+    auto ref = mpi::product(*plan.J, *mpi::product(A, *plan.I));
+    for (bool local : {true,false}) {
+        auto a=local ? ref->local() : ref->remote();
+        auto b=local ? plan.reordered->local() : plan.reordered->remote();
+        comm.check(a->nnz==b->nnz && std::equal(a->ptr,a->ptr+n+1,b->ptr)
+                && (!a->nnz || (std::equal(a->col,a->col+a->nnz,b->col)
+                    && std::equal(a->val,a->val+a->nnz,b->val))),
+                "reordered matrix differs from two-product reference");
+    }
     const auto cut=2*(active-1-(split && active%2==0));
     comm.check(plan.after.cut==cut && plan.after.halo==cut &&
             plan.before.cut>plan.after.cut && plan.moved>0,"unexpected communication counts");

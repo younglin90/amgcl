@@ -72,7 +72,8 @@ struct communication {
         result.before = measure(A);
         result.moved = comm.reduce(MPI_SUM, ptrdiff_t(I->remote()->nnz));
         auto J = transpose(*I);
-        auto reordered = product(*J, *product(A, *I));
+        // The temporary A * I needs only its local and remote CSR blocks.
+        auto reordered = product(*J, A, *I);
         result.after = measure(*reordered);
         const metrics &a=result.before, &b=result.after;
         const double proposed = score(b) + prm.migration_cost * result.moved;

@@ -8,9 +8,10 @@ does not count as a pass.
 ## Remaining work by primary dependency
 
 Each open priority appears once, under its main pending check.
-Five tasks have verified coverage below. Three cover measurement
+Seven tasks have verified coverage below. Three cover measurement
 and regression detection. Two cover the Schwarz implementations on
-the tested transport grids. A row can have additional dependencies
+the tested transport grids. Two cover MPI reordering on the tested
+single host. A row can have additional dependencies
 in the evidence table. These counts are
 neither a count of running jobs nor a certification of completion.
 
@@ -18,10 +19,10 @@ neither a count of running jobs nor a certification of completion.
 |---|---:|---|---|
 | Physical hardware | 15 | 11, 29, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 59 | Run on physical GPUs, a visible NUMA topology or multiple hosts as applicable. |
 | Production data | 5 | 53, 54, 55, 56, 57 | Check real transient loads and updates against the manufactured tests. |
-| Regression or no gain | 11 | 3, 8, 9, 12, 14, 22, 25, 28, 30, 32, 39 | Improve or reject the candidate that lost time or iterations, or failed to reduce total time. |
+| Regression or no gain | 10 | 3, 8, 9, 12, 14, 22, 25, 30, 32, 39 | Improve or reject the candidate that lost time or iterations, or failed to reduce total time. |
 | Policy refinement | 7 | 10, 15, 19, 20, 24, 27, 38 | Select the policy and include its selection cost in the comparison. |
 | Timing unresolved | 11 | 4, 5, 6, 7, 18, 33, 34, 35, 37, 40, 58 | Repeat matched timing where noise or workload sensitivity obscured the result. |
-| Coverage review | 6 | 13, 21, 23, 26, 31, 36 | Check existing evidence against the requested scope and fill missing coverage. |
+| Coverage review | 5 | 13, 21, 23, 31, 36 | Check existing evidence against the requested scope and fill missing coverage. |
 
 ## Evidence by priority
 
@@ -52,9 +53,9 @@ neither a count of running jobs nor a certification of completion.
 | 23 | Adaptive smoothing | In progress | Optional extra symmetric sweeps below half the finest NNZ. Three large pilots passed. |
 | 24 | Cycle choice | In progress | Seven candidates on small grids. Two ILU candidates on three large grids. Calibration costs remain. |
 | 25 | Graph partitioning | In progress | Opt-in BFS and candidate comparison. METIS reduced cfd1 off-rank entries by 72% at eight ranks with five fewer iterations. Timing did not improve. See optimization_benchmarks.md. |
-| 26 | Distributed reordering | In progress | Dense and sparse BFS produced identical small permutation data at 1/2/3/4/8 ranks. |
-| 27 | Dynamic repartitioning | In progress | Movement penalty and bounded search tested. parabolic_fem 2/4/8, cfd1 and cfd2 4 ranks measured. See mpi_frontier.md. |
-| 28 | Communication volume objective | In progress | Eight ranks reduced halo from 190 to 14 on the interleaved path and 1816378 to 8471 on parabolic_fem. Eight-rank setup still dominates. |
+| 26 | Distributed reordering | Verified | Exact local and remote CSR comparison at 1/2/3/4/8/9 ranks where a move applies. Fixed-layout sparse total down 9.9–12.4% at 2/4/8 ranks on parabolic_fem. See mpi_frontier.md. |
+| 27 | Dynamic repartitioning | In progress | Migration charge rejected a cfd2 move that missed tolerance at 300 steps. Calibrating the charge for changing loads remains open. See mpi_frontier.md. |
+| 28 | Communication volume objective | Verified | On parabolic_fem the eight-rank halo fell from 1816378 to 8471, steps from 17 to 12 and total from 2.061 to 0.818 s. All three distributed sizes improved on this guest. Forced low-cut search remains experimental under 27. |
 | 29 | NUMA placement | In progress | NUMA detection with affinity fallback tested. Hardware binding unverified. |
 | 30 | Cache-aware ordering | In progress | Optional cache-scored BFS / reverse ordering. Reordering increased iterations on cfd1 and cfd2. See pressure_cache.md. |
 | 31 | SpMV bandwidth | In progress | Batched eight-RHS and single-vector SpMV. Three large inputs at 1/4 threads. See host_batch.md and pressure_cache.md. |
