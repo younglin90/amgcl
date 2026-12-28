@@ -80,6 +80,8 @@ struct pressure_tuner {
         float drop;
         bool ilu;
         bool extra_coarse;
+        // Relative coarse residual allowing K to stop after one correction.
+        double correction_tolerance = 0.25;
         choice(cycle_kind::type c, unsigned s, unsigned n, bool direct, float drop,
                 bool ilu=false, bool extra=false)
             : cycle(c), sweeps(s), coarse_enough(n), direct(direct), drop(drop),
@@ -115,6 +117,8 @@ struct pressure_tuner {
         bool reuse_cycle_trials = false;
         // Skip adjacent equivalent threshold trials after a successful pilot.
         bool deduplicate_thresholds = false;
+        // Compare the next K tolerance at every actual coarse decision.
+        bool deduplicate_corrections = false;
     };
 
     std::vector<trial> trials;
@@ -139,12 +143,22 @@ struct pressure_tuner {
         if (!reuse) solver = std::make_shared<outer>(A.nrows, f);
         double best_cost = (std::numeric_limits<double>::infinity)();
         std::shared_ptr<hierarchy> cached;
+        bool skip_next = false;
         for (const choice &c : o.candidates) {
             precondition(c.sweeps && c.coarse_enough && c.drop >= 0 && c.drop < 1,
                     "invalid pressure candidate");
+            precondition(c.correction_tolerance >= 0 && c.correction_tolerance <= 1,
+                    "invalid K-cycle correction tolerance");
             trials.emplace_back();
             trial &t = trials.back();
             t.config = c;
+            if (skip_next) {
+                skip_next = false;
+                t = trials[trials.size()-2];
+                t.config = c;
+                t.duplicate = t.reused = true;
+                continue;
+            }
             if (o.deduplicate_thresholds && trials.size() > 1) {
                 const auto &prior = trials[trials.size()-2];
                 if (prior.rejection.empty() && equivalent_threshold(prior,c,A.nrows)) {
@@ -191,6 +205,7 @@ struct pressure_tuner {
                     p.coarse_enough = c.coarse_enough;
                     p.direct_coarse = c.direct;
                     p.cycle.type = c.cycle;
+                    p.cycle.tol = c.correction_tolerance;
                     if (o.reuse_cycle_trials) {
                         // V starts with kappa=1 and skips the second correction.
                         // Limited W and K use identical level masks. Only K
@@ -223,14 +238,28 @@ struct pressure_tuner {
                 // A search rejected on complexity needs no Krylov basis.
                 if (!solver) solver = std::make_shared<outer>(A.nrows, f);
                 std::vector<double> x(A.nrows,0);
+                auto &probe = candidate->prm.cycle.probe;
+                if (o.deduplicate_corrections && trials.size() < o.candidates.size()) {
+                    const auto &next = o.candidates[trials.size()];
+                    if (c.cycle == cycle_kind::krylov && next.cycle == c.cycle &&
+                            same_hierarchy(c,next,true) && c.sweeps == next.sweeps &&
+                            c.extra_coarse == next.extra_coarse &&
+                            c.correction_tolerance != next.correction_tolerance)
+                        probe = std::make_shared<cycle_params::correction_probe>(
+                                next.correction_tolerance);
+                }
                 begin = clock::now();
                 t.iterations = std::get<0>((*solver)(A,*candidate,b,x));
                 t.solve = seconds(begin);
+                const bool matched = probe && probe->equivalent;
+                probe.reset();
                 t.residual = residual(A,b,x,norm);
                 if (!(t.residual <= tol)) {
                     t.rejection = "true residual";
                     continue;
                 }
+                // Only a verified pilot can stand in for its neighbor.
+                skip_next = matched;
                 const double cost = t.setup + o.rhs_count * t.solve;
                 if (cost < best_cost) {
                     best_cost = cost;
@@ -251,6 +280,13 @@ struct pressure_tuner {
     /// Reuse the winning hierarchy for another RHS of the same system.
     /// Do not overwrite x when the verification fails.
     double solve(const std::vector<double> &b, std::vector<double> &x) const {
+        unsigned iterations = 0;
+        return solve_with_iterations(b, x, iterations);
+    }
+
+    /// Includes residual-correction steps in the reported iteration count.
+    double solve_with_iterations(const std::vector<double> &b, std::vector<double> &x,
+            unsigned &iterations) const {
         const auto &A = selected->system_matrix();
         precondition(b.size() == size_t(A.nrows), "invalid pressure RHS size");
         const double norm = detail::scaled_norm(b);
@@ -289,6 +325,7 @@ struct pressure_tuner {
         if (!(rel <= tol))
             throw std::runtime_error("selected hierarchy failed true residual check after " +
                     std::to_string(used) + " iterations, residual/tolerance=" + std::to_string(rel/tol));
+        iterations = used;
         x.swap(y);
         return rel;
     }
@@ -297,6 +334,7 @@ private:
     static bool equivalent_threshold(const trial &previous, const choice &b, size_t n) {
         const auto &a = previous.config;
         if (a.coarse_enough == b.coarse_enough || a.direct != b.direct ||
+                a.correction_tolerance != b.correction_tolerance ||
                 a.cycle != b.cycle || a.drop != b.drop || a.ilu != b.ilu ||
                 a.sweeps != b.sweeps || a.extra_coarse != b.extra_coarse) return false;
         // A truncated hierarchy may not have reached the requested threshold.
@@ -308,11 +346,15 @@ private:
     }
 
     static bool same_hierarchy(const choice &a, const choice &b, bool cycles) {
-        return (cycles || a.cycle == b.cycle) && a.coarse_enough == b.coarse_enough &&
+        return (cycles || (a.cycle == b.cycle &&
+                    a.correction_tolerance == b.correction_tolerance)) &&
+            a.coarse_enough == b.coarse_enough &&
             a.direct == b.direct && a.drop == b.drop && a.ilu == b.ilu;
     }
     static void configure(hierarchy &h, const choice &c) {
+        h.prm.cycle.probe.reset();
         h.prm.cycle.type = c.cycle;
+        h.prm.cycle.tol = c.correction_tolerance;
         h.prm.npre = h.prm.npost = c.sweeps;
         *h.prm.relax.enable_extra = c.extra_coarse;
     }

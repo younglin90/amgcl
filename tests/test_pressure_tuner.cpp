@@ -247,6 +247,71 @@ int main() {
         for(int j=0;j<N;++j)
             if (!(std::abs(y[j]-z[j])<1e-10)) return 13;
     }
+    // Changing correction accuracy changes the solve, not the transfers.
+    auto strict=k, loose=k;
+    strict.correction_tolerance=0;
+    loose.correction_tolerance=1;
+    auto corrections=o;
+    corrections.candidates={strict,k,loose};
+    tune isolated(A,b,corrections);
+    corrections.reuse_cycle_trials=true;
+    tune joint(A,b,corrections);
+    bool changed=false;
+    for (size_t i=0;i<3;++i) {
+        const auto &x=isolated.trials[i], &y=joint.trials[i];
+        if (x.reused || (i>0)!=y.reused || !x.rejection.empty() || !y.rejection.empty() ||
+                x.iterations!=y.iterations || !(std::abs(x.residual-y.residual)<1e-12))
+            return 20;
+        changed |= x.iterations!=isolated.trials[0].iterations ||
+            std::abs(x.residual-isolated.trials[0].residual)>1e-12;
+    }
+    if (!changed) return 21;
+    corrections.candidates={joint.trials[joint.best].config};
+    corrections.reuse_cycle_trials=false;
+    tune winning(A,b,corrections);
+    std::vector<double> expected,actual,g2=b;
+    for (int i=0;i<N;++i) g2[i]+=0.2*std::sin(0.05*i);
+    winning.solve(g2,expected);
+    joint.solve(g2,actual);
+    for (int i=0;i<N;++i)
+        if (!(std::abs(expected[i]-actual[i])<1e-10)) return 22;
+    // Probe equivalence in both directions. A real change in an inner
+    // branch has to run independently even if the outer counts coincide.
+    auto near=k;
+    near.correction_tolerance=std::nextafter(k.correction_tolerance,1.0);
+    for (bool sharing : {false,true}) {
+        auto probes=o;
+        probes.reuse_cycle_trials=sharing;
+        probes.deduplicate_corrections=true;
+        probes.candidates={k,near,strict,loose,near,k};
+        tune measured(A,b,probes);
+        for (size_t i=0; i<6; ++i) {
+            const auto &tr=measured.trials[i];
+            if (!tr.rejection.empty() || tr.duplicate!=(i==1 || i==5)) return 25;
+            if (tr.duplicate && (tr.residual!=measured.trials[i-1].residual ||
+                        tr.iterations!=measured.trials[i-1].iterations ||
+                        tr.solve!=measured.trials[i-1].solve || measured.best==i)) return 26;
+        }
+        probes.candidates={measured.trials[measured.best].config};
+        tune original(A,b,probes);
+        unsigned steps1=0,steps2=0;
+        original.solve_with_iterations(g2,expected,steps1);
+        measured.solve_with_iterations(g2,actual,steps2);
+        if (!steps1 || steps1!=steps2) return 27;
+        for (int i=0;i<N;++i)
+            if (!(std::abs(expected[i]-actual[i])<1e-10)) return 28;
+        measured.solve_with_iterations(std::vector<double>(N,0.),actual,steps2);
+        if (steps2) return 29;
+        auto altered=near;
+        altered.sweeps++;
+        probes.candidates={k,altered};
+        tune guard(A,b,probes);
+        if (guard.trials[1].duplicate) return 30;
+    }
+    corrections.candidates.front().correction_tolerance=-0.1;
+    try { tune invalid(A,b,corrections); return 23; }
+    catch (const std::runtime_error&) {}
+
     o.max_complexity = 1;
     try { tune invalid(A,b,o); return 6; }
     catch (const std::runtime_error&) {}

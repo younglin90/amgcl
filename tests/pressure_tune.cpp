@@ -11,8 +11,10 @@ int main(int argc, char **argv) {
     const bool skip = unique || (argc == 3 && std::string(argv[2]) == "--unique-thresholds");
     const bool cycles = argc == 3 && std::string(argv[2]) == "--cycles";
     const bool shared = argc == 3 && std::string(argv[2]) == "--shared-cycles";
+    const bool corrections = argc == 3 && std::string(argv[2]) == "--corrections";
+    const bool combined = argc == 3 && std::string(argv[2]) == "--shared-corrections";
     const bool drop = argc == 3 && std::string(argv[2]) == "--drop-1pct";
-    if(argc != 2 && !drop && !reuse && !cycles && !shared && !thresholds && !skip) return 2;
+    if(argc != 2 && !drop && !corrections && !combined && !reuse && !cycles && !shared && !thresholds && !skip) return 2;
     using tune = amgcl::solver::pressure_tuner;
     using M = tune::matrix;
     amgcl::io::mm_reader mm(argv[1]);
@@ -53,6 +55,17 @@ int main(int argc, char **argv) {
             o.candidates.push_back(next);
         }
     }
+    if (corrections || combined) {
+        o.reuse_cycle_trials=combined;
+        o.deduplicate_corrections=combined;
+        auto k=o.candidates.front();
+        k.cycle=amgcl::cycle_kind::krylov;
+        o.candidates.clear();
+        for (double tol : {0.0,0.25,0.75}) {
+            k.correction_tolerance=tol;
+            o.candidates.push_back(k);
+        }
+    }
     if (drop) {
         o.candidates.resize(1);
         o.candidates[0].drop=0.01f;
@@ -71,15 +84,19 @@ int main(int argc, char **argv) {
         std::cout<<"bounds "<<T.trials[0].stats.last_rows<<" "<<T.trials[0].stats.min_fine_rows
                  <<" duplicate "<<T.trials[1].duplicate<<std::endl;
     if ((solvers || unique) && T.trials[2].duplicate) return 8;
-    if (shared && (!T.trials[1].reused || !T.trials[2].reused)) return 7;
+    if ((shared || combined) && (!T.trials[1].reused || !T.trials[2].reused)) return 7;
     if (reuse && !T.trials[1].reused) return 6;
     std::fill(b.begin(),b.end(),1.);
-    const double rel = T.solve(b,x);
+    unsigned used=0;
+    const double rel = T.solve_with_iterations(b,x,used);
     amgcl::backend::residual(b,A,x,r);
     const double true_rel = std::sqrt(amgcl::backend::inner_product(r,r) / N);
     std::cout << "best " << T.best << " calibration " << T.calibration
               << " second rhs " << true_rel << " total "
               << std::chrono::duration<double>(tune::clock::now()-start).count() << std::endl;
+    if (combined || corrections)
+        std::cout<<"iterations "<<used<<" duplicates "<<T.trials[1].duplicate<<" "
+                 <<T.trials[2].duplicate<<std::endl;
     if (!(rel <= o.tolerance && true_rel <= o.tolerance)) return 5;
 
 }

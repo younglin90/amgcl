@@ -8,10 +8,10 @@ does not count as a pass.
 ## Remaining work by primary dependency
 
 Each open priority appears once, under its main pending check.
-Twenty-four tasks have verified coverage below. Three cover measurement
+Twenty-five tasks have verified coverage below. Three cover measurement
 and regression detection. Two cover the Schwarz implementations on
 the tested transport grids. Two cover MPI reordering on the tested
-single host. Five cover pressure tuning on the tested CPU matrices.
+single host. Six cover pressure tuning on the tested CPU matrices.
 Three cover CPU batch products, residual norms and Jacobi sweeps.
 Two cover triangular scheduling and serial dispatch.
 One covers MPI rank sensitivity on the tested cfd1 splits.
@@ -29,7 +29,7 @@ neither a count of running jobs nor a certification of completion.
 | Physical hardware | 15 | 11, 29, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 59 | Run on physical GPUs, a visible NUMA topology or multiple hosts as applicable. |
 | Production data | 5 | 53, 54, 55, 56, 57 | Check real transient loads and updates against the manufactured tests. |
 | Regression or no gain | 6 | 3, 9, 12, 25, 32, 39 | Improve or reject the candidate that lost time or iterations, or failed to reduce total time. |
-| Policy refinement | 3 | 10, 19, 27 | Select the policy and include its selection cost in the comparison. |
+| Policy refinement | 2 | 10, 27 | Select the policy and include its selection cost in the comparison. |
 | Timing unresolved | 7 | 4, 5, 18, 34, 35, 40, 58 | Repeat matched timing where noise or workload sensitivity obscured the result. |
 
 ## Evidence by priority
@@ -54,7 +54,7 @@ neither a count of running jobs nor a certification of completion.
 | 16 | Overlapping Schwarz | Verified | Direct subdomain CSR assembly. Full overlap retained all iteration counts against d880c20. Restricted corrections took six steps on both grids at 1/2/4/8 ranks. Summed corrections and zero-width owners checked. See mpi_transport.md. |
 | 17 | Selective overlap | Verified | Asymmetric selection matched the Thomas reference. Selective setup and total medians decreased on all 12 tested selective combinations versus d880c20 after repeats. The overlap threshold remains an explicit choice. See mpi_transport.md. |
 | 18 | Adaptive pivot repair | In progress | Fixed-count retry restored five cfd2 conditions. The other 13 matched in iterations. Opt-in exact zero recovery restored six blocked CPU cases. 168 real CPU runs and 12 real MPI solves preserved convergence. Four-thread cfd1 median block ratio 1.0655 for retry. Schedule reuse and prefix skipping trial 1.0405 against retry. A further 72-solve early termination trial lost time on four-thread cfd2 CG. See pressure_retry_trials.md. |
-| 19 | Coarse correction | In progress | Matched V, limited W and K pilots on three large pressure matrices. A 64-solve correction tolerance trial had opposite mean and median changes on cfd2. Withheld. See pressure_tuner.md. |
+| 19 | Coarse correction | Verified | Follow-up K decision checks skipped eight redundant pilots and preserved pilot steps. Mean total fell on three matrices at 1/4 threads, with 88 actual solves. See pressure_tuner.md. |
 | 20 | Coarse solver selection | Verified | Opt-in elimination of equivalent direct thresholds preserved candidate steps and reduced mean total at 1/4 threads. Separate direct vs smoother checks passed on the same three matrices at one thread. See pressure_tuner.md. |
 | 21 | Operator complexity | Verified | Tested equality and rejection at the complexity cap. Sharing repeated rejections reduced median time by 44.9–64.8% on three matrices at 1/4 threads. See pressure_tuner.md. |
 | 22 | Interpolation sparsification | Verified | FP32/64 reference checks and row sums passed. At the same 1% threshold revised filtering matched steps and lowered first-transfer CPU time and mean total on three one-thread matrices. Aggressive dropping can hurt convergence. See pressure_tuner.md. |

@@ -418,3 +418,72 @@ a 257-row problem. The separate 1024-row test checks row sums and the
 transpose. The performance claim is limited to running the same
 filter more efficiently. Aggressive dropping can still cost iterations.
 The default threshold and candidate list are unchanged.
+
+## Checking consecutive K correction tolerances
+
+The follow-up to the withheld tolerance-only experiment adds an
+opt-in decision check. The outer tolerance is unchanged. Each
+`pressure_tuner::choice` has a `correction_tolerance` between 0 and 1.
+Its default of 0.25 matches the K cycle default. It controls whether
+the coarse residual after one correction is small enough to stop.
+The setting is restored with the winning cycle. It has no numerical
+effect on V or limited W.
+
+Set `options::deduplicate_corrections` to compare consecutive K pilots
+that differ only in their inner tolerance. At each visited K correction,
+evaluate both stopping tests on the same squared residual and coarse
+RHS norm, using the same comparison including equality. If one decision
+differs, run the next pilot. If every decision matches, the recursion
+and outer pilot followed the same operations for this input. Only a
+successful, independently verified pilot can supply a duplicate score.
+The skipped trial cannot win a tie or be used to infer equivalence to
+a third tolerance. The check does not infer that later RHS vectors will
+make the same decisions. It is inactive on subsequent solves.
+
+As with coarse threshold pruning, use total calibration time rather
+than summing copied scores. The optional `solve_with_iterations(b,x,count)`
+reports outer iterations including a true-residual correction, if any.
+The original `solve(b,x)` interface remains available.
+
+### Follow-up measurement
+
+At 3ec8770 plus the trial, compare `--corrections` (independent)
+with `--shared-corrections` (shared hierarchy and decision check),
+using the same compiler, ABBA order, pilot, follow-up load and times
+as the cycle comparison. Tolerances and winner indices correspond
+to 0, 0.25 and 0.75 in order. Each row includes two launches per
+method. The last two columns follow ABBA order. Pilot counts matched
+by tolerance, including the independently computed controls for each
+skipped pilot.
+
+| Threads | Matrix | Steps by tolerance | Skips | Calibration s A / B | Total s A / B | Worst second residual | Winners | Second steps |
+|---:|---|---:|---:|---:|---:|---:|---|---|
+| 1 | cfd2 | 144 / 147 / 147 | 2 | 42.6481 / 23.6046 | 86.2949 / 68.8695 | 9.81438e-09 | 0010 | 526 / 526 / 526 / 526 |
+| 1 | cfd1 | 85 / 86 / 86 | 2 | 16.1534 / 11.9632 | 25.2338 / 20.2251 | 8.35362e-09 | 1002 | 141 / 140 / 140 / 141 |
+| 1 | parabolic_fem | 9 / 10 / 12 | 0 | 12.9538 / 6.7957 | 14.7008 / 8.8645 | 3.14817e-09 | 0000 | 10 / 10 / 10 / 10 |
+| 4 | cfd2 | 144 / 147 / 147 | 2 | 46.1748 / 29.5784 | 89.3460 / 69.7173 | 9.81427e-09 | 2111 | 526 / 526 / 526 / 526 |
+| 4 | cfd1 | 85 / 86 / 86 | 2 | 31.4059 / 20.6309 | 43.3457 / 34.1417 | 8.35362e-09 | 1011 | 141 / 140 / 141 / 141 |
+| 4 | parabolic_fem | 9 / 10 / 12 | 0 | 21.3563 / 14.2768 | 24.7242 / 17.5827 | 6.62437e-09 | 0101 | 10 / 10 / 10 / 10 |
+
+A separate one-thread run fixed each cfd2 setting in turn. All three
+second loads needed 526 iterations, compared to 144, 147 and 147
+on the pilot. Process CPU seconds for the second solve and external
+check were 57.77, 66.54 and 66.74 for tolerances 0, 0.25 and 0.75.
+The per-tolerance sample size was one. These runs identify the larger
+iteration burden of the second RHS, but cannot attribute earlier
+timing differences to the tolerance alone. Different candidate choices
+and shared-host variation remain possible influences.
+
+The unit test covered near-equal tolerances in both orders, a changed
+decision, independent and shared setup, altered smoothing, restoration
+of the selected tolerance and zero-load iteration reporting. It passed
+serially and with and without Boost at 1/2/4/8 threads. The original
+cycle suite passed 149 assertions across seven tests.
+
+The 24 launches executed 64 pilots and 24 follow-up solves. All
+met the 1e-8 external residual target. Across the six comparisons,
+mean total including selection fell by 19.8% to 39.7%. No pilot
+was skipped for parabolic_fem, where the inner decisions differed.
+There the shared setup still avoided rebuilding two hierarchies.
+These are optional search comparisons, not a speedup claim for the
+default solver or for changing the correction tolerance alone.

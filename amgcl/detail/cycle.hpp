@@ -130,6 +130,14 @@ struct cycle_params {
      */
     bool galerkin;
 
+    // Optional calibration probe. Only observes the actual branch taken.
+    struct correction_probe {
+        double tolerance;
+        bool equivalent = true;
+        explicit correction_probe(double t) : tolerance(t) {}
+    };
+    std::shared_ptr<correction_probe> probe;
+
     cycle_params()
         : type(cycle_kind::standard), kappa(0), tol(0.25), galerkin(true) {}
 
@@ -289,7 +297,12 @@ void krylov_correction(
         + math::norm(a) * math::norm(a) * math::norm(d[3])
         - 2 * real_part(a * math::adjoint(d[4]));
 
-    if (norm_s <= prm.tol * prm.tol * norm_r) {
+    const bool stop = norm_s <= prm.tol * prm.tol * norm_r;
+    if (prm.probe && prm.probe->equivalent) {
+        const double alt = prm.probe->tolerance;
+        prm.probe->equivalent = stop == (norm_s <= alt * alt * norm_r);
+    }
+    if (stop) {
         backend::axpby(zero, x, a, x);
         return;
     }
