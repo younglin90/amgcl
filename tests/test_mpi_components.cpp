@@ -222,6 +222,9 @@ static void test_as_preconditioner(const mpi::communicator &comm) {
 // The smoother should not depend on the partitioning, with and without the limit
 // for the l1 norm of the rows.
 static void test_spai0(const mpi::communicator &comm) {
+    check(comm, std::abs(mpi::relaxation::spai0<Backend>::params().l1_limit - 1.9) < 1e-12,
+            "default l1_limit of spai0");
+
     std::vector<ptrdiff_t> ptr, col;
     std::vector<double> val, rhs;
     ptrdiff_t n = sample_problem(8, val, col, ptr, rhs);

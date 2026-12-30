@@ -126,6 +126,25 @@ BOOST_AUTO_TEST_CASE(limited_rows)
     check_limit<block>(amgcl::adapter::block_matrix<block>(p.get()), 2.0);
 }
 
+// The limit is enabled for the scalar values, and disabled for the blocks.
+BOOST_AUTO_TEST_CASE(default_limit)
+{
+    typedef amgcl::relaxation::spai0< amgcl::backend::builtin<double> > D;
+    typedef amgcl::relaxation::spai0< amgcl::backend::builtin<float>  > F;
+    typedef amgcl::relaxation::spai0< amgcl::backend::builtin<block>  > B;
+
+    BOOST_CHECK_CLOSE(D::params().l1_limit, 1.9,  1e-12);
+    BOOST_CHECK_CLOSE(F::params().l1_limit, 1.9f, 1e-4f);
+    BOOST_CHECK_EQUAL(B::params().l1_limit, 0);
+
+    boost::property_tree::ptree p;
+    BOOST_CHECK_CLOSE(D::params(p).l1_limit, 1.9, 1e-12);
+    BOOST_CHECK_EQUAL(B::params(p).l1_limit, 0);
+
+    p.put("l1_limit", 0);
+    BOOST_CHECK_EQUAL(D::params(p).l1_limit, 0);
+}
+
 BOOST_AUTO_TEST_CASE(flat_finite_elements)
 {
     typedef amgcl::make_solver<
@@ -139,10 +158,11 @@ BOOST_AUTO_TEST_CASE(flat_finite_elements)
 
     problem p = flat_hexahedra(24, 0.05);
 
+    // Uses the default value of the limit when the argument is negative.
     auto run = [&](double limit) {
         boost::property_tree::ptree prm;
         prm.put("precond.relax.type", "spai0");
-        prm.put("precond.relax.l1_limit", limit);
+        if (limit >= 0) prm.put("precond.relax.l1_limit", limit);
         prm.put("precond.coarsening.aggr.eps_signed", 0.32);
         prm.put("solver.maxiter", 100);
         Solver solve(p.get(), prm);
@@ -155,11 +175,13 @@ BOOST_AUTO_TEST_CASE(flat_finite_elements)
         return std::make_pair(iters, error);
     };
 
-    auto off = run(0), on = run(1.9);
+    auto off = run(0), on = run(1.9), def = run(-1);
 
     BOOST_CHECK(!(off.second < 1e-6));
     BOOST_CHECK(on.first < 40);
     BOOST_CHECK_SMALL(on.second, 1e-7);
+    BOOST_CHECK_EQUAL(def.first, on.first);
+    BOOST_CHECK_SMALL(def.second, 1e-7);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

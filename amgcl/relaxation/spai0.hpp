@@ -103,19 +103,23 @@ struct spai0 {
          * matrix A when the spectral radius of M A is below two. This holds
          * for the usual finite volume matrices, but not in general: M A may
          * exceed the limit for hexahedral finite elements on flat cells or
-         * for 3D elasticity, and the preconditioner is indefinite then.
+         * for 3D elasticity, and the preconditioner would be indefinite then.
          *
          * A positive l1_limit reduces the diagonal of M where its product
          * with the l1 norm of the row of A is larger than l1_limit. That
          * bounds the spectral radius of M A for a symmetric matrix, as in the
          * l1-Jacobi method of Baker et al. (SIAM J. Sci. Comput. 33(5), 2011,
-         * 2864-2887). The rows already within the limit are not changed. A
-         * value slightly below two (1.9) is a good choice, zero disables the
-         * limit.
+         * 2864-2887). The rows already within the limit are not changed. Zero
+         * disables the limit.
+         *
+         * The default is 1.9 for scalar values, and zero for block values: the
+         * Frobenius norm of the blocks makes M smaller, so the spectral radius
+         * is well below two, and the limit would only slow the convergence.
          */
         scalar_type l1_limit;
 
-        params() : l1_limit(0) {}
+        params() : l1_limit(static_cast<scalar_type>(
+                    math::static_rows<value_type>::value == 1 ? 1.9 : 0.0)) {}
 
 #ifndef AMGCL_NO_BOOST
         params(const boost::property_tree::ptree &p)

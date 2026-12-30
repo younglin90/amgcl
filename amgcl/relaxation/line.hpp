@@ -109,7 +109,7 @@ struct line {
     template <class Matrix>
     line(const Matrix &A, const params &prm, const typename Backend::params &backend_prm)
     {
-        auto m = spai0_diagonal(A);
+        auto m = spai0_diagonal(A, typename spai0<Backend>::params().l1_limit);
 
         coarsening::detail::matrix_lines lines(A, prm.strength);
         const std::vector<scalar_type> scale = line_scale(A, lines);

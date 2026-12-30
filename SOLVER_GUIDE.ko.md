@@ -165,7 +165,7 @@ precond.relax.type=spai0
 | 강하게 늘어난 격자, 유한체적법 | 아래의 `line_aggregation`과 `line` 완화. 여섯 격자 중 다섯에서 다른 설정 중 가장 빠른 것보다 16~43% 짧았고, 나머지 하나는 비슷했음 |
 | 위와 같고 MPI 사용 | 같은 설정. 백엔드도 `builtin_sell<float>`. 프로세스 네 개로 여섯 격자 중 다섯에서 다른 설정 중 가장 빠른 것보다 8~58% 짧았고, 나머지 하나는 비슷했음. 선이 끊기지 않도록 분할기에 연결의 세기를 간선 가중치로 주십시오. 선이 많이 끊기면 이득이 없음 |
 | 늘어난 격자와 계수 급변이 함께 있음 | 아래의 `line_aggregation` 또는 `classical` 조대화. 대각으로 스케일한 행렬에는 `classical` |
-| 납작한 육면체 유한요소. SPAI0가 수렴하지 않음 | Chebyshev 완화: `degree=2`, `optimal=true`, `l1=true`와 `precond.coarsening.aggr.eps_signed=0.32` |
+| 납작한 육면체 유한요소 | Chebyshev 완화: `degree=2`, `optimal=true`, `l1=true`와 `precond.coarsening.aggr.eps_signed=0.32` |
 
 가장 강한 연결 방향으로 변수를 선으로 묶고, 선마다 직접 풉니다. 전처리기의 백엔드가 `builtin_sell_bf16`이 아닌 점에
 유의하십시오.
@@ -300,9 +300,9 @@ prm.put("precond.coarsening.nullspace.B", &B[0]);
 좌표가 없으면 Chebyshev 완화를 쓰십시오.
 `precond.relax.type=chebyshev`, `degree=4`, `kind=4`, `optimal=true`, `l1=true`입니다.
 
-실행 시 매개변수의 기본 완화인 SPAI0는 좌표가 있든 없든 쓰지 마십시오. 전처리기가 CG에 필요한 양의 정부호가
-아닐 수 있습니다. 감쇠가 기본값 0.72인 `damped_jacobi`도 같으며, `precond.relax.damping=0.5`면 수렴합니다.
-SPAI0도 `precond.relax.l1_limit=1.9`를 주면 수렴하지만, ILU0보다 반복이 많습니다.
+실행 시 매개변수의 기본 완화인 SPAI0도 여기서 수렴하지만, 반복이 ILU0의 약 네 배입니다. 기본값인
+`precond.relax.l1_limit=1.9`를 그대로 두십시오. 제한을 끄면 전처리기가 CG에 필요한 양의 정부호가 아닐 수 있습니다.
+감쇠가 기본값 0.72인 `damped_jacobi`도 같으므로 `precond.relax.damping=0.5`를 주십시오.
 
 ### 4. 대류와 확산
 
@@ -765,8 +765,8 @@ OMP_NUM_THREADS=4 OMP_PLACES=cores OMP_PROC_BIND=close mpirun --map-by slot:PE=4
 | 행렬의 값을 그 자리에서 바꿈 | 완화가 자체 사본을 가지고 있어 이전 값을 계속 씀 | `solve.precond().rebuild(A)` 호출 |
 | `builtin_sell` 백엔드나 MPI에서 `rebuild()` | 예외: `allow_rebuild is not set` | 셋업 전에 `precond.allow_rebuild=true` |
 | `builtin_sell_bf16`에서 `solve(f, x)` | 전처리기의 행렬이 반올림되어 있어 컴파일되지 않음 | 행렬을 넘김: `solve(As, f, x)` |
-| 탄성 문제에서 `cg`와 SPAI0, 또는 감쇠가 기본값인 `damped_jacobi` | 반복이 수백 번이거나 수렴하지 않음 | [3번](#3-선형-탄성)의 ILU0나 Chebyshev 사용. 아니면 SPAI0에 `precond.relax.l1_limit=1.9`, `damped_jacobi`에 `precond.relax.damping=0.5` 설정 |
-| 납작한 육면체 유한요소에 SPAI0 | 수렴하지 않음 | [2번](#2-늘어난-격자와-계수-급변)의 Chebyshev를 쓰거나 `precond.relax.l1_limit=1.9` 설정 |
+| 탄성 문제에서 `cg`와 감쇠가 기본값인 `damped_jacobi`, 또는 `precond.relax.l1_limit=0`인 SPAI0 | 반복이 수백 번이거나 수렴하지 않음 | [3번](#3-선형-탄성)의 ILU0나 Chebyshev 사용. 아니면 `damped_jacobi`에 `precond.relax.damping=0.5`를 주고, SPAI0는 기본 제한을 유지 |
+| 납작한 육면체 유한요소에 `precond.relax.l1_limit=0`인 SPAI0 | 수렴하지 않음 | 기본 제한을 유지하거나 [2번](#2-늘어난-격자와-계수-급변)의 Chebyshev 사용 |
 | 비정렬 격자의 셀 번호가 무작위에 가까움 | 행렬 곱과 ILU0가 필요 이상으로 느림 | 격자마다 한 번 `amgcl::adapter::reorder`나 격자 생성기로 번호를 다시 매김. 사면체 시험에서 시간이 약 20% 줄었음 |
 | 확산 문제에 `lair` | 느리거나 수렴하지 않음 | smoothed aggregation 사용 |
 | SUPG 유한요소에 `one_point=false`인 `lair` | 느리거나 수렴하지 않음 | `one_point=true`로 바꾸거나 [4번](#4-대류와-확산)의 ILU0 사용 |
@@ -843,7 +843,7 @@ OMP_NUM_THREADS=4 OMP_PLACES=cores OMP_PROC_BIND=close mpirun --map-by slot:PE=4
 
 | 옵션 | 기본값 | 용도 | 도움이 될 때 | 도움이 안 될 때 |
 |---|---|---|---|---|
-| `l1_limit` | 0(꺼짐), 1.9 권장 | 대칭 양의 정부호 행렬이면 SPAI0가 항상 수렴하도록 함. 필요한 행만 바꿈 | 납작한 육면체 요소, 탄성 | 유한체적: 반복 수가 같음. Chebyshev나 ILU0가 더 빠를 수 있음 |
+| `l1_limit` | 1.9, 블록 값은 0(꺼짐) | 대칭 양의 정부호 행렬이면 SPAI0가 항상 수렴하도록 함. 필요한 행만 바꿈. 0이면 이전 동작 | 납작한 육면체 요소, 탄성 | 유한체적: 반복 수가 같음. 블록 값: 반복이 늘어남 |
 | `optimal`, `l1` | false | 개선된 Chebyshev 다항식. `degree=2`와 함께 둘 다 사용 | 늘어난 격자, 계수 급변, 탄성(`degree=4`, `kind=4`) | 대류 |
 | `type=line` | | 강한 연결의 선을 따라 직접 풀이 | 강하게 늘어난 격자. `line_aggregation`과 함께 | 대류. ILU0가 더 빠름 |
 | `block_rows` | 0(꺼짐), 1024 권장 | 행렬을 한 번만 읽는 Chebyshev | 큰 2차원 문제, 스레드 1개 | 캐시에 들어가는 행렬 |
