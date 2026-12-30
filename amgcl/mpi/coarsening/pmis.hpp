@@ -430,28 +430,38 @@ struct pmis {
 
         C.exchange(D_loc.data(), D_rem.data());
 
-#pragma omp parallel for
-        for(ptrdiff_t i = 0; i < n; ++i) {
-            val_type eps_dia_i = eps_squared * D[i];
+#pragma omp parallel
+        {
+            // Rows are visited in the ascending order, and so are the elements
+            // of each column. This is cheaper than to look for every element.
+            strength::transposed_elements< backend::crs<val_type> > trn(A_loc, symmetrize ? n : 0);
 
-            for(ptrdiff_t j = A_loc.ptr[i], e = A_loc.ptr[i+1]; j < e; ++j) {
-                ptrdiff_t c = A_loc.col[j];
-                val_type  v = A_loc.val[j];
+#pragma omp for schedule(static)
+            for(ptrdiff_t i = 0; i < n; ++i) {
+                val_type eps_dia_i = eps_squared * D[i];
 
-                s_loc[j] = (c == i) || (symmetrize
-                    ? strength::symmetrized_strong<val_type>(eps_dia_i * D[c], v * v,
-                        [&]() { return strength::squared_magnitude(A_loc, c, i, squared(v)); })
-                    : (eps_dia_i * D[c] < v * v));
-            }
+                for(ptrdiff_t j = A_loc.ptr[i], e = A_loc.ptr[i+1]; j < e; ++j) {
+                    ptrdiff_t c = A_loc.col[j];
+                    val_type  v = A_loc.val[j];
 
-            for(ptrdiff_t j = A_rem.ptr[i], e = A_rem.ptr[i+1]; j < e; ++j) {
-                ptrdiff_t c = C.local_index(A_rem.col[j]);
-                val_type  v = A_rem.val[j];
+                    s_loc[j] = (c == i) || (symmetrize
+                        ? strength::symmetrized_strong<val_type>(eps_dia_i * D[c], v * v,
+                            [&]() {
+                                const ptrdiff_t k = trn.find(c, i);
+                                return squared(k < 0 ? v : A_loc.val[k]);
+                            })
+                        : (eps_dia_i * D[c] < v * v));
+                }
 
-                s_rem[j] = symmetrize
-                    ? strength::symmetrized_strong<val_type>(eps_dia_i * D_rem[c], v * v,
-                        [&]() { return transposed(i, A_rem.col[j], v); })
-                    : (eps_dia_i * D_rem[c] < v * v);
+                for(ptrdiff_t j = A_rem.ptr[i], e = A_rem.ptr[i+1]; j < e; ++j) {
+                    ptrdiff_t c = C.local_index(A_rem.col[j]);
+                    val_type  v = A_rem.val[j];
+
+                    s_rem[j] = symmetrize
+                        ? strength::symmetrized_strong<val_type>(eps_dia_i * D_rem[c], v * v,
+                            [&]() { return transposed(i, A_rem.col[j], v); })
+                        : (eps_dia_i * D_rem[c] < v * v);
+                }
             }
         }
     }

@@ -1402,10 +1402,136 @@ remote_rows(
 
 namespace detail {
 
+/// Builds the local and the remote parts of a matrix in a single pass over its rows.
+/**
+ * The distributed version of backend::assemble_rows(). fill(i, loc, rem) adds
+ * the entries of the i-th row to the both parts with add(column, value), and
+ * width(i, w_loc, w_rem) sets upper bounds for the numbers of those. The sizes
+ * of the matrices should already be set.
+ */
+template <class Matrix, class RowWidth, class RowFill>
+void assemble_parts(Matrix &L, Matrix &R, ptrdiff_t n_rem_cols, const RowWidth &width, const RowFill &fill) {
+    typedef typename backend::value_type<Matrix>::type Val;
+    typedef typename backend::col_type<Matrix>::type   Col;
+    typedef typename backend::ptr_type<Matrix>::type   Ptr;
+
+    // Rows of one of the parts produced by a single thread. Those are kept in a
+    // list of memory blocks, since the number of nonzeros is not known until
+    // all of the rows are ready.
+    struct part {
+        struct block {
+            std::unique_ptr<Col[]> col;
+            std::unique_ptr<Val[]> val;
+            ptrdiff_t size;
+        };
+
+        std::vector<block>     blocks;
+        std::vector<ptrdiff_t> marker;
+        ptrdiff_t base, last, head;
+
+        part() : base(0), last(0), head(0) {}
+
+        // Starts a row with at most w entries, rows_left includes this one.
+        backend::row_accumulator<Col, Val> row(ptrdiff_t w, ptrdiff_t rows_left) {
+            static const ptrdiff_t max_block = 1 << 16;
+
+            w = std::min<ptrdiff_t>(w, marker.size());
+            if (head + w > last) {
+                close();
+
+                const ptrdiff_t size = std::max(w, std::min(max_block, w * rows_left));
+
+                blocks.emplace_back();
+                blocks.back().col.reset(new Col[size]);
+                blocks.back().val.reset(new Val[size]);
+
+                base = head;
+                last = head + size;
+            }
+
+            return backend::row_accumulator<Col, Val>(marker.data(),
+                    blocks.empty() ? 0 : blocks.back().col.get(),
+                    blocks.empty() ? 0 : blocks.back().val.get(), base, head);
+        }
+
+        void close() {
+            if (!blocks.empty()) blocks.back().size = head - base;
+        }
+
+        void copy(Matrix &A, ptrdiff_t pos) {
+            for(block &b : blocks) {
+                std::copy(b.col.get(), b.col.get() + b.size, A.col + pos);
+                std::copy(b.val.get(), b.val.get() + b.size, A.val + pos);
+                pos += b.size;
+
+                b.col.reset();
+                b.val.reset();
+            }
+        }
+    };
+
+    const ptrdiff_t n = L.nrows;
+
+#ifdef _OPENMP
+    const int nt = static_cast<int>(std::max<ptrdiff_t>(1, std::min<ptrdiff_t>(n, omp_get_max_threads())));
+#else
+    const int nt = 1;
+#endif
+
+    std::vector<part> loc(nt), rem(nt);
+
+    L.ptr[0] = 0;
+    R.ptr[0] = 0;
+
+#pragma omp parallel for schedule(static,1) num_threads(nt)
+    for(int t = 0; t < nt; ++t) {
+        const ptrdiff_t beg = n * t / nt;
+        const ptrdiff_t end = n * (t + 1) / nt;
+
+        loc[t].marker.assign(L.ncols,    -1);
+        rem[t].marker.assign(n_rem_cols, -1);
+
+        for(ptrdiff_t i = beg; i < end; ++i) {
+            ptrdiff_t w_loc = 0, w_rem = 0;
+            width(i, w_loc, w_rem);
+
+            auto l = loc[t].row(w_loc, end - i);
+            auto r = rem[t].row(w_rem, end - i);
+            fill(i, l, r);
+
+            L.ptr[i + 1] = static_cast<Ptr>(l.end() - loc[t].head);
+            R.ptr[i + 1] = static_cast<Ptr>(r.end() - rem[t].head);
+
+            loc[t].head = l.end();
+            rem[t].head = r.end();
+        }
+
+        loc[t].close();
+        rem[t].close();
+
+        std::vector<ptrdiff_t>().swap(loc[t].marker);
+        std::vector<ptrdiff_t>().swap(rem[t].marker);
+    }
+
+    L.set_nonzeros(L.scan_row_sizes());
+    R.set_nonzeros(R.scan_row_sizes());
+
+#pragma omp parallel for schedule(static,1) num_threads(nt)
+    for(int t = 0; t < nt; ++t) {
+        const ptrdiff_t beg = n * t / nt;
+
+        loc[t].copy(L, L.ptr[beg]);
+        rem[t].copy(R, R.ptr[beg]);
+    }
+}
+
 /// Local and remote parts of the product A * B.
 /**
  * The second matrix is given by its local and remote parts, and by the global
  * number of its first local column, so its communication pattern is not needed.
+ *
+ * When ghosts is set, it is filled with the sorted global numbers of the remote
+ * columns of the product.
  */
 template <class Backend>
 std::pair<
@@ -1416,24 +1542,25 @@ product_parts(
         const distributed_matrix<Backend> &A,
         const backend::crs<typename Backend::value_type> &B_loc,
         const backend::crs<typename Backend::value_type> &B_rem,
-        ptrdiff_t B_beg
+        ptrdiff_t B_beg, std::vector<ptrdiff_t> *ghosts = nullptr
         )
 {
     typedef typename Backend::value_type value_type;
     typedef backend::crs<value_type>     build_matrix;
+    typedef backend::row_accumulator<ptrdiff_t, value_type> accumulator;
     AMGCL_TIC("product");
 
     const comm_pattern<Backend> &Acp = A.cpat();
 
-    build_matrix &A_loc = *A.local();
-    build_matrix &A_rem = *A.remote();
+    const build_matrix &A_loc = *A.local();
+    const build_matrix &A_rem = *A.remote();
 
-    ptrdiff_t A_rows = A.loc_rows();
-    ptrdiff_t B_cols = B_loc.ncols;
-    ptrdiff_t B_end  = B_beg + B_cols;
+    const ptrdiff_t A_rows = A.loc_rows();
+    const ptrdiff_t B_cols = B_loc.ncols;
+    const ptrdiff_t B_end  = B_beg + B_cols;
 
     auto b_nbr = remote_rows(Acp, B_loc, B_rem, B_beg);
-    build_matrix &B_nbr = *b_nbr;
+    const build_matrix &B_nbr = *b_nbr;
 
     // Build mapping from global to local column numbers in the remote part of
     // the product matrix.
@@ -1474,164 +1601,82 @@ product_parts(
     C_loc.set_size(A_rows, B_cols, false);
     C_rem.set_size(A_rows, 0,      false);
 
-    C_loc.ptr[0] = 0;
-    C_rem.ptr[0] = 0;
-
-    AMGCL_TIC("analyze");
-#pragma omp parallel
-    {
-        std::vector<ptrdiff_t> loc_marker(B_end - B_beg, -1);
-        std::vector<ptrdiff_t> rem_marker(n_rem_cols,    -1);
-
-#pragma omp for
-        for(ptrdiff_t ia = 0; ia < A_rows; ++ia) {
-            ptrdiff_t loc_width = 0;
-            ptrdiff_t rem_width = 0;
-
-            for(ptrdiff_t ja = A_loc.ptr[ia], ea = A_loc.ptr[ia + 1]; ja < ea; ++ja) {
-                ptrdiff_t  ca = A_loc.col[ja];
-
-                for(ptrdiff_t jb = B_loc.ptr[ca], eb = B_loc.ptr[ca+1]; jb < eb; ++jb) {
-                    ptrdiff_t  cb = B_loc.col[jb];
-
-                    if (loc_marker[cb] != ia) {
-                        loc_marker[cb]  = ia;
-                        ++loc_width;
-                    }
-                }
-
-                for(ptrdiff_t jb = B_rem.ptr[ca], eb = B_rem.ptr[ca+1]; jb < eb; ++jb) {
-                    ptrdiff_t  cb = B_rem_col[jb];
-
-                    if (rem_marker[cb] != ia) {
-                        rem_marker[cb]  = ia;
-                        ++rem_width;
-                    }
-                }
-            }
-
-            for(ptrdiff_t ja = A_rem.ptr[ia], ea = A_rem.ptr[ia + 1]; ja < ea; ++ja) {
-                ptrdiff_t  ca = Acp.local_index(A_rem.col[ja]);
-
-                for(ptrdiff_t jb = B_nbr.ptr[ca], eb = B_nbr.ptr[ca+1]; jb < eb; ++jb) {
-                    ptrdiff_t  cb = B_nbr_col[jb];
-
-                    if (cb < B_cols) {
-                        if (loc_marker[cb] != ia) {
-                            loc_marker[cb]  = ia;
-                            ++loc_width;
-                        }
-                    } else {
-                        cb -= B_cols;
-
-                        if (rem_marker[cb] != ia) {
-                            rem_marker[cb]  = ia;
-                            ++rem_width;
-                        }
-                    }
-                }
-            }
-
-            C_loc.ptr[ia + 1] = loc_width;
-            C_rem.ptr[ia + 1] = rem_width;
-        }
-    }
-    AMGCL_TOC("analyze");
-
-    C_loc.set_nonzeros(C_loc.scan_row_sizes());
-    C_rem.set_nonzeros(C_rem.scan_row_sizes());
-
     AMGCL_TIC("compute");
-#pragma omp parallel
-    {
-        std::vector<ptrdiff_t> loc_marker(B_end - B_beg, -1);
-        std::vector<ptrdiff_t> rem_marker(n_rem_cols,    -1);
-
-#pragma omp for
-        for(ptrdiff_t ia = 0; ia < A_rows; ++ia) {
-            ptrdiff_t loc_beg = C_loc.ptr[ia];
-            ptrdiff_t rem_beg = C_rem.ptr[ia];
-            ptrdiff_t loc_end = loc_beg;
-            ptrdiff_t rem_end = rem_beg;
-
-            for(ptrdiff_t ja = A_loc.ptr[ia], ea = A_loc.ptr[ia + 1]; ja < ea; ++ja) {
-                ptrdiff_t  ca = A_loc.col[ja];
-                value_type va = A_loc.val[ja];
-
-                for(ptrdiff_t jb = B_loc.ptr[ca], eb = B_loc.ptr[ca+1]; jb < eb; ++jb) {
-                    ptrdiff_t  cb = B_loc.col[jb];
-                    value_type vb = B_loc.val[jb];
-
-                    if (loc_marker[cb] < loc_beg) {
-                        loc_marker[cb] = loc_end;
-
-                        C_loc.col[loc_end] = cb;
-                        C_loc.val[loc_end] = va * vb;
-
-                        ++loc_end;
-                    } else {
-                        C_loc.val[loc_marker[cb]] += va * vb;
-                    }
+    assemble_parts(C_loc, C_rem, n_rem_cols,
+            [&](ptrdiff_t ia, ptrdiff_t &w_loc, ptrdiff_t &w_rem) {
+                for(ptrdiff_t ja = A_loc.ptr[ia], ea = A_loc.ptr[ia + 1]; ja < ea; ++ja) {
+                    const ptrdiff_t ca = A_loc.col[ja];
+                    w_loc += B_loc.ptr[ca + 1] - B_loc.ptr[ca];
+                    w_rem += B_rem.ptr[ca + 1] - B_rem.ptr[ca];
                 }
 
-                for(ptrdiff_t jb = B_rem.ptr[ca], eb = B_rem.ptr[ca+1]; jb < eb; ++jb) {
-                    ptrdiff_t  cb = B_rem_col[jb];
-                    value_type vb = B_rem.val[jb];
+                for(ptrdiff_t ja = A_rem.ptr[ia], ea = A_rem.ptr[ia + 1]; ja < ea; ++ja) {
+                    const ptrdiff_t ca = Acp.local_index(A_rem.col[ja]);
+                    const ptrdiff_t w  = B_nbr.ptr[ca + 1] - B_nbr.ptr[ca];
+                    w_loc += w;
+                    w_rem += w;
+                }
+            },
+            [&](ptrdiff_t ia, accumulator &loc, accumulator &rem) {
+                for(ptrdiff_t ja = A_loc.ptr[ia], ea = A_loc.ptr[ia + 1]; ja < ea; ++ja) {
+                    const ptrdiff_t  ca = A_loc.col[ja];
+                    const value_type va = A_loc.val[ja];
 
-                    if (rem_marker[cb] < rem_beg) {
-                        rem_marker[cb] = rem_end;
+                    for(ptrdiff_t jb = B_loc.ptr[ca], eb = B_loc.ptr[ca+1]; jb < eb; ++jb)
+                        loc.add(B_loc.col[jb], va * B_loc.val[jb]);
 
-                        C_rem.col[rem_end] = rem_cols[cb];
-                        C_rem.val[rem_end] = va * vb;
+                    for(ptrdiff_t jb = B_rem.ptr[ca], eb = B_rem.ptr[ca+1]; jb < eb; ++jb)
+                        rem.add(B_rem_col[jb], va * B_rem.val[jb]);
+                }
 
-                        ++rem_end;
-                    } else {
-                        C_rem.val[rem_marker[cb]] += va * vb;
+                for(ptrdiff_t ja = A_rem.ptr[ia], ea = A_rem.ptr[ia + 1]; ja < ea; ++ja) {
+                    const ptrdiff_t  ca = Acp.local_index(A_rem.col[ja]);
+                    const value_type va = A_rem.val[ja];
+
+                    for(ptrdiff_t jb = B_nbr.ptr[ca], eb = B_nbr.ptr[ca+1]; jb < eb; ++jb) {
+                        const ptrdiff_t cb = B_nbr_col[jb];
+
+                        if (cb < B_cols)
+                            loc.add(cb, va * B_nbr.val[jb]);
+                        else
+                            rem.add(cb - B_cols, va * B_nbr.val[jb]);
                     }
                 }
-            }
-
-            for(ptrdiff_t ja = A_rem.ptr[ia], ea = A_rem.ptr[ia + 1]; ja < ea; ++ja) {
-                ptrdiff_t  ca = Acp.local_index(A_rem.col[ja]);
-                value_type va = A_rem.val[ja];
-
-                for(ptrdiff_t jb = B_nbr.ptr[ca], eb = B_nbr.ptr[ca+1]; jb < eb; ++jb) {
-                    ptrdiff_t  cb = B_nbr_col[jb];
-                    value_type vb = B_nbr.val[jb];
-
-                    if (cb < B_cols) {
-                        if (loc_marker[cb] < loc_beg) {
-                            loc_marker[cb] = loc_end;
-
-                            C_loc.col[loc_end] = cb;
-                            C_loc.val[loc_end] = va * vb;
-
-                            ++loc_end;
-                        } else {
-                            C_loc.val[loc_marker[cb]] += va * vb;
-                        }
-                    } else {
-                        cb -= B_cols;
-
-                        if (rem_marker[cb] < rem_beg) {
-                            rem_marker[cb] = rem_end;
-
-                            C_rem.col[rem_end] = rem_cols[cb];
-                            C_rem.val[rem_end] = va * vb;
-
-                            ++rem_end;
-                        } else {
-                            C_rem.val[rem_marker[cb]] += va * vb;
-                        }
-                    }
-                }
-            }
-        }
-    }
+            });
     AMGCL_TOC("compute");
+
+    // Switch to the global numbers of the remote columns.
+    if (ghosts) {
+        std::vector<char> used(n_rem_cols, 0);
+        for(size_t j = 0; j < C_rem.nnz; ++j) used[C_rem.col[j]] = 1;
+
+        ghosts->clear();
+        for(ptrdiff_t j = 0; j < n_rem_cols; ++j)
+            if (used[j]) ghosts->push_back(rem_cols[j]);
+    }
+
+#pragma omp parallel for
+    for(ptrdiff_t j = 0; j < static_cast<ptrdiff_t>(C_rem.nnz); ++j)
+        C_rem.col[j] = rem_cols[C_rem.col[j]];
     AMGCL_TOC("product");
 
     return std::make_pair(c_loc, c_rem);
+}
+
+/// Distributed matrix with the known set of the remote columns.
+template <class Backend>
+std::shared_ptr< distributed_matrix<Backend> > from_parts(
+        communicator comm, partition_ptr rows, partition_ptr cols,
+        std::shared_ptr< backend::crs<typename Backend::value_type> > loc,
+        std::shared_ptr< backend::crs<typename Backend::value_type> > rem,
+        const std::vector<ptrdiff_t> &ghosts
+        )
+{
+    ptrdiff_t nonzeros = loc->nnz + rem->nnz;
+    auto pattern = std::make_shared< comm_pattern<Backend> >(
+            comm, cols, ghosts.size(), ghosts.data(), &nonzeros);
+
+    return std::make_shared< distributed_matrix<Backend> >(rows, pattern, nonzeros, loc, rem);
 }
 
 } // namespace detail
@@ -1639,10 +1684,11 @@ product_parts(
 template <class Backend>
 std::shared_ptr< distributed_matrix<Backend> >
 product(const distributed_matrix<Backend> &A, const distributed_matrix<Backend> &B) {
-    auto c = detail::product_parts(A, *B.local(), *B.remote(), B.loc_col_shift());
+    std::vector<ptrdiff_t> ghosts;
+    auto c = detail::product_parts(A, *B.local(), *B.remote(), B.loc_col_shift(), &ghosts);
 
-    return std::make_shared< distributed_matrix<Backend> >(
-            A.comm(), A.row_partition(), B.col_partition(), c.first, c.second);
+    return detail::from_parts<Backend>(
+            A.comm(), A.row_partition(), B.col_partition(), c.first, c.second, ghosts);
 }
 
 /// Product of three matrices, A * (B * C).
@@ -1659,10 +1705,12 @@ product(
         )
 {
     auto t = detail::product_parts(B, *C.local(), *C.remote(), C.loc_col_shift());
-    auto d = detail::product_parts(A, *t.first, *t.second, C.loc_col_shift());
 
-    return std::make_shared< distributed_matrix<Backend> >(
-            A.comm(), A.row_partition(), C.col_partition(), d.first, d.second);
+    std::vector<ptrdiff_t> ghosts;
+    auto d = detail::product_parts(A, *t.first, *t.second, C.loc_col_shift(), &ghosts);
+
+    return detail::from_parts<Backend>(
+            A.comm(), A.row_partition(), C.col_partition(), d.first, d.second, ghosts);
 }
 
 template <class Backend, class T>
