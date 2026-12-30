@@ -4,8 +4,9 @@
 #include <chrono>
 #include <memory>
 #include <stdexcept>
-#include <thread>
 #include <tuple>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 #include <amgcl/backend/builtin.hpp>
@@ -27,11 +28,11 @@
 #endif
 
 #include "convection_diffusion.hpp"
+#include "fake_clock.hpp"
 
 namespace amgcl { profiler<> prof; }
 
-// The problems are tiny, and some of the tests depend on the time. That gets
-// unpredictable when there are more threads than free cores.
+// The problems are tiny.
 struct single_thread {
     single_thread() {
 #ifdef _OPENMP
@@ -41,11 +42,35 @@ struct single_thread {
 };
 BOOST_GLOBAL_FIXTURE(single_thread);
 
+// Most of the tests should not depend on the real time.
+struct test_context : amgcl::detail::online_context {
+    typedef fake_clock clock;
+};
+
+static_assert(std::is_same<
+        amgcl::detail::online_context::clock, std::chrono::steady_clock
+        >::value, "The real time is used by default");
+
+// Takes 5 ms for the setup, and 1 ms for each application.
+template <class Precond>
+struct metered : Precond {
+    template <class... Args>
+    metered(Args&&... args) : Precond(std::forward<Args>(args)...) {
+        fake_clock::work(5);
+    }
+
+    template <class Vec1, class Vec2>
+    void apply(const Vec1 &rhs, Vec2 &&x) const {
+        fake_clock::work(1);
+        Precond::apply(rhs, x);
+    }
+};
+
 typedef amgcl::backend::builtin<double> Backend;
 typedef boost::property_tree::ptree     ptree;
 
 typedef amgcl::make_solver<
-    amgcl::runtime::preconditioner<Backend>,
+    metered< amgcl::runtime::preconditioner<Backend> >,
     amgcl::runtime::solver::wrapper<Backend>
     > Solver;
 
@@ -111,14 +136,10 @@ struct fake {
     // Additional delay for the configurations that are otherwise not delayed.
     static int &extra() { static int n = 0; return n; }
 
-    static void sleep(int t) {
-        if (t) std::this_thread::sleep_for(std::chrono::milliseconds(t));
-    }
-
     fake(std::shared_ptr<build_matrix> A, const params &prm, const backend_params& = backend_params())
         : prm(prm), A(A)
     {
-        sleep(prm.setup);
+        fake_clock::work(prm.setup);
         if (prm.fail) throw std::runtime_error("fake failure");
         ++total();
         peak() = std::max(peak(), ++alive());
@@ -128,7 +149,7 @@ struct fake {
 
     template <class Vec1, class Vec2>
     void apply(const Vec1 &rhs, Vec2 &&x) const {
-        sleep(prm.apply ? prm.apply : extra());
+        fake_clock::work(prm.apply ? prm.apply : extra());
         amgcl::backend::copy(rhs, x);
     }
 
@@ -277,13 +298,13 @@ BOOST_AUTO_TEST_CASE(sequence_with_failures)
     };
     configs[1].solver.put("maxiter", 1);
 
-    amgcl::online_solver<Solver> solve(configs);
+    amgcl::online_solver<Solver, test_context> solve(configs);
 
     size_t failures = 0;
     std::vector<size_t> choices;
     std::vector<std::vector<double>> result;
 
-    auto run = [&](amgcl::online_solver<Solver> &solve) {
+    auto run = [&](amgcl::online_solver<Solver, test_context> &solve) {
         result.clear();
         failures = 0;
         for(double peclet : {0.1, 1.0, 10.0, 100.0, 1e3, 1e4, 1e4, 1e4}) {
@@ -312,7 +333,7 @@ BOOST_AUTO_TEST_CASE(sequence_with_failures)
 
     // The same choices lead to the same number of steps and to close solutions.
     auto first = result;
-    amgcl::online_solver<Solver> again(configs);
+    amgcl::online_solver<Solver, test_context> again(configs);
     again.replay(solve.choices());
     run(again);
     BOOST_CHECK_EQUAL(failures, 0);
@@ -330,7 +351,7 @@ BOOST_AUTO_TEST_CASE(slow_trial_is_stopped)
     std::vector<FakeSolver::params> configs = {
         fake_config(0, 1), fake_config(0, 1000), fake_config(0, 0, true)
     };
-    amgcl::online_solver<FakeSolver> solve(configs);
+    amgcl::online_solver<FakeSolver, test_context> solve(configs);
 
     std::vector<size_t> first;
     for(int i = 0; i < 6; ++i) {
@@ -343,7 +364,7 @@ BOOST_AUTO_TEST_CASE(slow_trial_is_stopped)
 
         if (i == 1) {
             BOOST_CHECK_EQUAL(solve.last().failures, 1);
-            BOOST_CHECK_LT(solve.last().solve, 5); // is over 20 s without the limit
+            BOOST_CHECK_LT(solve.last().solve, 1.1); // is over 20 s without the limit
         }
         if (i == 2) BOOST_CHECK_EQUAL(solve.last().error, "fake failure");
     }
@@ -351,10 +372,30 @@ BOOST_AUTO_TEST_CASE(slow_trial_is_stopped)
     BOOST_CHECK(first == expected);
 }
 
+BOOST_AUTO_TEST_CASE(trial_limit)
+{
+    problem p(8, 1);
+
+    // The trials are stopped when those take twice as long as the best one.
+    for(int apply : {15, 19, 21, 25, 40}) {
+        amgcl::online_solver<FakeSolver, test_context> solve({fake_config(0, 10), fake_config(0, apply)});
+
+        for(int i = 0; i < 2; ++i) {
+            std::vector<double> x(p.n, 0.0);
+            solve.setup(p.matrix());
+            solve(p.rhs, x);
+            BOOST_CHECK_SMALL(p.residual(x), 2e-8);
+        }
+        BOOST_CHECK_EQUAL(solve.last().first, 1);
+        BOOST_CHECK_EQUAL(solve.last().failures, apply > 20 ? 1 : 0);
+        BOOST_CHECK_EQUAL(solve.last().config,   apply > 20 ? 0 : 1);
+    }
+}
+
 BOOST_AUTO_TEST_CASE(best_configuration_gets_slow)
 {
     problem p(8, 1);
-    typedef amgcl::online_solver<FakeSolver> Online;
+    typedef amgcl::online_solver<FakeSolver, test_context> Online;
 
     Online::params prm;
     prm.explore = 0;
@@ -371,7 +412,7 @@ BOOST_AUTO_TEST_CASE(best_configuration_gets_slow)
         BOOST_CHECK_SMALL(p.residual(x), 2e-8);
         BOOST_CHECK_EQUAL(solve.last().config, i == 0 ? 0 : 1);
         BOOST_CHECK_EQUAL(solve.last().failures, i == 2 ? 1 : 0);
-        BOOST_CHECK_LT(solve.last().solve, 5);
+        BOOST_CHECK_LT(solve.last().solve, 2.5); // is stopped after two steps
     }
     fake<Backend>::extra() = 0;
 }
@@ -390,9 +431,9 @@ BOOST_AUTO_TEST_CASE(many_solves_per_setup)
         fake<Backend>::peak()  = 0;
 
         {
-            amgcl::online_solver<FakeSolver>::params prm;
+            amgcl::online_solver<FakeSolver, test_context>::params prm;
             prm.keep = keep;
-            amgcl::online_solver<FakeSolver> solve(configs, prm);
+            amgcl::online_solver<FakeSolver, test_context> solve(configs, prm);
 
             solve.setup(p.matrix());
             for(int i = 0; i < 40; ++i) {
@@ -458,7 +499,7 @@ BOOST_AUTO_TEST_CASE(block_values_and_mixed_precision)
         typedef amgcl::static_matrix<double, 2, 1> block_rhs;
         typedef amgcl::backend::builtin<block> BlockBackend;
         typedef amgcl::make_solver<
-            amgcl::relaxation::as_preconditioner<BlockBackend, amgcl::relaxation::spai0>,
+            metered< amgcl::relaxation::as_preconditioner<BlockBackend, amgcl::relaxation::spai0> >,
             amgcl::solver::bicgstab<BlockBackend>
             > BlockSolver;
 
@@ -466,7 +507,7 @@ BOOST_AUTO_TEST_CASE(block_values_and_mixed_precision)
         a.solver.maxiter = b.solver.maxiter = 500;
         b.solver.pside = amgcl::preconditioner::side::left;
 
-        amgcl::online_solver<BlockSolver> solve({a, b});
+        amgcl::online_solver<BlockSolver, test_context> solve({a, b});
         for(int i = 0; i < 3; ++i) {
             std::vector<double> x(p.n, 0.0);
             auto F = amgcl::make_iterator_range(
@@ -484,14 +525,14 @@ BOOST_AUTO_TEST_CASE(block_values_and_mixed_precision)
     {
         typedef amgcl::backend::builtin<float> FloatBackend;
         typedef amgcl::make_solver<
-            amgcl::relaxation::as_preconditioner<FloatBackend, amgcl::relaxation::spai0>,
+            metered< amgcl::relaxation::as_preconditioner<FloatBackend, amgcl::relaxation::spai0> >,
             amgcl::solver::bicgstab<Backend>
             > MixedSolver;
 
         MixedSolver::params a;
         a.solver.maxiter = 500;
 
-        amgcl::online_solver<MixedSolver> solve({a, a});
+        amgcl::online_solver<MixedSolver, test_context> solve({a, a});
         Backend::matrix A(p.matrix());
         for(int i = 0; i < 3; ++i) {
             std::vector<double> x(p.n, 0.0);
@@ -508,7 +549,7 @@ BOOST_AUTO_TEST_CASE(special_cases)
     problem p(8, 1);
     std::vector<double> x(p.n, 0.0);
 
-    typedef amgcl::online_solver<FakeSolver> Online;
+    typedef amgcl::online_solver<FakeSolver, test_context> Online;
 
     std::vector<FakeSolver::params> nothing;
     BOOST_CHECK_THROW(Online solve(nothing), std::runtime_error);
@@ -560,7 +601,7 @@ BOOST_AUTO_TEST_CASE(special_cases)
         // Errors in the parameters are not hidden.
         auto good = amg_config("smoothed_aggregation", "spai0"), bad = good;
         bad.put("precond.relax.type", "no_such_thing");
-        amgcl::online_solver<Solver> solve(std::vector<Solver::params>{bad, good});
+        amgcl::online_solver<Solver, test_context> solve(std::vector<Solver::params>{bad, good});
         solve.setup(p.matrix());
         BOOST_CHECK_THROW(solve(p.rhs, x), std::invalid_argument);
     }

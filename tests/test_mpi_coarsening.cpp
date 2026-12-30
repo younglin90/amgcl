@@ -14,6 +14,11 @@
 #include <amgcl/adapter/crs_tuple.hpp>
 #include <amgcl/adapter/block_matrix.hpp>
 #include <amgcl/amg.hpp>
+#include <amgcl/make_solver.hpp>
+#include <amgcl/coarsening/runtime.hpp>
+#include <amgcl/coarsening/rigid_body_modes.hpp>
+#include <amgcl/relaxation/runtime.hpp>
+#include <amgcl/solver/runtime.hpp>
 #include <amgcl/coarsening/lair.hpp>
 #include <amgcl/coarsening/pointwise_aggregates.hpp>
 #include <amgcl/coarsening/ruge_stuben.hpp>
@@ -739,6 +744,19 @@ int main(int argc, char *argv[]) {
         std::vector<double> coo;
         const int m = 9;
         auto p = elasticity(m, coo);
+
+        // The preconditioner has to be positive definite for CG, and hence the
+        // eigenvalues of (M A) for the smoother should be less than 2. The
+        // largest one is 2.15 here for the scalar SPAI0 (0.75 with the blocks),
+        // and 2.22 for the damped Jacobi with the default damping of 0.72.
+        auto smoother = [](ptree &prm, bool blocks) {
+            if (blocks) {
+                prm.put("precond.relax.type", "spai0");
+            } else {
+                prm.put("precond.relax.type", "damped_jacobi");
+                prm.put("precond.relax.damping", 0.5);
+            }
+        };
         const ptrdiff_t nb = p.n / 3, beg = strip(nb, comm.rank), end = strip(nb, comm.rank + 1);
 
         auto A = p.rows(3 * beg, 3 * end);
@@ -754,11 +772,12 @@ int main(int argc, char *argv[]) {
                 prm.put("precond.allow_rebuild", true);
                 prm.put("precond.coarsening.type", type);
                 prm.put("precond.coarsening.aggr.eps_strong", 0.0);
-                prm.put("precond.relax.type", "spai0");
                 prm.put("solver.type", "cg");
                 prm.put("solver.maxiter", 300);
 
                 ptree bprm = prm;
+                smoother(prm,  false);
+                smoother(bprm, true);
                 prm.put("precond.coarsening.aggr.block_size", 3);
 
                 if (modes) {
@@ -774,28 +793,19 @@ int main(int argc, char *argv[]) {
 
                 std::string name = "elasticity, " + type + (modes ? ", rigid body modes" : "");
 
-                iters[0][modes] = solve<Backend>(comm, A, scaled(A, 2), prm, name + ", scalar", 200);
+                iters[0][modes] = solve<Backend>(comm, A, scaled(A, 2), prm, name + ", scalar", 80);
 
                 auto A2 = scaled(A, 2);
                 iters[1][modes] = solve< amgcl::backend::builtin<Block3> >(comm,
                         amgcl::adapter::block_matrix<Block3>(A),
                         amgcl::adapter::block_matrix<Block3>(A2),
-                        bprm, name + ", blocks", 200);
+                        bprm, name + ", blocks", 100);
             }
-            // Same as in the shared memory, the modes do not improve the
-            // energy minimization for scalar matrices.
-            if (type != "smoothed_aggr_emin")
-                check(comm, iters[0][1] < iters[0][0], type + ": rigid body modes should help");
+            check(comm, iters[0][1] < iters[0][0], type + ": rigid body modes should help");
             check(comm, iters[1][1] < iters[1][0], type + ": rigid body modes should help (blocks)");
 
             // The modes should follow the matrix rows when the domains are merged.
             for(bool blocks : {false, true}) {
-                // Scalar smoother is too weak for a deep hierarchy without the
-                // smoothed prolongation. The solution takes from 109 to 274
-                // iterations when the matrix is perturbed by 1e-15, no matter
-                // if the domains are merged.
-                if (!blocks && type == "aggregation") continue;
-
                 size_t iters[2];
                 for(int merge : {0, 1}) {
                     B.clear();
@@ -813,7 +823,7 @@ int main(int argc, char *argv[]) {
                     prm.put("precond.coarsening.aggr.nullspace.cols", nv);
                     prm.put("precond.coarsening.aggr.nullspace.rows", 3 * (end - beg));
                     prm.put("precond.coarsening.aggr.nullspace.B", B.data());
-                    prm.put("precond.relax.type", "spai0");
+                    smoother(prm, blocks);
                     prm.put("solver.type", "cg");
                     prm.put("solver.maxiter", 300);
 
@@ -824,10 +834,70 @@ int main(int argc, char *argv[]) {
                     iters[merge] = blocks
                         ? solve< amgcl::backend::builtin<Block3> >(comm,
                                 amgcl::adapter::block_matrix<Block3>(A),
-                                amgcl::adapter::block_matrix<Block3>(A2), prm, name, 200)
-                        : solve<Backend>(comm, A, A2, prm, name, 200);
+                                amgcl::adapter::block_matrix<Block3>(A2), prm, name, 80)
+                        : solve<Backend>(comm, A, A2, prm, name, 80);
                 }
                 check(comm, iters[1] <= iters[0] + iters[0] / 5 + 1, type + ": merged domains");
+            }
+
+            // The aggregates do not depend on the partitioning here, and so
+            // neither does the convergence.
+            for(int modes : {0, 1}) {
+                std::vector<double> gB;
+                int nv = 0;
+                if (modes) {
+                    B.clear();
+                    nv = amgcl::mpi::coarsening::rigid_body_modes(comm, 3, c, B);
+                    amgcl::coarsening::rigid_body_modes(3, coo, gB);
+                }
+
+                ptree prm;
+                prm.put("precond.coarse_enough", 20);
+                prm.put("precond.coarsening.type", type);
+                prm.put("precond.coarsening.aggr.eps_strong", 0.0);
+                prm.put("precond.coarsening.aggr.block_size", 3);
+                prm.put("precond.coarsening.aggr.mis2", true);
+                smoother(prm, false);
+                prm.put("solver.type", "cg");
+
+                ptree sprm = prm; // Has the modes in another place.
+                if (modes) {
+                    sprm.put("precond.coarsening.nullspace.cols", nv);
+                    sprm.put("precond.coarsening.nullspace.rows", p.n);
+                    sprm.put("precond.coarsening.nullspace.B", gB.data());
+                }
+
+                std::vector<double> f(p.n, 1.0), x(p.n, 0.0);
+                size_t serial, distributed;
+                double error;
+
+                amgcl::make_solver<
+                    amgcl::amg<Backend, amgcl::runtime::coarsening::wrapper, amgcl::runtime::relaxation::wrapper>,
+                    amgcl::runtime::solver::wrapper<Backend>
+                    > S(p.rows(0, p.n), sprm);
+                std::tie(serial, error) = S(f, x);
+
+                if (modes) {
+                    prm.put("precond.coarsening.aggr.nullspace.cols", nv);
+                    prm.put("precond.coarsening.aggr.nullspace.rows", 3 * (end - beg));
+                    prm.put("precond.coarsening.aggr.nullspace.B", B.data());
+                }
+
+                std::vector<double> y(3 * (end - beg), 0.0);
+                solver_type<Backend>::type D(comm, A, prm);
+                f.resize(y.size());
+                std::tie(distributed, error) = D(f, y);
+
+                double diff = 0, norm = 0;
+                for(size_t i = 0; i < y.size(); ++i) diff = std::max(diff, std::abs(y[i] - x[3 * beg + i]));
+                for(double v : x) norm = std::max(norm, std::abs(v));
+
+                if (comm.rank == 0)
+                    std::cout << "elasticity, " << type << ", mis2" << (modes ? ", rigid body modes" : "")
+                        << ": " << distributed << " (shared memory: " << serial << ")" << std::endl;
+
+                check(comm, distributed <= serial + 1 && serial <= distributed + 1 && diff < 1e-6 * norm,
+                        type + ": should be the same as in the shared memory");
             }
         }
     }

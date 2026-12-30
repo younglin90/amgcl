@@ -307,12 +307,12 @@ class timed_preconditioner {
             return n;
         }
     private:
-        typedef std::chrono::steady_clock clock;
+        typedef typename Context::clock clock;
 
         const Precond &P;
         const Context &ctx;
         double limit;
-        clock::time_point start;
+        typename clock::time_point start;
         mutable size_t n, next;
 
         // This is a collective operation, so the next check is made about the
@@ -361,6 +361,9 @@ inline double solver_abstol(const boost::property_tree::ptree &p, int) {
 
 /// Shared memory context for amgcl::online_solver.
 struct online_context {
+    /// The clock that measures the setup and solution times.
+    typedef std::chrono::steady_clock clock;
+
     /// Returns the largest value among the processes.
     double max(double v) const {
         return v;
@@ -439,7 +442,7 @@ struct online_context {
  *
  * \tparam Solver  amgcl::make_solver<> or a class with the same interface.
  * \tparam Context Hides the difference between the shared and the distributed
- *                 memory. See amgcl::mpi::online_solver.
+ *                 memory, and provides the clock. See amgcl::mpi::online_solver.
  */
 template <class Solver, class Context = detail::online_context>
 class online_solver : public detail::non_copyable {
@@ -651,7 +654,7 @@ class online_solver : public detail::non_copyable {
         // not failures.
         template <class F>
         double run_safe(F &&f, bool &ok) {
-            typedef std::chrono::steady_clock clock;
+            typedef typename Context::clock clock;
             const auto start = clock::now();
 
             ok = true;

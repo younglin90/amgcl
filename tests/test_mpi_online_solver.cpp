@@ -2,8 +2,8 @@
 #include <chrono>
 #include <iostream>
 #include <memory>
-#include <thread>
 #include <tuple>
+#include <type_traits>
 #include <vector>
 
 #include <boost/property_tree/ptree.hpp>
@@ -22,6 +22,7 @@
 #include <amgcl/profiler.hpp>
 
 #include "convection_diffusion.hpp"
+#include "fake_clock.hpp"
 
 namespace amgcl { profiler<> prof; }
 
@@ -35,6 +36,17 @@ typedef amgcl::mpi::amg<
     amgcl::runtime::mpi::direct::solver<double>,
     amgcl::runtime::mpi::partition::wrapper<Backend>
     > AMG;
+
+// Each of the processes has its own clock.
+struct test_context : amgcl::mpi::detail::online_context {
+    typedef fake_clock clock;
+
+    test_context(amgcl::mpi::communicator comm) : amgcl::mpi::detail::online_context(comm) {}
+};
+
+static_assert(std::is_same<
+        amgcl::mpi::detail::online_context::clock, std::chrono::steady_clock
+        >::value, "The real time is used by default");
 
 // AMG that wastes some time on one of the processes.
 struct slow_amg : AMG {
@@ -54,16 +66,12 @@ struct slow_amg : AMG {
             const params &prm = params(), const backend_params &bprm = backend_params())
         : AMG(comm, A, prm.amg, bprm), delay(comm.rank == prm.rank % comm.size ? prm.apply : 0)
     {
-        if (comm.rank == prm.rank % comm.size) sleep(prm.setup);
-    }
-
-    static void sleep(int t) {
-        if (t) std::this_thread::sleep_for(std::chrono::milliseconds(t));
+        fake_clock::work(comm.rank == prm.rank % comm.size ? prm.setup : 0);
     }
 
     template <class Vec1, class Vec2>
     void apply(const Vec1 &rhs, Vec2 &&x) const {
-        sleep(delay);
+        fake_clock::work(delay);
         AMG::apply(rhs, x);
     }
 };
@@ -71,6 +79,8 @@ struct slow_amg : AMG {
 typedef amgcl::mpi::make_solver<
     slow_amg, amgcl::runtime::mpi::solver::wrapper<Backend>
     > Solver;
+
+typedef amgcl::mpi::online_solver<Solver, test_context> Online;
 
 Solver::params config(int rank, int setup, int apply, const char *relaxation, int maxiter = 100) {
     Solver::params p;
@@ -100,7 +110,7 @@ int main(int argc, char *argv[]) {
         config(1, 0,  500, "ilu0")
     };
 
-    amgcl::mpi::online_solver<Solver> solve(comm, configs);
+    Online solve(comm, configs);
 
     int failed = 0;
     auto check = [&](bool ok, const char *what, int step) {
@@ -109,7 +119,7 @@ int main(int argc, char *argv[]) {
         if (comm.rank == 0) std::cout << "step " << step << ": " << what << std::endl;
     };
 
-    auto run = [&](amgcl::mpi::online_solver<Solver> &solve, int step) {
+    auto run = [&](Online &solve, int step) {
         std::vector<ptrdiff_t> gptr, gcol, ptr(1, 0), col;
         std::vector<double>    gval, val;
         ptrdiff_t n = convection_diffusion(16, 1 + 0.1 * step, true, gptr, gcol, gval);
@@ -147,13 +157,13 @@ int main(int argc, char *argv[]) {
     check(solve.timings().failures(3) > 0, "failure is not noticed", 10);
     check(solve.timings().failures(4) > 0, "slow trial is not stopped", 10);
 
-    amgcl::mpi::online_solver<Solver> again(comm, configs);
+    Online again(comm, configs);
     again.replay(solve.choices());
     for(int step = 0; step < 10; ++step) run(again, step);
     check(again.choices() == solve.choices(), "replay differs", 10);
 
     // The configurations that converge on none of the processes.
-    amgcl::mpi::online_solver<Solver> bad(comm, {configs[3], configs[3]});
+    Online bad(comm, {configs[3], configs[3]});
     {
         ptrdiff_t n = comm.rank == 0 ? 2 : 1;
         std::vector<ptrdiff_t> ptr(1, 0), col;
