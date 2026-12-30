@@ -124,15 +124,15 @@ class scratch_pool {
 /// For the algorithms that do not return a value.
 inline auto kernel_policy() -> decltype(thrust::cuda::par_nosync) { return thrust::cuda::par_nosync; }
 
-/// For the reductions.
-inline auto reduction_policy() -> decltype(thrust::cuda::par(scratch_pool::get())) {
-    return thrust::cuda::par(scratch_pool::get());
+/// For the reductions. The host still waits for the result, but only once.
+inline auto reduction_policy() -> decltype(thrust::cuda::par_nosync(scratch_pool::get())) {
+    return thrust::cuda::par_nosync(scratch_pool::get());
 }
 #elif defined(THRUST_DEVICE_SYSTEM_HIP) && THRUST_DEVICE_SYSTEM == THRUST_DEVICE_SYSTEM_HIP
 inline auto kernel_policy() -> decltype(thrust::hip::par_nosync) { return thrust::hip::par_nosync; }
 
-inline auto reduction_policy() -> decltype(thrust::hip::par(scratch_pool::get())) {
-    return thrust::hip::par(scratch_pool::get());
+inline auto reduction_policy() -> decltype(thrust::hip::par_nosync(scratch_pool::get())) {
+    return thrust::hip::par_nosync(scratch_pool::get());
 }
 #else
 inline auto kernel_policy() -> decltype(thrust::device) { return thrust::device; }

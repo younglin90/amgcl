@@ -71,8 +71,10 @@ jobs:
           cuda-toolkit: "13.0"
           library-path: 'false'
 
+      # The step should not depend on the repositories it does not need
       - name: Install Boost and build tools
         run: |
+          grep -l packages.microsoft.com /etc/apt/sources.list.d/* | xargs -r sudo rm -f
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libboost-program-options-dev libboost-serialization-dev libboost-test-dev ninja-build
 
