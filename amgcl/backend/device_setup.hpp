@@ -72,6 +72,10 @@ struct device_matrix< Backend<real, DirectSolver, Col, Ptr> > {
     typedef device_csr<real, Col, Ptr> type;
 };
 
+// Do the matrices of the backend refer to the ones used for the setup?
+template <class Backend>
+struct solve_shares_csr : std::true_type {};
+
 } // namespace detail
 
 /// Adapter for the CUDA and HIP backends that builds the AMG hierarchy on the device.
@@ -108,12 +112,15 @@ template <class B1, class B2>
 struct backends_compatible< B1, device_setup<B2> > : backends_compatible<B1, B2> {};
 
 template <class Backend>
+struct approximate_matrix< device_setup<Backend> > : approximate_matrix<Backend> {};
+
+template <class Backend>
 struct setup_traits< device_setup<Backend> > {
     typedef typename detail::device_matrix<Backend>::type matrix;
     typedef Backend solve_backend;
 
-    // The backend matrices refer to the matrices used during the setup.
-    static const bool shares_matrices = true;
+    // The backend matrices usually refer to the matrices used during the setup.
+    static const bool shares_matrices = detail::solve_shares_csr<Backend>::value;
 };
 
 namespace detail {

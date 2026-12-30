@@ -49,6 +49,39 @@ number of kernels, synchronizations, allocations and transfers per solution
 (see tests/gpu_counters.hpp). The counters do not see the calls made inside of
 cuSPARSE.
 
+## Sliced ELLPACK format
+
+amgcl/backend/device_sell.hpp has an adapter that keeps the matrices of the
+CUDA or HIP backend in the sliced ELLPACK format with 32 rows per slice and
+16-bit column distances. The values may be stored as 16-bit numbers:
+
+```cpp
+typedef amgcl::backend::cuda<double> SBackend;
+typedef amgcl::backend::device_sell<
+    amgcl::backend::cuda<float>, amgcl::backend::device_bfloat16> PBackend;
+```
+
+The vectors stay the same, so any solver and relaxation may be used. As with
+the builtin_sell_bf16 backend, the rounded matrix is only good for the
+preconditioner, so the system matrix is passed to the solver explicitly:
+solve(*A, rhs, x). The adapter works with device_setup<PBackend>, and then
+releases the CSR matrices unless precond.allow_rebuild is set. Bytes per nonzero
+of the matrices of smoothed aggregation, 7-point Poisson problem, 100^3:
+
+| Matrix | Rows | CSR, double | CSR, float | 16-bit values |
+|---|---:|---:|---:|---:|
+| A0 | 1000000 | 12.58 | 8.58 | 4.17 |
+| P0 | 1000000 | 13.11 | 9.11 | 4.82 |
+| R0 | 121207 | 12.13 | 8.13 | 4.31 |
+| A1 | 121207 | 12.13 | 8.13 | 4.31 |
+| P1 | 121207 | 12.90 | 8.90 | 4.85 |
+| R1 | 7907 | 12.06 | 8.06 | 4.49 |
+| A2 | 7907 | 12.06 | 8.06 | 4.36 |
+
+The rows are sorted by length within a window of 256 when that saves at least
+10%, distances over 65535 are stored in full, and a matrix with more padding
+than nonzeros stays in the CSR format.
+
 ## CUDA MPI halo regression
 
 With CUDA and MPI enabled, configure with `-DAMGCL_TEST_MPI_CUDA=ON`
