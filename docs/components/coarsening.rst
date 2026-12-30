@@ -525,3 +525,34 @@ Block to Scalar convertor
 
       The resulting coarsening class.
 
+Unknown-based coarsening
+------------------------
+
+.. cpp:class:: template <template <class> class Coarsening> \
+               amgcl::coarsening::unknown_based
+
+   .. rubric:: Include ``<amgcl/coarsening/unknown_based.hpp>``
+
+   Wrapper for the specified coarsening for systems of equations. The base
+   coarsening gets the part of the matrix that couples the unknowns of the same
+   kind (for example, the pressure, or a velocity component), so that different
+   kinds are never mixed by the transfer operators. The coarse matrix is computed
+   for the complete matrix. The unknowns may be stored in any order, and may be
+   located at different points of the grid. Requires a matrix with scalar values.
+
+   .. cpp:class:: template <class Backend> \
+                  type
+
+      The resulting coarsening class.
+
+      .. cpp:class:: params
+
+         The parameters of the base coarsening, and
+
+         .. cpp:member:: std::vector<int> kind
+
+            The kind of each of the unknowns of the system matrix. All of the
+            unknowns have the same kind when empty. The runtime interface takes
+            ``kind_size`` with either ``kind`` (a pointer to ``int``) or
+            ``kind_pattern``, which is ``%m`` for ``m`` interleaved kinds, or
+            ``<n1,n2,...`` with the numbers where the next kind starts.
