@@ -82,6 +82,37 @@ The rows are sorted by length within a window of 256 when that saves at least
 10%, distances over 65535 are stored in full, and a matrix with more padding
 than nonzeros stays in the CSR format.
 
+## Triangular solves without the level scheduling
+
+The ilu0 relaxation of the CUDA backend solves the triangular systems with
+cuSPARSE, which has to process the levels of the graph one after another. There
+are 3n of these in each of the factors for a grid with n^3 points. There are
+two alternatives:
+
+* amgcl::relaxation::multicolor_dilu (amgcl/relaxation/multicolor_dilu.hpp)
+  orders the unknowns by color, and takes 2 colors - 1 kernels that read each of
+  the nonzeros once. Works for scalar and block values, CUDA and HIP, with the
+  setup on the host or on the device. This is a compile-time choice.
+* precond.relax.type=iluk with precond.relax.k=0 is ILU(0) with the solves
+  replaced by precond.relax.solve.iters Jacobi iterations.
+  precond.relax.solve.damping=1 with four iterations is usually better than the
+  defaults (two iterations, 0.72), but reads each nonzero of the factors four
+  times.
+
+Iterations to 1e-8 on a 48^3 grid (convection-diffusion with recirculating
+flow and upwind differences, Pe is the cell Peclet number, smoothed
+aggregation, single precision hierarchy, CG for Pe=0 and BiCGStab otherwise):
+
+| Pe | SPAI0 | ILU(0), exact solves | 2 Jacobi | 4 Jacobi, damping=1 | Multicolor DILU |
+|---:|---:|---:|---:|---:|---:|
+| 0 | 15 | 9 | 10 | 9 | 10 |
+| 1 | 11 | 6 | 7 | 6 | 7 |
+| 10 | 25 | 7 | 11 | 8 | 10 |
+| 10000 | 44 | 9 | 15 | 12 | 22 |
+
+Dependent steps per application on the finest level: 284 with the levels, 9
+kernel pairs with four Jacobi iterations, 11 kernels with the six colors.
+
 ## CUDA MPI halo regression
 
 With CUDA and MPI enabled, configure with `-DAMGCL_TEST_MPI_CUDA=ON`

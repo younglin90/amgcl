@@ -253,6 +253,7 @@ if (TARGET cuda_target)
     add_cuda_test(test_solver_cuda       test_solver_gpu)
     add_cuda_test(test_device_setup_cuda test_device_setup)
     add_cuda_test(test_device_sell_cuda  test_device_sell)
+    add_cuda_test(test_multicolor_cuda   test_multicolor)
 
     # Count the calls to the CUDA runtime, see gpu_counters.hpp.
     function(add_gpu_counters TEST_NAME)
@@ -268,6 +269,7 @@ if (TARGET cuda_target)
         add_cuda_test(test_gpu_${v}_cuda test_gpu_async)
         add_gpu_counters(test_gpu_${v}_cuda)
     endforeach()
+    add_gpu_counters(test_multicolor_cuda)
     target_compile_definitions(test_gpu_async_cuda PRIVATE
         AMGCL_GPU_CACHE_DESCRIPTORS AMGCL_GPU_FUSED_OPS AMGCL_GPU_ASYNC_OPS)
 
@@ -334,6 +336,7 @@ if (TARGET hip_target)
     add_hip_test(test_solver_hip       test_solver_gpu)
     add_hip_test(test_device_setup_hip test_device_setup)
     add_hip_test(test_device_sell_hip  test_device_sell)
+    add_hip_test(test_multicolor_hip   test_multicolor)
     add_hip_test(test_gpu_async_hip    test_gpu_async)
     target_compile_definitions(test_gpu_async_hip PRIVATE
         AMGCL_GPU_CACHE_DESCRIPTORS AMGCL_GPU_FUSED_OPS AMGCL_GPU_ASYNC_OPS)
