@@ -478,6 +478,26 @@ for(int step = 0; step < nsteps; ++step) {
 재구성만 계속하면 전달 연산자가 오래되어 수렴하지 않을 수 있습니다. 대류가 강하고 `lair`를 쓸 때 그런 예가 있었습니다.
 `adaptive_solver`는 이때 새로 셋업하고 풀이를 이어 갑니다.
 
+**뉴턴 반복:** 선형계의 허용 오차를 비선형 잔차가 줄어드는 정도에 맞춥니다. 뉴턴 반복 횟수를 늘리지 않으면서
+선형 반복을 줄입니다.
+
+```cpp
+#include <amgcl/forcing_term.hpp>
+
+amgcl::forcing_term eta;                        // a new one in each time step
+for(int k = 0; k < 50; ++k) {
+    // Find the residual F and the Jacobian J here.
+    if (norm(F) <= target) break;
+
+    solve.tolerance(eta(norm(F), target));      // solve is an amgcl::adaptive_solver
+    std::fill(dx.begin(), dx.end(), 0.0);
+    solve(J, F, dx);
+    // Update the solution here.
+}
+```
+
+이때는 `guess.M`을 기본값 0으로 두십시오. 수정량은 이전 수정량과 비슷하지 않습니다.
+
 `amgcl::online_solver`는 여러 설정 전체를 두고 고릅니다. 계산 중에 가장 좋은 설정이 바뀔 때 이득이 있고,
 한 설정이 계속 가장 좋으면 10~20% 손해입니다. [examples/online_solver.cpp](examples/online_solver.cpp)를 참고하십시오.
 
