@@ -500,6 +500,54 @@ SPAI1
 
       The SPAI-1 has no parameters
 
+Factorized Sparse Approximate Inverse relaxation
+------------------------------------------------
+
+.. cpp:class:: template <class Backend> \
+               amgcl::relaxation::fsai
+
+   .. rubric:: Include ``<amgcl/relaxation/fsai.hpp>``
+
+   The inverse of the matrix is approximated with the product :math:`M = U L`
+   of an upper and a lower triangular matrices [KoYe93]_. The pattern of the
+   factors is taken from the triangles of the system matrix. Each row of
+   :math:`L` and column of :math:`U` is found from a small dense problem
+   independently of the others. The matrix may be nonsymmetric [MaFJ26]_. For a
+   symmetric matrix the approximate inverse is symmetric as well.
+
+   The factors are applied with matrix-vector products. A sweep takes about
+   twice the work of a SPAI-0 sweep, the same as ILU0, but there are no
+   triangular systems to solve. The distributed version,
+   ``amgcl::mpi::relaxation::fsai``, includes the connections between the
+   processes and gives the same result for any number of those, while ILU0
+   ignores the connections and needs more iterations when the number of processes
+   grows.
+
+   The setup takes longer than that of ILU0 or SPAI-0. So the method is useful
+   when the same preconditioner is applied to several right-hand sides, or when
+   there are many processes with small subdomains::
+
+       precond.relax.type=fsai
+
+   For a single process and dominating convection ILU0 is the better choice. For
+   symmetric positive definite problems compare it with the Chebyshev relaxation
+   with ``l1=true``.
+
+   .. cpp:class:: params
+
+      .. cpp:member:: unsigned max_row = 10
+
+         The maximum number of the off-diagonal elements in a row of :math:`L` and
+         in a column of :math:`U`. Only the largest elements of the system matrix
+         are included in the pattern when its rows are longer than that. The setup
+         cost grows as the third power of this number.
+
+      .. cpp:member:: double damping = 0.8
+
+         The damping factor. Symmetric positive definite problems usually need
+         fewer iterations with the value of 1, but with dominating convection
+         that may diverge.
+
 Scalar to Block convertor
 -------------------------
 
