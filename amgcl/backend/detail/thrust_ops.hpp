@@ -42,7 +42,9 @@ THE SOFTWARE.
 #include <vector>
 
 #include <amgcl/backend/builtin.hpp>
+#include <amgcl/backend/detail/mixing.hpp>
 #include <amgcl/backend/detail/thrust_exec.hpp>
+#include <amgcl/backend/detail/two_sets.hpp>
 #include <amgcl/backend/detail/update.hpp>
 #include <amgcl/value_type/static_matrix.hpp>
 #include <amgcl/util.hpp>
@@ -407,6 +409,76 @@ inline std::vector<ptrdiff_t> expand_index(const std::vector<ptrdiff_t> &I, int 
             J.push_back(i * block_size + k);
     return J;
 }
+
+// The negative numbers are the inverted positions in p, see two_sets_index().
+template <typename I, typename X, typename Y>
+struct split_kernel {
+    const I *idx;
+    const X *x;
+    Y *u, *p;
+
+    __host__ __device__ void operator()(ptrdiff_t i) const {
+        const I k = idx[i];
+        if (k >= 0) u[k] = x[i]; else p[~k] = x[i];
+    }
+};
+
+template <typename I, typename X, typename Y, typename S>
+struct merge_kernel {
+    const I *idx;
+    const Y *u, *p;
+    X *x;
+    S alpha;
+
+    __host__ __device__ void operator()(ptrdiff_t i) const {
+        const I k = idx[i];
+        x[i] = k >= 0 ? static_cast<X>(u[k]) : static_cast<X>(alpha * p[~k]);
+    }
+};
+
+/// Splits a vector in a single kernel, and puts the parts together in another one.
+template <class Backend>
+class two_sets<Backend, typename std::enable_if<scalar_vectors<Backend>::value>::type> {
+    public:
+        typedef typename math::scalar_of<typename Backend::value_type>::type scalar_type;
+        typedef typename Backend::col_type index;
+
+        two_sets(const std::vector<char> &mask, size_t n, const typename Backend::params&) {
+            check_index_range<index, index>(n, n);
+            const std::vector<index> i = two_sets_index<index>(mask, n);
+            idx = thrust::device_vector<index>(i.begin(), i.end());
+        }
+
+        template <typename X, typename Y>
+        void split(const thrust::device_vector<X> &x,
+                thrust::device_vector<Y> &u, thrust::device_vector<Y> &p) const
+        {
+            split_kernel<index, X, Y> k = {raw_data(idx), raw_data(x), raw_data(u), raw_data(p)};
+            run(k);
+        }
+
+        template <typename Y, typename X>
+        void merge(const thrust::device_vector<Y> &u, scalar_type alpha,
+                const thrust::device_vector<Y> &p, thrust::device_vector<X> &x) const
+        {
+            merge_kernel<index, X, Y, scalar_type> k = {
+                raw_data(idx), raw_data(u), raw_data(p), raw_data(x), alpha};
+            run(k);
+        }
+
+        size_t bytes() const { return sizeof(index) * idx.size(); }
+
+    private:
+        thrust::device_vector<index> idx;
+
+        template <class Kernel>
+        void run(const Kernel &k) const {
+            thrust::for_each(kernel_policy(),
+                    thrust::counting_iterator<ptrdiff_t>(0),
+                    thrust::counting_iterator<ptrdiff_t>(idx.size()),
+                    k);
+        }
+};
 
 } // namespace detail
 

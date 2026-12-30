@@ -40,6 +40,7 @@ THE SOFTWARE.
 #include <amgcl/backend/detail/setup.hpp>
 #include <amgcl/backend/detail/update.hpp>
 #include <amgcl/solver/detail/default_inner_product.hpp>
+#include <amgcl/solver/detail/uses_initial_guess.hpp>
 #include <amgcl/coarsening/detail/galerkin.hpp>
 #include <amgcl/detail/cycle.hpp>
 #include <amgcl/util.hpp>
@@ -791,7 +792,8 @@ class amg {
 
             if (nxt == end) {
                 if (lvl->solve) {
-                    if (zero_guess) backend::clear(x);
+                    if (zero_guess && solver::detail::uses_initial_guess<typename Backend::direct_solver>::value)
+                        backend::clear(x);
 
                     AMGCL_TIC("coarse");
                     (*lvl->solve)(rhs, x);

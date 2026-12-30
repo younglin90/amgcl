@@ -208,6 +208,11 @@ The splitting of the system matrix is still done on the host. With 16-bit values
 pass the matrix to the outer solver explicitly. A nested make_solver may use the
 rounded matrices when its solver is preonly, which does not need the matrix.
 
+The Schur pressure correction splits a vector into the two sets of unknowns in a
+single kernel, and puts the parts together in another one. The vectors are not
+cleared before the nested solvers that ignore the initial guess, such as preonly,
+and before the direct solver on the coarsest level.
+
 tests/test_gpu_coupled.cpp compares a single application of each of these with
 the builtin backend, before and after rebuild().
 

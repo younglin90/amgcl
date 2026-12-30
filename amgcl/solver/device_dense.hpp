@@ -107,6 +107,9 @@ class device_dense {
         typedef typename math::scalar_of<T>::type scalar_type;
         static const int block_size = math::static_rows<T>::value;
 
+        /// The solution is overwritten.
+        static const bool uses_initial_guess = false;
+
         /// Number of rows that is small enough for the solver.
         static size_t coarse_enough() { return 512 / block_size; }
 

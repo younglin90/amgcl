@@ -92,6 +92,9 @@ class skyline_lu {
 
         typedef amgcl::detail::empty_params params;
 
+        /// The solution is overwritten.
+        static const bool uses_initial_guess = false;
+
         static size_t coarse_enough() {
             return 3000 / math::static_rows<value_type>::value;
         }
