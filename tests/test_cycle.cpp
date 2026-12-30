@@ -534,7 +534,8 @@ BOOST_AUTO_TEST_CASE(parameters)
     BOOST_CHECK(many != two);
     for(const char *str : {"", ",", "1,", "-1", "1,-2", "1 2", "a", "1,b"})
         BOOST_CHECK_THROW(parse(str), boost::property_tree::ptree_bad_data);
-    BOOST_CHECK_THROW(amgcl::level_sweeps(std::initializer_list<unsigned>()), std::runtime_error);
+    const std::initializer_list<unsigned> none = {};
+    BOOST_CHECK_THROW(amgcl::level_sweeps empty(none), std::runtime_error);
 
     AMG::params sprm;
     sprm.npre = {1, 2};
