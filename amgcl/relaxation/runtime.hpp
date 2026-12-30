@@ -53,6 +53,7 @@ THE SOFTWARE.
 #include <amgcl/relaxation/chebyshev.hpp>
 #include <amgcl/relaxation/fc_jacobi.hpp>
 #include <amgcl/relaxation/fsai.hpp>
+#include <amgcl/relaxation/line.hpp>
 #include <amgcl/relaxation/detail/update.hpp>
 #include <amgcl/relaxation/detail/zero_guess.hpp>
 
@@ -73,7 +74,8 @@ enum type {
     spai1,                      ///< Sparse approximate inverse of 1st order
     chebyshev,                  ///< Chebyshev relaxation
     fc_jacobi,                  ///< Jacobi over the fine, then over the coarse points
-    fsai                        ///< Factorized sparse approximate inverse
+    fsai,                       ///< Factorized sparse approximate inverse
+    line                        ///< Damped line Jacobi
 };
 
 inline std::ostream& operator<<(std::ostream &os, type r)
@@ -103,6 +105,8 @@ inline std::ostream& operator<<(std::ostream &os, type r)
             return os << "fc_jacobi";
         case fsai:
             return os << "fsai";
+        case line:
+            return os << "line";
         default:
             return os << "???";
     }
@@ -137,9 +141,11 @@ inline std::istream& operator>>(std::istream &in, type &r)
         r = fc_jacobi;
     else if (val == "fsai")
         r = fsai;
+    else if (val == "line")
+        r = line;
     else
         throw std::invalid_argument("Invalid relaxation value. Valid choices are:"
-                "gauss_seidel, ilu0, ilu0_chow_patel, iluk, ilup, ilut, damped_jacobi, spai0, spai1, chebyshev, fc_jacobi, fsai.");
+                "gauss_seidel, ilu0, ilu0_chow_patel, iluk, ilup, ilut, damped_jacobi, spai0, spai1, chebyshev, fc_jacobi, fsai, line.");
 
     return in;
 }
@@ -178,6 +184,7 @@ struct wrapper {
             AMGCL_RUNTIME_RELAXATION(chebyshev);
             AMGCL_RUNTIME_RELAXATION(fc_jacobi);
             AMGCL_RUNTIME_RELAXATION(fsai);
+            AMGCL_RUNTIME_RELAXATION(line);
 
 #undef AMGCL_RUNTIME_RELAXATION
 
@@ -206,6 +213,7 @@ struct wrapper {
             AMGCL_RUNTIME_RELAXATION(chebyshev);
             AMGCL_RUNTIME_RELAXATION(fc_jacobi);
             AMGCL_RUNTIME_RELAXATION(fsai);
+            AMGCL_RUNTIME_RELAXATION(line);
 
 #undef AMGCL_RUNTIME_RELAXATION
         }
@@ -235,6 +243,7 @@ struct wrapper {
             AMGCL_RUNTIME_RELAXATION(chebyshev);
             AMGCL_RUNTIME_RELAXATION(fc_jacobi);
             AMGCL_RUNTIME_RELAXATION(fsai);
+            AMGCL_RUNTIME_RELAXATION(line);
 
 #undef AMGCL_RUNTIME_RELAXATION
 
@@ -267,6 +276,7 @@ struct wrapper {
             AMGCL_RUNTIME_RELAXATION(chebyshev);
             AMGCL_RUNTIME_RELAXATION(fc_jacobi);
             AMGCL_RUNTIME_RELAXATION(fsai);
+            AMGCL_RUNTIME_RELAXATION(line);
 
 #undef AMGCL_RUNTIME_RELAXATION
 
@@ -299,6 +309,7 @@ struct wrapper {
             AMGCL_RUNTIME_RELAXATION(chebyshev);
             AMGCL_RUNTIME_RELAXATION(fc_jacobi);
             AMGCL_RUNTIME_RELAXATION(fsai);
+            AMGCL_RUNTIME_RELAXATION(line);
 
 #undef AMGCL_RUNTIME_RELAXATION
 
@@ -329,6 +340,7 @@ struct wrapper {
             AMGCL_RUNTIME_RELAXATION(chebyshev);
             AMGCL_RUNTIME_RELAXATION(fc_jacobi);
             AMGCL_RUNTIME_RELAXATION(fsai);
+            AMGCL_RUNTIME_RELAXATION(line);
 
 #undef AMGCL_RUNTIME_RELAXATION
 
@@ -356,6 +368,7 @@ struct wrapper {
             AMGCL_RUNTIME_RELAXATION(chebyshev);
             AMGCL_RUNTIME_RELAXATION(fc_jacobi);
             AMGCL_RUNTIME_RELAXATION(fsai);
+            AMGCL_RUNTIME_RELAXATION(line);
 
 #undef AMGCL_RUNTIME_RELAXATION
 

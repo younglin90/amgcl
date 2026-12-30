@@ -90,6 +90,10 @@ struct plain_aggregates {
         /// joining equal labels may be strong on this grid.
         std::shared_ptr<const std::vector<int>> region;
 
+        /// Optional marks for the variables that should not be aggregated.
+        /** Their strong connections are found as usual. */
+        std::shared_ptr<const std::vector<char>> exclude;
+
         /// Symmetrize the matrix before looking for the strong connections.
         /**
          * The definition above only uses the value \f$a_{ij}\f$ from the row
@@ -224,6 +228,7 @@ struct plain_aggregates {
         const size_t n = rows(A);
 
         if (prm.region) precondition(prm.region->size()==n,"region label count must match points");
+        if (prm.exclude) precondition(prm.exclude->size()==n,"The number of marks must match the matrix");
         /* 1. Get strong connections */
         auto dia = diagonal(A);
 
@@ -269,6 +274,8 @@ struct plain_aggregates {
                 // Remove lonely nodes.
                 id[i] = removed;
             }
+
+            if (prm.exclude && (*prm.exclude)[i]) id[i] = removed;
         }
 
         /* 2. Get aggregate ids */

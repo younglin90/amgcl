@@ -15,7 +15,7 @@ million unknowns, on a 4-core machine with AVX-512. Treat them as a starting poi
 | Problem | Solver | Coarsening | Relaxation | Details |
 |---|---|---|---|---|
 | Diffusion, pressure Poisson equation | CG | smoothed aggregation | SPAI0 | [1](#1-diffusion-and-pressure-poisson-equation) |
-| Same, stretched cells or jumps in the coefficients | CG | smoothed aggregation, or `classical` | SPAI0, Chebyshev | [2](#2-stretched-cells-and-jumps-in-the-coefficients) |
+| Same, stretched cells or jumps in the coefficients | CG | `line_aggregation`, or `classical` | `line`, SPAI0, Chebyshev | [2](#2-stretched-cells-and-jumps-in-the-coefficients) |
 | Linear elasticity | CG | smoothed aggregation with rigid body modes | ILU0 | [3](#3-linear-elasticity) |
 | Convection-diffusion, transport, momentum | BiCGStab | `lair` | SPAI0 | [4](#4-convection-and-diffusion) |
 | Several right-hand sides with the same matrix | as for one, or `multi_bicgstab` | as for one | as for one | [5](#5-several-right-hand-sides) |
@@ -171,9 +171,40 @@ stretching or only jumps. Change it for these matrices:
 
 | Matrix | Change |
 |---|---|
-| Strongly stretched cells | `precond.coarsening.aggr.parallel=false`. Also try `classical` with `aggressive_levels=1`: from 24% faster to 21% slower in the tests |
-| Stretched cells together with jumps | `classical` coarsening, below |
+| Strongly stretched cells, finite volumes | `line_aggregation` with the `line` relaxation, below. It took 16 to 43% less time than the best of the other settings on five grids, and the same time on the sixth one |
+| Same with MPI | Same settings, with `builtin_sell<float>` as well. With four processes it took 8 to 58% less time than the best of the other settings on five grids, and the same time on the sixth one. Give the strength of the connections to the partitioner as the weights of the edges, so that the lines are not cut. When many of them are cut there is no gain |
+| Stretched cells together with jumps | `line_aggregation`, or `classical` coarsening, below. Prefer `classical` when the matrix is scaled by its diagonal |
 | Hexahedral finite elements on flat cells, where SPAI0 does not converge | Chebyshev relaxation: `degree=2`, `optimal=true`, `l1=true`, and `precond.coarsening.aggr.eps_signed=0.32` |
+
+The variables are joined into lines in the direction of the strongest connections,
+and each of the lines is solved directly. Note the backend of the preconditioner:
+it is not `builtin_sell_bf16`.
+
+```cpp
+#include <amgcl/coarsening/line_aggregation.hpp>
+#include <amgcl/relaxation/line.hpp>
+
+typedef amgcl::make_solver<
+    amgcl::amg<
+        amgcl::backend::builtin_sell<float>,
+        amgcl::coarsening::line_aggregation,
+        amgcl::relaxation::line
+        >,
+    amgcl::solver::cg<SBackend>
+    > Solver;
+
+void setup(Solver::params &prm) {}
+```
+
+```
+solver.type=cg
+precond.coarsening.type=line_aggregation
+precond.relax.type=line
+```
+
+Without stretched cells the result is the same as in case 1.
+
+The classical coarsening:
 
 ```cpp
 #include <amgcl/coarsening/classical.hpp>
@@ -297,9 +328,9 @@ velocity, h is the size of the cell, and D is the diffusion coefficient.
 |---|---|
 | Up to about 1 | Case 1 with `bicgstab` in place of `cg` |
 | About 2 and more | `lair`, below |
-| Up to about 10, strongly stretched cells | ILU0, or `lair`. Try both |
+| Up to about 10, strongly stretched cells | ILU0 with `line_aggregation` in place of `smoothed_aggregation`, or `lair`. Try both: in the tests with Pe of 10 the lines took 19% less time in one case, and the same time in the other |
 | Finite elements with SUPG | ILU0 with `precond.coarsening.aggr.eps_strong=0`. `lair` needs `one_point=true` here |
-| Several strongly coupled unknowns per cell | ILU0 with block values |
+| Several strongly coupled unknowns per cell | ILU0 with block values. With strongly stretched cells use `line_aggregation` in place of `smoothed_aggregation`, which took 14 to 19% less time |
 
 **`lair` with SPAI0.** In the tests with uniform and tetrahedral grids and Pe of 10
 and more it took 26 to 52% less time than smoothed aggregation with ILU0.
@@ -780,7 +811,7 @@ work with these backends. The splitting of the matrix stays on the host.
 
 | When | What happens | What to do |
 |---|---|---|
-| ILU0 with `builtin_sell_bf16`, strongly stretched cells | Many more iterations, or no convergence | Use `builtin_sell<float>` or `builtin<float>` for the preconditioner |
+| ILU0 or `line` relaxation with `builtin_sell_bf16`, strongly stretched cells | Many more iterations, or no convergence | Use `builtin_sell<float>` or `builtin<float>` for the preconditioner |
 | `precond.cycle.type=krylov` with `bicgstabl` | The solver reports convergence, and the solution is wrong | Use `fgmres`, or `cg` with `solver.flexible=true` for symmetric matrices. With `solver.verify=true` the solver returns the true residual and tries to continue. This takes longer, and may stop before the tolerance is reached, so check the returned value |
 | `precond.cycle.type=krylov` with `cg` | More iterations than necessary | Set `solver.flexible=true` |
 | Not symmetric relaxation with `cg`, such as `npre=0` with Gauss-Seidel | Slow convergence, or none | Set `solver.flexible=true` |
@@ -796,7 +827,8 @@ work with these backends. The splitting of the matrix stays on the host.
 | `rebuild()` with `lair` when the velocity has changed a lot | The iterations grow quickly, as the restriction is the old one | Make a new setup, or use `adaptive_solver` |
 | More sweeps on the coarse levels (`npre=1,2`) with SPAI0 and convection | BiCGStab may diverge | Keep one sweep |
 | `aggr.mis2=true` for diffusion | More iterations | Keep it off |
-| `aggr.parallel=true` on strongly stretched grids | More iterations | Keep it off |
+| `aggr.parallel=true` on strongly stretched grids | More iterations | Keep it off, or use `line_aggregation` |
+| `line_aggregation` for stretched cells with SPAI0 | Many more iterations | Use `line` or ILU0 relaxation |
 | ILU0 with MPI | The iterations grow with the number of processes | See [case 8](#8-mpi) |
 | GPU options | Not timed on a real GPU | Measure first, see [case 9](#9-gpu) |
 
@@ -836,7 +868,7 @@ of `amgcl::amg` with the builtin backend.
 | Backend | Purpose | Helps | Does not help |
 |---|---|---|---|
 | `builtin_sell<T>` | Vectorized matrix products | SPAI0, Jacobi, Chebyshev | Few iterations per setup, as the matrices are copied |
-| `builtin_sell_bf16<float>` | Same with 16-bit values, for the preconditioner only | SPAI0, with smoothed aggregation and `lair` | ILU0 on stretched grids |
+| `builtin_sell_bf16<float>` | Same with 16-bit values, for the preconditioner only | SPAI0, with smoothed aggregation and `lair` | ILU0 and `line` on stretched grids |
 | `builtin_multi<T, K>` | `K` right-hand sides at once | ILU0 | SPAI0 with less than eight right-hand sides |
 
 ### Coarsening, `precond.coarsening`
@@ -847,6 +879,7 @@ of `amgcl::amg` with the builtin backend.
 | `aggr.mis2` | false | Larger aggregates | ILU0 for convection with MPI | Diffusion, elasticity |
 | `aggr.parallel` | false | Parallel aggregation. No MPI | Setup for diffusion | Strongly stretched cells, small matrices |
 | `distributed_lumping` | false | Keeps the sign of the diagonal in smoothed aggregation | A safeguard, rarely changes anything | |
+| `type=line_aggregation` | | Smoothed aggregation with coarsening along the lines of strong connections | Strongly stretched cells, with `line` or ILU0 relaxation | Uniform grids, where nothing changes. Convection with MPI |
 | `type=classical` | | Classical AMG with distance-two interpolation. Scalar values, no MPI | Stretching together with jumps | Plain diffusion |
 | `aggressive_levels` | 0 | Smaller hierarchy with `classical` | Memory, some of the stretched grids | |
 | `type=lair` | | Reduction-based AMG for convection | Pe of about 2 and more, see [case 4](#4-convection-and-diffusion) | Diffusion |
@@ -869,6 +902,7 @@ of `amgcl::amg` with the builtin backend.
 |---|---|---|---|---|
 | `l1_limit` | 0 (off), try 1.9 | Keeps SPAI0 convergent for any symmetric positive definite matrix. Changes only the rows that need it | Hexahedral elements on flat cells, elasticity | Finite volumes: same iterations. Chebyshev or ILU0 may still be faster |
 | `optimal`, `l1` | false | Better Chebyshev polynomials. Use both with `degree=2` | Stretched cells, jumps, elasticity (`degree=4`, `kind=4`) | Convection |
+| `type=line` | | Solves the problem along the lines of strong connections | Strongly stretched cells, with `line_aggregation` | Convection, where ILU0 is faster |
 | `block_rows` | 0 (off), try 1024 | Chebyshev in a single pass over the matrix | Large 2D problems, one thread | Matrices that fit into the cache |
 | `type=fsai` | | Approximate inverse, only uses matrix products | Many processes, one setup for many solutions | A single solution: the setup is longer |
 | `solve.balanced` | false | Fewer barriers in the ILU triangular solution | One setup for many solutions | A single solution |
