@@ -340,7 +340,7 @@ void test_solver(const std::string &type, const std::string &solver, double pecl
     }
 
     BOOST_CHECK_LE(iters[1], 25);
-    if (type == "krylov" && solver == "fgmres")
+    if (type == "krylov" && (solver == "fgmres" || solver == "sketched_gmres"))
         BOOST_CHECK_LE(iters[1], iters[0] + 5);
 }
 
@@ -355,7 +355,7 @@ BOOST_AUTO_TEST_CASE(solvers)
         test_solver<double, double>("kappa",  "gmres",  peclet, 1e-8);
 
         // The solvers that are documented as safe.
-        for(auto s : {"bicgstab", "idrs"})
+        for(auto s : {"bicgstab", "idrs", "sketched_gmres"})
             test_solver<double, double>("krylov", s, peclet, 1e-8);
     }
 

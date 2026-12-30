@@ -32,6 +32,7 @@ Bibliography
 .. [Fisc98] Fischer, Paul F. `Projection techniques for iterative solution of Ax = b with successive right-hand sides <https://ntrs.nasa.gov/citations/19940020363>`_. Computer Methods in Applied Mechanics and Engineering 163.1-4 (1998): 193-204.
 .. [Fokk96] Fokkema, Diederik R. "Enhanced implementation of BiCGstab (l) for solving linear systems of equations." Universiteit Utrecht. Mathematisch Instituut, 1996.
 .. [FrVu01] Frank, Jason, and Cornelis Vuik. `On the construction of deflation-based preconditioners <https://doi.org/10.1137/S1064827500373231>`_. SIAM Journal on Scientific Computing 23.2 (2001): 442-462.
+.. [GuPe25] Güttel, Stefan, and John W. Pearson. `fastGMRES: Robust randomized GMRES via flexible GMRES <https://arxiv.org/abs/2506.18408>`_. arXiv:2506.18408 (2025).
 .. [GhKK12] P. Ghysels, P. Kłosiewicz, and W. Vanroose. `Improving the arithmetic intensity of multigrid with the help of polynomial smoothers <https://doi.org/10.1002/nla.1808>`_.  Numer. Linear Algebra Appl. 2012;19:253-267.
 .. [GiSo11] Van Gijzen, Martin B., and Peter Sonneveld. `Algorithm 913: An elegant IDR (s) variant that efficiently exploits biorthogonality properties <https://doi.org/10.1145/2049662.2049667>`_. ACM Transactions on Mathematical Software (TOMS) 38.1 (2011): 5.
 .. [GmHJ15] Gmeiner, Björn, et al. `A quantitative performance study for Stokes solvers at the extreme scale <https://doi.org/10.1016/j.jocs.2016.06.006>`_. Journal of Computational Science 17 (2016): 509-521.
@@ -53,6 +54,7 @@ Bibliography
 .. [PaSa75] Paige, Christopher C., and Michael A. Saunders. `Solution of sparse indefinite systems of linear equations <https://doi.org/10.1137/0712047>`_. SIAM Journal on Numerical Analysis 12.4 (1975): 617-629.
 .. [PlTA26] Plana-Riu, Josep, et al. `Exploiting repeated matrix block structures for more efficient CFD on modern supercomputers <https://arxiv.org/abs/2508.06710>`_. arXiv preprint arXiv:2508.06710 (2026).
 .. [RJLW20] Roy, Thomas, et al. `A constrained pressure-temperature residual (CPTR) method for non-isothermal multiphase flow in porous media <https://arxiv.org/abs/1907.04229>`_. SIAM Journal on Scientific Computing 42.4 (2020): B1014-B1040.
+.. [NaTr24] Nakatsukasa, Yuji, and Joel A. Tropp. `Fast and accurate randomized algorithms for linear systems and eigenvalue problems <https://arxiv.org/abs/2111.00113>`_. SIAM Journal on Matrix Analysis and Applications (2024).
 .. [Saad03] Saad, Yousef. Iterative methods for sparse linear systems. Siam, 2003.
 .. [SaTu08] Sala, Marzio, and Raymond S. Tuminaro. `A new Petrov-Galerkin smoothed aggregation preconditioner for nonsymmetric linear systems <https://doi.org/10.1137/060659545>`_. SIAM Journal on Scientific Computing 31.1 (2008): 143-166.
 .. [SiTS26] Siefert, C. M., Tuminaro, R. S., & Sunderland, D. J. (2026). `Improving smoothed aggregation AMG robustness on stretched mesh applications <https://arxiv.org/abs/2601.20119>`_. arXiv:2601.20119.

@@ -700,7 +700,7 @@ void setup(Solver::params &prm) {
    크기가 아주 천천히 줄면 조대화가 행렬에 맞지 않는 것입니다.
 2. SPAI0를 ILU0로, `builtin_sell_bf16`을 `builtin_sell<float>`로 바꾸십시오.
 3. 전처리기 백엔드를 `builtin<double>`로 바꾸십시오.
-4. BiCGStab을 FGMRES, `solver.M=60`으로 바꾸십시오.
+4. BiCGStab을 `sketched_gmres`, `solver.M=100`으로 바꾸십시오. GPU에서는 `fgmres`, `solver.M=60`을 쓰십시오.
 5. `solver.verify=true`로 참 잔차를 확인하십시오.
 6. [7번](#7-결합계)의 `multilevel_ilu`나 직접 해법을 시험하십시오.
 
@@ -773,6 +773,7 @@ void setup(Solver::params &prm) {
 | 옵션 | 기본값 | 용도 | 도움이 될 때 | 도움이 안 될 때 |
 |---|---|---|---|---|
 | `solver.verify` | false | 참 잔차를 돌려주고, 너무 크면 이어서 풀이. 실행 시 설정 또는 `solver::verified_solver<Solver>` | 결과가 의심스러울 때 | |
+| `solver.type=sketched_gmres` | | FGMRES와 반복 횟수가 거의 같으면서 직교화 비용과 메모리가 적은 해법. 반복당 전역 축약 1회 | `fgmres`나 `gmres`를 쓰던 곳. OpenMP와 MPI | GPU 백엔드(예외 발생). BiCGStab이 잘 수렴하면 시간은 비슷하고 메모리는 더 씀 |
 | `solver.flexible` | false | 전처리기가 바뀌거나 비대칭인 CG | K-cycle, 한쪽만 하는 완화 | 대칭 전처리기 |
 | `solver.energy_norm` | false | 에너지 노름 오차의 추정치로 CG 종료 | 유한요소 | |
 | `amgcl::initial_guess` | | 이전 해들로 초기값 계산 | 매끄러운 시간 전진 | 불규칙한 변화 |

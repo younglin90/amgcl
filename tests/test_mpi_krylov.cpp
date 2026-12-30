@@ -143,6 +143,15 @@ void test(amgcl::mpi::communicator world, double tol) {
         CHECK(r1 < r0);
     }
 
+    {
+        // A single reduction per iteration. The estimate of the residual has a
+        // margin, and each restart needs another reduction.
+        int i0 = run("fgmres", "", 0.5, r0);
+        int i1 = run("sketched_gmres", "", 0.5, r1);
+        CHECK(i1 <= i0 + 4);
+        CHECK(r1 <= i1 + 5);
+    }
+
     for(std::string s : {"left", "right"}) {
         side = s;
         int i0 = run("bicgstab", "fewer_reductions", 0.5, r0, false);
