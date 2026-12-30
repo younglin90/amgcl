@@ -128,6 +128,14 @@ if (TARGET cuda_target)
     add_cuda_example(schur_pressure_correction)
     add_cuda_example(cpr_drs)
 
+    # Compares the opt-in features, see gpu_options.md.
+    foreach(v gpu_options gpu_options_async)
+        add_executable(${v} gpu_options.cu)
+        target_link_libraries(${v} amgcl_example cuda_target)
+    endforeach()
+    target_compile_definitions(gpu_options_async PRIVATE
+        AMGCL_GPU_CACHE_DESCRIPTORS AMGCL_GPU_FUSED_OPS AMGCL_GPU_ASYNC_OPS)
+
     # Same as solver_cuda, but the AMG hierarchy is built on the GPU.
     add_executable(solver_cuda_device_setup ${CMAKE_CURRENT_BINARY_DIR}/solver.cu)
     target_compile_definitions(solver_cuda_device_setup PRIVATE SOLVER_BACKEND_CUDA AMGCL_DEVICE_SETUP)

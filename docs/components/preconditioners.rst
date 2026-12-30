@@ -669,6 +669,93 @@ Schur Pressure Correction
       The subblocks of the matrix are extracted again, and both of the nested
       solvers are updated. See :ref:`rebuild-composite`.
 
+Pressure transform
+------------------
+
+.. cpp:class:: template <class Precond> \
+               amgcl::preconditioner::pressure_transform
+
+   .. rubric:: Include ``<amgcl/preconditioner/pressure_transform.hpp>``
+
+   A monolithic preconditioner for coupled velocity-pressure systems, such as
+   the Stokes and Oseen problems or a linearized low Mach number flow:
+
+   .. math::
+
+      \begin{bmatrix} A & B_1^T \\ B_2 & C \end{bmatrix}
+      \begin{bmatrix} u \\ p \end{bmatrix} =
+      \begin{bmatrix} b_u \\ b_p \end{bmatrix}
+
+   The change of the unknowns :math:`u = v - D^{-1} B_1^T p` with
+   :math:`D = dia(A)` results in the matrix [Nota17]_
+
+   .. math::
+
+      \begin{bmatrix}
+      A & (I - A D^{-1}) B_1^T \\
+      B_2 & C - B_2 D^{-1} B_1^T
+      \end{bmatrix}
+
+   which is suitable for AMG, since the pressure block is not empty anymore.
+   All of the unknowns are solved for at once, as opposed to the block
+   preconditioners with separate solvers for the velocity and the pressure. Each
+   kind of the unknowns should be coarsened on its own, see
+   :cpp:class:`amgcl::coarsening::unknown_based`:
+
+   .. code-block:: cpp
+
+      typedef amgcl::backend::builtin<double> Backend;
+
+      typedef amgcl::make_solver<
+          amgcl::preconditioner::pressure_transform<
+              amgcl::amg<
+                  Backend,
+                  amgcl::coarsening::unknown_based<
+                      amgcl::coarsening::smoothed_aggregation>::type,
+                  amgcl::relaxation::ilu0
+                  >
+              >,
+          amgcl::solver::fgmres<Backend>
+          > Solver;
+
+      Solver::params prm;
+      prm.precond.pmask = pmask;                 // 1 for the pressure, 0 for the rest
+      prm.precond.precond.coarsening.kind = kind;  // e.g. 0, 1, 2 for the velocities, 3 for the pressure
+
+      Solver solve(A, prm);
+
+   **When to use it.** The number of iterations almost does not depend on the
+   size of the grid and on the time step, so this pays off for stationary
+   problems and for large time steps. With small time steps
+   :cpp:class:`schur_pressure_correction` with ``adjust_p = 2`` and
+   ``approx_schur = true`` converges fast as well, and is cheaper. The transformed
+   matrix has 1.4 to 3 times more nonzeros than the original one.
+
+   ILU(0) is the best relaxation for the finite volume and the staggered
+   discretizations. Unsmoothed aggregation (:cpp:class:`coarsening::aggregation`)
+   needs more iterations, but takes less memory and a shorter setup. Try SPAI-0
+   when ILU(0) fails, as it happened with Taylor-Hood finite elements.
+
+   The class is not available for MPI.
+
+   .. cpp:class:: params
+
+      .. cpp:member:: typename Precond::params precond
+
+         The parameters of the preconditioner for the transformed matrix
+
+      .. cpp:member:: std::vector<char> pmask
+
+         Nonzero for the pressure unknowns. The runtime interface is the same as
+         that of the :cpp:class:`schur_pressure_correction` (``pmask_size`` with
+         either ``pmask`` or ``pmask_pattern``).
+
+   .. cpp:function:: template <class Matrix> \
+                     void rebuild(const Matrix &K, const backend_params &bprm = backend_params())
+
+      Rebuild the preconditioner using the new values of the system matrix. See
+      :ref:`rebuild-composite`.
+
 .. _rebuild-composite:
 
 Rebuilding a composite preconditioner

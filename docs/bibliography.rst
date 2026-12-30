@@ -46,8 +46,10 @@ Bibliography
 .. [MiKu03] Mittal, R. C., and A. H. Al-Kurdi. `An efficient method for constructing an ILU preconditioner for solving large sparse nonsymmetric linear systems by the GMRES method <https://doi.org/10.1016/S0898-1221(03)00154-8>`_. Computers & Mathematics with applications 45.10-11 (2003): 1757-1772.
 .. [NaNo12] Napov, Artem, and Yvan Notay. `An algebraic multigrid method with guaranteed convergence rate <https://doi.org/10.1137/100818509>`_. SIAM Journal on Scientific Computing 34.2 (2012): A1079-A1109.
 .. [Nota12] Notay, Yvan. `Aggregation-based algebraic multigrid for convection-diffusion equations <https://doi.org/10.1137/110835347>`_. SIAM Journal on Scientific Computing 34.4 (2012): A2288-A2316.
+.. [Nota17] Notay, Yvan. `Algebraic multigrid for Stokes equations <https://dipot.ulb.ac.be/dspace/bitstream/2013/230865/3/2017_SISC.pdf>`_. SIAM Journal on Scientific Computing 39.5 (2017): S88-S111.
 .. [NoVa08] Notay, Yvan, and Panayot S. Vassilevski. `Recursive Krylov-based multigrid cycles <https://doi.org/10.1002/nla.542>`_. Numerical Linear Algebra with Applications 15.5 (2008): 473-487.
 .. [PaSa75] Paige, Christopher C., and Michael A. Saunders. `Solution of sparse indefinite systems of linear equations <https://doi.org/10.1137/0712047>`_. SIAM Journal on Numerical Analysis 12.4 (1975): 617-629.
+.. [PlTA26] Plana-Riu, Josep, et al. `Exploiting repeated matrix block structures for more efficient CFD on modern supercomputers <https://arxiv.org/abs/2508.06710>`_. arXiv preprint arXiv:2508.06710 (2026).
 .. [RJLW20] Roy, Thomas, et al. `A constrained pressure-temperature residual (CPTR) method for non-isothermal multiphase flow in porous media <https://arxiv.org/abs/1907.04229>`_. SIAM Journal on Scientific Computing 42.4 (2020): B1014-B1040.
 .. [Saad03] Saad, Yousef. Iterative methods for sparse linear systems. Siam, 2003.
 .. [SaTu08] Sala, Marzio, and Raymond S. Tuminaro. `A new Petrov-Galerkin smoothed aggregation preconditioner for nonsymmetric linear systems <https://doi.org/10.1137/060659545>`_. SIAM Journal on Scientific Computing 31.1 (2008): 143-166.

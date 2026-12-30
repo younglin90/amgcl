@@ -61,7 +61,7 @@ template <
     class Backend,
     class Coarsening,
     class Relaxation,
-    class DirectSolver = direct::skyline_lu<typename Backend::value_type>,
+    class DirectSolver = direct::skyline_lu<typename Backend::value_type, typename backend::rhs_of<Backend>::type>,
     class Repartition = partition::merge<Backend>
     >
 class amg {

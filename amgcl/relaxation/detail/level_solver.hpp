@@ -127,7 +127,9 @@ class level_tasks {
 /**
  * A is strictly triangular.
  */
-template <class Value, class Index, bool lower>
+/// Rhs is the type of the elements of a vector.
+template <class Value, class Index, bool lower,
+         class Rhs = typename math::rhs_of<Value>::type>
 class level_solver {
     public:
         template <class Matrix, class Vector>
@@ -144,9 +146,9 @@ class level_solver {
         size_t bytes() const { return tasks.bytes(); }
 
     private:
-        static const int max_lanes = simd_lanes<Value>::value;
+        static const int max_lanes = simd_lanes<Rhs>::value;
 
-        typedef typename math::rhs_of<Value>::type rhs_type;
+        typedef Rhs rhs_type;
         typedef interleaved_rows<Index, max_lanes> row_storage;
         typedef typename row_storage::group        group;
 

@@ -59,7 +59,7 @@ namespace detail {
  * In the first sweep x_j + w_j is the updated value of x_j, so this takes a
  * single pass over the matrix and another one over its upper triangle.
  */
-template <class Value, class Index>
+template <class Value, class Index, class Rhs = typename math::rhs_of<Value>::type>
 class ilu0_sweep {
     public:
         typedef typename math::scalar_of<Value>::type scalar_type;
@@ -110,7 +110,7 @@ class ilu0_sweep {
         size_t bytes() const { return tasks.bytes(); }
 
     private:
-        static const int max_lanes = simd_lanes<Value>::value;
+        static const int max_lanes = simd_lanes<Rhs>::value;
 
         typedef interleaved_rows<Index, max_lanes> row_storage;
         typedef typename row_storage::group        group;
