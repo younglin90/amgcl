@@ -369,6 +369,91 @@ BOOST_AUTO_TEST_CASE( changing_pattern )
     BOOST_CHECK_EQUAL(actions[7], action::rebuild);
 }
 
+// The solution is smooth in time, and the matrix changes slowly.
+template <class PBackend, class SBackend>
+void check_guess(bool sorted) {
+    typedef amgcl::make_solver<
+        amgcl::amg<PBackend, amgcl::coarsening::smoothed_aggregation, amgcl::relaxation::spai0>,
+        amgcl::solver::bicgstab<SBackend>
+        > Solver;
+    typedef amgcl::adaptive_solver<Solver> Adaptive;
+
+    size_t total[2] = {0, 0};
+    std::vector<int> actions[2];
+    for(unsigned M : {0u, 3u}) {
+        typename Adaptive::params prm;
+        BOOST_CHECK_EQUAL(prm.guess.M, 0);
+        prm.solver.precond.allow_rebuild = true;
+        prm.solver.precond.coarse_enough = 100;
+        prm.setup_cost   = 5;
+        prm.rebuild_cost = 2;
+        prm.schedule.max_reuse = 3;
+        prm.guess.M = M;
+        Adaptive S(prm);
+
+        for(int step = 0; step < 12; ++step) {
+            std::vector<ptrdiff_t> ptr, col;
+            std::vector<double> val;
+            const ptrdiff_t n = convection_diffusion(12, 1.0 + 0.01 * step, true, ptr, col, val);
+            const auto A = std::tie(n, ptr, col, val);
+            if (!sorted) {
+                for(ptrdiff_t i = 0; i < n; ++i) {
+                    std::reverse(col.begin() + ptr[i], col.begin() + ptr[i+1]);
+                    std::reverse(val.begin() + ptr[i], val.begin() + ptr[i+1]);
+                }
+            }
+
+            std::vector<double> f(n), x(n, 0.0);
+            for(ptrdiff_t i = 0; i < n; ++i) f[i] = 1 + std::sin(0.01 * i + 0.05 * step);
+
+            total[M > 0] += std::get<0>(S(A, f, x));
+            BOOST_CHECK_SMALL(residual(A, f, x), 1e-7);
+            BOOST_CHECK_EQUAL(S.last().guess, std::min<unsigned>(M, step));
+            actions[M > 0].push_back(S.last().action);
+        }
+
+        BOOST_CHECK_GT(std::count(actions[M > 0].begin(), actions[M > 0].end(), action::rebuild), 0);
+        BOOST_CHECK_GT(std::count(actions[M > 0].begin(), actions[M > 0].end(), action::reuse), 0);
+
+        // The history is dropped together with the preconditioner, and when the size changes.
+        for(int m : {12, 12, 14}) {
+            if (m == 12) S.reset();
+            std::vector<ptrdiff_t> ptr, col;
+            std::vector<double> val;
+            const ptrdiff_t n = convection_diffusion(m, 1.0, true, ptr, col, val);
+            std::vector<double> f(n, 1.0), x(n, 0.0);
+            S(std::tie(n, ptr, col, val), f, x);
+            BOOST_CHECK_SMALL(residual(std::tie(n, ptr, col, val), f, x), 1e-7);
+            BOOST_CHECK_EQUAL(S.last().guess, 0);
+            BOOST_CHECK_EQUAL(S.last().action, action::setup);
+        }
+    }
+    BOOST_TEST_MESSAGE("iterations: " << total[0] << ", with the initial guess: " << total[1]);
+    BOOST_CHECK_LT(total[1], 0.8 * total[0]);
+}
+
+BOOST_AUTO_TEST_CASE( guess )
+{
+    for(bool sorted : {true, false}) {
+        check_guess<Backend, Backend>(sorted);
+        check_guess<Single,  Backend>(sorted);
+        check_guess<amgcl::backend::builtin_sell<double>,     amgcl::backend::builtin_sell<double>>(sorted);
+        check_guess<amgcl::backend::builtin_sell_bf16<float>, amgcl::backend::builtin_sell<double>>(sorted);
+    }
+
+    boost::property_tree::ptree p;
+    BOOST_CHECK_EQUAL(amgcl::adaptive_solver<AMGSolver>::params(p).guess.M, 0);
+    p.put("guess.M", 4);
+    p.put("guess.symmetric", true);
+    const amgcl::adaptive_solver<AMGSolver>::params prm(p);
+    BOOST_CHECK_EQUAL(prm.guess.M, 4);
+    BOOST_CHECK(prm.guess.symmetric);
+
+    boost::property_tree::ptree q;
+    prm.get(q, "");
+    BOOST_CHECK_EQUAL(q.get<unsigned>("guess.M"), 4);
+}
+
 BOOST_AUTO_TEST_CASE( other_solvers )
 {
     // Different formats and precisions of the preconditioner and of the solver

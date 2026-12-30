@@ -36,6 +36,7 @@ THE SOFTWARE.
  * operations do not depend on the block size.
  */
 
+#include <algorithm>
 #include <limits>
 #include <memory>
 #include <type_traits>
@@ -78,6 +79,20 @@ void check_index_range(size_t ncols, size_t nnz) {
             "The matrix is too big for the index type of the backend, "
             "use the backend with 64bit indices"
             );
+}
+
+// Copies the indices to the host. A copy with the type conversion would need a
+// temporary vector and a kernel on the device.
+template <typename T, typename I>
+void copy_index(const thrust::device_vector<T> &x, I *y) {
+    std::vector<T> t(x.size());
+    thrust::copy(x.begin(), x.end(), t.begin());
+    std::copy(t.begin(), t.end(), y);
+}
+
+template <typename T>
+void copy_index(const thrust::device_vector<T> &x, T *y) {
+    thrust::copy(x.begin(), x.end(), y);
 }
 
 // z = alpha * A * x + beta * w, with N x N blocks in A.
@@ -257,9 +272,9 @@ struct device_csr {
     std::shared_ptr< typename builtin<real>::matrix > to_host() const {
         auto A = std::make_shared< typename builtin<real>::matrix >();
         A->set_size(nrows, ncols);
-        thrust::copy(ptr.begin(), ptr.end(), A->ptr);
+        detail::copy_index(ptr, A->ptr);
         A->set_nonzeros(nnz);
-        thrust::copy(col.begin(), col.end(), A->col);
+        detail::copy_index(col, A->col);
         thrust::copy(val.begin(), val.end(), reinterpret_cast<scalar_type*>(A->val));
         return A;
     }

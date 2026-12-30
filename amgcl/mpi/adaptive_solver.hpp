@@ -75,7 +75,16 @@ struct adaptive_system {
 
     std::shared_ptr<dmatrix> matrix(std::shared_ptr<dmatrix> A) const { return A; }
 
-    static size_t rows(const dmatrix &A) { return A.loc_rows(); }
+    template <class Matrix>
+    static size_t rows(const Matrix &A) { return backend::rows(A); }
+
+    static size_t rows(const std::shared_ptr<dmatrix> &A) { return A->loc_rows(); }
+
+    typedef mpi::inner_product inner_product;
+
+    inner_product dot() const { return inner_product(comm); }
+
+    void release() {}
 
     std::shared_ptr<Solver> create(const std::shared_ptr<dmatrix> &K,
             const typename Solver::params &prm, const backend_params &bprm) const
@@ -89,20 +98,21 @@ struct adaptive_system {
 
     // The matrix to use for the solution. The solver already has it, unless
     // the preconditioner was built from another one.
+    template <class Source>
     static std::shared_ptr<dmatrix> backend_matrix(
-            const Solver &S, const std::shared_ptr<dmatrix> &K, bool another, const backend_params &bprm)
+            const Solver &S, Source &K, bool another, const backend_params &bprm)
     {
         if (!another) if (auto A = own_matrix(S, same_matrix())) return A;
 
         // Keep the host matrix, since it may be needed for a new setup.
-        auto A = std::make_shared<dmatrix>(*K);
+        auto A = std::make_shared<dmatrix>(*K.get());
         A->move_to_backend(bprm, /*keep_src = */true);
         return A;
     }
 
     template <class Vector>
     double norm(const Vector &x) const {
-        return std::sqrt(static_cast<double>(math::norm(inner_product(comm)(x, x))));
+        return std::sqrt(static_cast<double>(math::norm(dot()(x, x))));
     }
 
     double max(double v) const { return comm.reduce(MPI_MAX, v); }

@@ -73,7 +73,7 @@ static double residual(mpi::communicator comm, const strip &A, const std::vector
 }
 
 template <class B>
-void sequence(mpi::communicator comm, const std::string &name, bool time, bool shared) {
+void sequence(mpi::communicator comm, const std::string &name, bool time, bool shared, unsigned guess = 0) {
     typedef mpi::make_solver<CPR<B>, mpi::solver::bicgstab<Backend>> Solver;
     typedef mpi::adaptive_solver<Solver> Adaptive;
 
@@ -86,6 +86,7 @@ void sequence(mpi::communicator comm, const std::string &name, bool time, bool s
         prm.rebuild_cost = 1;
         prm.schedule.max_reuse = 4;
     }
+    prm.guess.M = guess;
     Adaptive S(comm, prm);
 
     problems P(comm, 24);
@@ -106,6 +107,11 @@ void sequence(mpi::communicator comm, const std::string &name, bool time, bool s
             std::tie(iters, error) = S(A, f, x);
         }
 
+        // The solutions that almost depend on the others are not used.
+        const int used = S.last().guess, most = std::min<int>(guess, step);
+        check(comm, used <= most && (used > 0) == (most > 0), name + ": initial guess");
+        check(comm, comm.reduce(MPI_MIN, used) == comm.reduce(MPI_MAX, used), name + ": same initial guess");
+
         const int a = S.last().action;
         ++count[a];
         check(comm, comm.reduce(MPI_MIN, a) == comm.reduce(MPI_MAX, a), name + ": same decision");
@@ -124,6 +130,8 @@ int main(int argc, char *argv[]) {
     sequence<Backend>(comm, "time", true, false);
     sequence<Backend>(comm, "distributed matrix", false, true);
     sequence<Single>(comm, "mixed precision", false, false);
+    sequence<Backend>(comm, "initial guess", false, false, 3);
+    sequence<Single>(comm, "mixed precision, initial guess", false, true, 3);
     sequence<Single>(comm, "mixed precision, distributed matrix", false, true);
 
     // The pattern changes in the last of the processes only.
