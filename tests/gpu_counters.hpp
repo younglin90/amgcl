@@ -15,6 +15,9 @@ struct gpu_counters {
     long kernels, syncs, allocs, uploads, downloads, copies;
     size_t upload_bytes, download_bytes;
 
+    // Analysis phase of the cuSPARSE triangular solves and factorizations.
+    long analyses;
+
 #ifdef AMGCL_TEST_GPU_COUNTERS
     static const bool enabled = true;
 #else
@@ -37,7 +40,8 @@ struct gpu_counters {
             << ", allocations " << c.allocs
             << ", to device "   << c.uploads   << " (" << c.upload_bytes   << " B)"
             << ", to host "     << c.downloads << " (" << c.download_bytes << " B)"
-            << ", on device "   << c.copies;
+            << ", on device "   << c.copies
+            << ", analyses "    << c.analyses;
     }
 };
 
@@ -70,6 +74,33 @@ AMGCL_COUNT_CALL(__cudaLaunchKernel,
         ++gpu_counters::now().kernels)
 
 #undef AMGCL_COUNT_CALL
+
+#ifdef AMGCL_TEST_CUSPARSE_COUNTERS
+#include <cusparse_v2.h>
+
+#define AMGCL_COUNT_ANALYSIS(name, args, call)                                 \
+    extern "C" cusparseStatus_t __real_##name args;                            \
+    extern "C" cusparseStatus_t __wrap_##name args {                           \
+        ++gpu_counters::now().analyses;                                        \
+        return __real_##name call;                                             \
+    }
+
+AMGCL_COUNT_ANALYSIS(cusparseSpSV_analysis,
+        (cusparseHandle_t h, cusparseOperation_t o, const void *a,
+         cusparseConstSpMatDescr_t A, cusparseConstDnVecDescr_t x, cusparseDnVecDescr_t y,
+         cudaDataType t, cusparseSpSVAlg_t g, cusparseSpSVDescr_t d, void *b),
+        (h, o, a, A, x, y, t, g, d, b))
+AMGCL_COUNT_ANALYSIS(cusparseDcsrilu02_analysis,
+        (cusparseHandle_t h, int m, int nnz, const cusparseMatDescr_t d, const double *v,
+         const int *p, const int *c, csrilu02Info_t i, cusparseSolvePolicy_t s, void *b),
+        (h, m, nnz, d, v, p, c, i, s, b))
+AMGCL_COUNT_ANALYSIS(cusparseScsrilu02_analysis,
+        (cusparseHandle_t h, int m, int nnz, const cusparseMatDescr_t d, const float *v,
+         const int *p, const int *c, csrilu02Info_t i, cusparseSolvePolicy_t s, void *b),
+        (h, m, nnz, d, v, p, c, i, s, b))
+
+#undef AMGCL_COUNT_ANALYSIS
+#endif
 #endif
 
 #endif

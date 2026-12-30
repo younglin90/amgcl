@@ -43,6 +43,7 @@ THE SOFTWARE.
 #include <amgcl/detail/cycle.hpp>
 #include <amgcl/util.hpp>
 #include <amgcl/relaxation/detail/splitting.hpp>
+#include <amgcl/relaxation/detail/update.hpp>
 #include <amgcl/relaxation/detail/zero_guess.hpp>
 
 /// Primary namespace.
@@ -520,9 +521,11 @@ class amg {
 
                 if(relax) {
                     AMGCL_TIC("relaxation");
-                    std::shared_ptr<relax_type> old = relax;
-                    relax = setup_ops::template create_relaxation<relax_type>(*A, prm.relax, bprm);
-                    amgcl::relaxation::detail::copy_splitting(*relax, *old, bprm);
+                    if (!amgcl::relaxation::detail::update(*relax, *A, bprm)) {
+                        std::shared_ptr<relax_type> old = relax;
+                        relax = setup_ops::template create_relaxation<relax_type>(*A, prm.relax, bprm);
+                        amgcl::relaxation::detail::copy_splitting(*relax, *old, bprm);
+                    }
                     AMGCL_TOC("relaxation");
                 }
 

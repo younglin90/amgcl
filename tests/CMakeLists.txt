@@ -256,6 +256,7 @@ if (TARGET cuda_target)
     add_cuda_test(test_device_sell_cuda  test_device_sell)
     add_cuda_test(test_multicolor_cuda   test_multicolor)
     add_cuda_test(test_device_dense_cuda test_device_dense)
+    add_cuda_test(test_cuda_rebuild      test_cuda_rebuild)
 
     # Count the calls to the CUDA runtime, see gpu_counters.hpp.
     function(add_gpu_counters TEST_NAME)
@@ -273,6 +274,11 @@ if (TARGET cuda_target)
     endforeach()
     add_gpu_counters(test_multicolor_cuda)
     add_gpu_counters(test_device_dense_cuda)
+    add_gpu_counters(test_cuda_rebuild)
+    target_compile_definitions(test_cuda_rebuild PRIVATE AMGCL_TEST_CUSPARSE_COUNTERS)
+    foreach(f cusparseSpSV_analysis cusparseDcsrilu02_analysis cusparseScsrilu02_analysis)
+        target_link_libraries(test_cuda_rebuild "-Wl,--wrap=${f}")
+    endforeach()
     target_compile_definitions(test_gpu_async_cuda PRIVATE
         AMGCL_GPU_CACHE_DESCRIPTORS AMGCL_GPU_FUSED_OPS AMGCL_GPU_ASYNC_OPS)
 

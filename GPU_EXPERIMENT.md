@@ -128,6 +128,16 @@ typedef amgcl::backend::cuda<double, amgcl::solver::device_dense<double>> Backen
 Works with nonsymmetric matrices, blocks, HIP, and device_setup. The memory is
 quadratic in the number of coarse unknowns, so coarse_enough is 512 by default.
 
+## Rebuild with cuSPARSE ILU(0)
+
+The factorization and the two triangular solves of the ilu0 relaxation start
+with an analysis of the sparsity pattern. With precond.relax.reuse_analysis=true
+the results are kept, and amg::rebuild() only computes the new values, so the
+three analyses per level are skipped. The patterns are compared first, and the
+relaxation is created from scratch if these differ. Needs CUDA 12.1 or later,
+and keeps the work buffer of the factorization between the rebuilds. The
+transfer operators and the patterns of the coarse matrices are reused as before.
+
 ## CUDA MPI halo regression
 
 With CUDA and MPI enabled, configure with `-DAMGCL_TEST_MPI_CUDA=ON`
