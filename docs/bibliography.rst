@@ -21,6 +21,7 @@ Bibliography
 .. [DDFM25] D'Ambra, P., Durastante, F., Filippone, S., Massei, S., & Thomas, S. (2025). `Optimal polynomial smoothers for parallel AMG <https://arxiv.org/abs/2407.09848>`_. Numerical Algorithms.
 .. [DeSh12] Demidov, D. E., and Shevchenko, D. V. `Modification of algebraic multigrid for effective GPGPU-based solution of nonstationary hydrodynamics problems <https://doi.org/10.1016/j.jocs.2012.08.008>`_. Journal of Computational Science 3.6 (2012): 460-462.
 .. [DeRo19] Demidov, Denis, and Riccardo Rossi. `Subdomain deflation combined with local AMG: A case study using AMGCL library <https://doi.org/10.1134/S1995080220040071>`_. Lobachevskii Journal of Mathematics 41.4 (2020): 491-511.
+.. [CrCW20] Cremon, Matthias A., Nicola Castelletto, and Joshua A. White. `Multi-stage preconditioners for thermal–compositional–reactive flow in porous media <https://arxiv.org/abs/1912.04385>`_. Journal of Computational Physics 418 (2020): 109607.
 .. [Demi19] Demidov, Denis. `AMGCL: An efficient, flexible, and extensible algebraic multigrid implementation <https://doi.org/10.1134/S1995080219050056>`_. Lobachevskii Journal of Mathematics 40.5 (2019): 535-546.
 .. [DeMW20] D. Demidov, L. Mu, and B. Wang. `Accelerating linear solvers for Stokes problems with C++ metaprogramming <https://doi.org/10.1016/j.jocs.2020.101285>`_. Journal of Computational Science 49 (2021): 101285.
 .. [Demi20] Demidov, Denis. `AMGCL -- A C++ library for efficient solution of large sparse linear systems <https://doi.org/10.1016/j.simpa.2020.100037>`_. Software Impacts 6 (2020): 100037.
@@ -50,6 +51,7 @@ Bibliography
 .. [NoVa08] Notay, Yvan, and Panayot S. Vassilevski. `Recursive Krylov-based multigrid cycles <https://doi.org/10.1002/nla.542>`_. Numerical Linear Algebra with Applications 15.5 (2008): 473-487.
 .. [PaSa75] Paige, Christopher C., and Michael A. Saunders. `Solution of sparse indefinite systems of linear equations <https://doi.org/10.1137/0712047>`_. SIAM Journal on Numerical Analysis 12.4 (1975): 617-629.
 .. [PlTA26] Plana-Riu, Josep, et al. `Exploiting repeated matrix block structures for more efficient CFD on modern supercomputers <https://arxiv.org/abs/2508.06710>`_. arXiv preprint arXiv:2508.06710 (2026).
+.. [RJLW20] Roy, Thomas, et al. `A constrained pressure-temperature residual (CPTR) method for non-isothermal multiphase flow in porous media <https://arxiv.org/abs/1907.04229>`_. SIAM Journal on Scientific Computing 42.4 (2020): B1014-B1040.
 .. [Saad03] Saad, Yousef. Iterative methods for sparse linear systems. Siam, 2003.
 .. [SaTu08] Sala, Marzio, and Raymond S. Tuminaro. `A new Petrov-Galerkin smoothed aggregation preconditioner for nonsymmetric linear systems <https://doi.org/10.1137/060659545>`_. SIAM Journal on Scientific Computing 31.1 (2008): 143-166.
 .. [SiTS26] Siefert, C. M., Tuminaro, R. S., & Sunderland, D. J. (2026). `Improving smoothed aggregation AMG robustness on stretched mesh applications <https://arxiv.org/abs/2601.20119>`_. arXiv:2601.20119.
