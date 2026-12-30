@@ -211,6 +211,18 @@ void test_patterns(amgcl::mpi::communicator world, const std::string &name, ptrd
 
     check(world, name + ", product",        !same(*D, rebuilt(*D)));
     check(world, name + ", triple product", !same(*C, *D));
+
+    // The values are integer, so there are no rounding errors.
+    std::vector<double> x(P->loc_cols()), px(P->loc_rows()), apx(A->loc_rows()), y(R->loc_rows()), z(y);
+    for(size_t i = 0; i < x.size(); ++i) x[i] = 1 + (3 * (P->loc_col_shift() + i)) % 7;
+
+    for(auto &M : {A, P, R, C}) M->move_to_backend();
+
+    amgcl::backend::spmv(1.0, *P, x,   0.0, px);
+    amgcl::backend::spmv(1.0, *A, px,  0.0, apx);
+    amgcl::backend::spmv(1.0, *R, apx, 0.0, y);
+    amgcl::backend::spmv(1.0, *C, x,   0.0, z);
+    check(world, name + ", product values", y != z);
 }
 
 int main(int argc, char *argv[]) {
