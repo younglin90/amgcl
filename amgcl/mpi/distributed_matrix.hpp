@@ -39,6 +39,7 @@ THE SOFTWARE.
 
 #include <amgcl/backend/builtin.hpp>
 #include <amgcl/util.hpp>
+#include <amgcl/relaxation/detail/l1_diagonal.hpp>
 #include <amgcl/mpi/util.hpp>
 #include <amgcl/mpi/detail/column_index.hpp>
 #ifdef AMGCL_MPI_SHARED_HALO
@@ -1731,6 +1732,40 @@ template <class Backend>
 std::shared_ptr< numa_vector<typename Backend::value_type> >
 diagonal(const mpi::distributed_matrix<Backend> &A, bool invert = false) {
     return diagonal(*A.local(), invert);
+}
+
+// Inverted diagonal of the l1-Jacobi method, see relaxation::l1_diagonal
+template <class Backend>
+std::shared_ptr< numa_vector<typename Backend::value_type> >
+l1_diagonal(const mpi::distributed_matrix<Backend> &A) {
+    typedef typename Backend::value_type               value_type;
+    typedef typename math::scalar_of<value_type>::type scalar_type;
+
+    const auto &A_loc = *A.local();
+    const auto &A_rem = *A.remote();
+    const ptrdiff_t n = A_loc.nrows;
+
+    auto m = std::make_shared< numa_vector<value_type> >(n, false);
+
+#pragma omp parallel for
+    for(ptrdiff_t i = 0; i < n; ++i) {
+        value_type  dia = math::zero<value_type>();
+        scalar_type sum = math::zero<scalar_type>();
+
+        for(ptrdiff_t j = A_loc.ptr[i], e = A_loc.ptr[i+1]; j < e; ++j) {
+            if (A_loc.col[j] == i)
+                dia += A_loc.val[j];
+            else
+                sum += math::norm(A_loc.val[j]);
+        }
+
+        for(ptrdiff_t j = A_rem.ptr[i], e = A_rem.ptr[i+1]; j < e; ++j)
+            sum += math::norm(A_rem.val[j]);
+
+        (*m)[i] = math::inverse(relaxation::detail::l1_value(dia, sum));
+    }
+
+    return m;
 }
 
 // Estimate spectral radius of the matrix.

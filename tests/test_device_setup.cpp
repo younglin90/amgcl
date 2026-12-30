@@ -392,6 +392,15 @@ BOOST_AUTO_TEST_CASE(solvers)
     check<device_solver<D, aggregation,          spai0>,         dvec>(p, A, bprm);
     check<device_solver<D, smoothed_aggregation, damped_jacobi>, dvec>(p, A, bprm);
     check<device_solver<D, smoothed_aggregation, chebyshev>,     dvec>(p, A, bprm);
+    {
+        typedef device_solver<D, smoothed_aggregation, chebyshev> S;
+        S::params prm;
+        prm.precond.relax.degree  = 2;
+        prm.precond.relax.kind    = 4;
+        prm.precond.relax.optimal = true;
+        prm.precond.relax.l1      = true;
+        BOOST_CHECK_LE((check<S, dvec>(p, A, bprm, prm)), n);
+    }
 
     // These are partially constructed on the host.
     check<device_solver<D, smoothed_aggregation, ilu0>, dvec>(p, A, bprm);
@@ -424,6 +433,14 @@ BOOST_AUTO_TEST_CASE(block_solvers)
 
     close(n, check<device_solver<F, smoothed_aggregation, spai0>, dvec>(p, A, bprm));
     check<device_solver<D, smoothed_aggregation, damped_jacobi>, dvec>(p, A, bprm);
+    {
+        typedef device_solver<D, smoothed_aggregation, chebyshev> S;
+        S::params prm;
+        prm.precond.relax.degree  = 2;
+        prm.precond.relax.optimal = true;
+        prm.precond.relax.l1      = true;
+        check<S, dvec>(p, A, bprm, prm);
+    }
 }
 
 BOOST_AUTO_TEST_CASE(input_formats)

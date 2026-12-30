@@ -25,6 +25,20 @@ BOOST_AUTO_TEST_CASE(scalar)
     close(ref, check<cg_solver<G, G, relaxation::spai0>, dvec>(p, A, G::params(h.h)));
     check<cg_solver<G, G, relaxation::damped_jacobi>, dvec>(p, A, G::params(h.h));
     check<cg_solver<G, G, relaxation::chebyshev>, dvec>(p, A, G::params(h.h));
+
+    // Optimal coefficients with the l1 scaling.
+    typedef cg_solver<H, H, relaxation::chebyshev> SH;
+    typedef cg_solver<G, G, relaxation::chebyshev> SG;
+    for(int kind : {1, 4}) {
+        SH::params hp;
+        SG::params gp;
+        hp.precond.relax.degree  = gp.precond.relax.degree  = 2;
+        hp.precond.relax.kind    = gp.precond.relax.kind    = kind;
+        hp.precond.relax.optimal = gp.precond.relax.optimal = true;
+        hp.precond.relax.l1      = gp.precond.relax.l1      = true;
+        close(  check<SH, std::vector<double>>(p, A, H::params(), hp),
+                check<SG, dvec>(p, A, G::params(h.h), gp));
+    }
 }
 
 BOOST_AUTO_TEST_CASE(mixed_precision)

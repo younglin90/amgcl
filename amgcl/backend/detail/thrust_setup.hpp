@@ -497,6 +497,27 @@ struct spai0_kernel {
     }
 };
 
+template <typename C, typename P, typename V, typename T>
+struct l1_diagonal_kernel {
+    const P *ptr;
+    const C *col;
+    const V *val;
+    V       *dia;
+
+    __host__ __device__ void operator()(ptrdiff_t i) const {
+        V d = V::zero();
+        T s = T();
+        for(P j = ptr[i]; j < ptr[i+1]; ++j) {
+            if (col[j] == i) d += val[j]; else s += val[j].norm();
+        }
+        if (d.is_zero() && s == T())
+            d = V::constant_diagonal(1);
+        else
+            d += V::constant_diagonal(d.trace() < T() ? -s : s);
+        dia[i] = d.inverse();
+    }
+};
+
 template <bool scale, typename C, typename P, typename V, typename T>
 struct gershgorin_kernel {
     const P *ptr;
@@ -1138,6 +1159,25 @@ spai0_diagonal(const device_csr<V, C, P> &A) {
     auto dia = diag::create(A.nrows);
 
     detail::spai0_kernel<C, P, value, scalar> k = {
+        a.ptr, a.col, a.val, reinterpret_cast<value*>(diag::data(*dia))
+    };
+    detail::for_each_index(A.nrows, k);
+
+    return dia;
+}
+
+/// Inverted diagonal of the l1-Jacobi method, see relaxation::l1_diagonal.
+template <typename V, typename C, typename P>
+std::shared_ptr<typename detail::device_diagonal<V>::type>
+l1_diagonal(const device_csr<V, C, P> &A) {
+    typedef typename detail::csr_view<V, C, P>::value  value;
+    typedef typename detail::csr_view<V, C, P>::scalar scalar;
+    typedef detail::device_diagonal<V> diag;
+
+    detail::csr_view<V, C, P> a(A);
+    auto dia = diag::create(A.nrows);
+
+    detail::l1_diagonal_kernel<C, P, value, scalar> k = {
         a.ptr, a.col, a.val, reinterpret_cast<value*>(diag::data(*dia))
     };
     detail::for_each_index(A.nrows, k);
