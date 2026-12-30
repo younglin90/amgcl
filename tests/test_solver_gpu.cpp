@@ -26,6 +26,9 @@ BOOST_AUTO_TEST_CASE(scalar)
     check<cg_solver<G, G, relaxation::damped_jacobi>, dvec>(p, A, G::params(h.h));
     check<cg_solver<G, G, relaxation::chebyshev>, dvec>(p, A, G::params(h.h));
 
+    close(  check<cg_solver<H, H, relaxation::fsai>, std::vector<double>>(p, A, H::params()),
+            check<cg_solver<G, G, relaxation::fsai>, dvec>(p, A, G::params(h.h)));
+
     // Optimal coefficients with the l1 scaling.
     typedef cg_solver<H, H, relaxation::chebyshev> SH;
     typedef cg_solver<G, G, relaxation::chebyshev> SG;

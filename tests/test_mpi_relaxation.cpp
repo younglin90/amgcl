@@ -136,11 +136,27 @@ void test_chebyshev(amgcl::mpi::communicator comm) {
     }
 }
 
+void test_fsai(amgcl::mpi::communicator comm) {
+    for(double peclet : {0.0, 10.0, 1e4}) {
+        problem p(comm, 16, peclet);
+        for(unsigned max_row : {0, 2, 10}) {
+            ptree prm;
+            prm.put("type",    "fsai");
+            prm.put("max_row", max_row);
+            same_as_serial(p, prm);
+        }
+        ptree prm;
+        prm.put("type", "fsai");
+        CHECK(solve(p, prm, peclet > 0 ? "bicgstab" : "cg") <= 20);
+    }
+}
+
 int main(int argc, char *argv[]) {
     amgcl::mpi::init mpi(&argc, &argv);
     amgcl::mpi::communicator comm(MPI_COMM_WORLD);
 
     test_chebyshev(comm);
+    test_fsai(comm);
 
     MPI_Allreduce(MPI_IN_PLACE, &errors, 1, MPI_INT, MPI_SUM, comm);
     if (comm.rank == 0) std::cout << (errors ? "FAILED" : "OK") << std::endl;
