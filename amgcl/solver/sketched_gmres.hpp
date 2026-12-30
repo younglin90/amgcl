@@ -71,7 +71,7 @@ template <class Vector, class rhs_type, class Enable = void>
 struct count_sketch {
     static const bool supported = false;
 
-    typedef typename flat_value<rhs_type>::type scalar;
+    typedef typename math::inner_product_impl<rhs_type>::return_type scalar;
 
     count_sketch(size_t, unsigned, int) {}
 
@@ -89,9 +89,11 @@ struct count_sketch<Vector, rhs_type,
 {
     static const bool supported = true;
 
-    typedef typename flat_value<rhs_type>::type scalar;
+    // The elements of the vectors are stored as arrays of scalars.
+    typedef typename math::inner_product_impl<rhs_type>::return_type scalar;
 
-    static const int width = flat_value<rhs_type>::width;
+    static const int width = sizeof(rhs_type) / sizeof(scalar);
+    static_assert(sizeof(rhs_type) == width * sizeof(scalar), "Unsupported value type");
 
     /// Vectors of size n are reduced to s rows. The seed should be unique for the process.
     count_sketch(size_t n, unsigned s, int seed) : n(n), s(s), shift(0), code(n + max_shift, false)
