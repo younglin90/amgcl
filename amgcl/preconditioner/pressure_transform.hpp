@@ -30,15 +30,13 @@ THE SOFTWARE.
  * \brief  Monolithic preconditioner for coupled pressure-velocity systems.
  */
 
-#include <algorithm>
 #include <cstdint>
-#include <cstdlib>
 #include <iostream>
 #include <memory>
-#include <string>
 #include <vector>
 
 #include <amgcl/backend/builtin.hpp>
+#include <amgcl/detail/pmask.hpp>
 #include <amgcl/detail/rebuild.hpp>
 #include <amgcl/util.hpp>
 
@@ -116,46 +114,9 @@ class pressure_transform {
 
 #ifndef AMGCL_NO_BOOST
             params(const boost::property_tree::ptree &p)
-                : AMGCL_PARAMS_IMPORT_CHILD(p, precond)
+                : AMGCL_PARAMS_IMPORT_CHILD(p, precond),
+                  pmask(detail::read_pmask(p))
             {
-                const size_t n = p.get("pmask_size", static_cast<size_t>(0));
-
-                precondition(n > 0, "Error in pressure_transform parameters: pmask_size is not set");
-
-                if (p.count("pmask_pattern")) {
-                    pmask.resize(n, 0);
-
-                    const std::string pattern = p.get("pmask_pattern", std::string());
-                    const char *c = pattern.c_str();
-                    size_t beg = 0, end = n, step = 1;
-                    switch (*c) {
-                        case '%':
-                            beg = std::strtoull(c + 1, const_cast<char**>(&c), 10);
-                            precondition(*c == ':', "Wrong value of pmask_pattern");
-                            step = std::strtoull(c + 1, 0, 10);
-                            precondition(step > 0, "Wrong value of pmask_pattern");
-                            break;
-                        case '<':
-                            end = std::min<size_t>(n, std::strtoull(c + 1, 0, 10));
-                            break;
-                        case '>':
-                            beg = std::strtoull(c + 1, 0, 10);
-                            break;
-                        default:
-                            precondition(false, "Unknown pattern in pmask_pattern");
-                    }
-                    for(size_t i = beg; i < end; i += step) pmask[i] = 1;
-                } else if (p.count("pmask")) {
-                    void *pm = 0;
-                    pm = p.get("pmask", pm);
-                    pmask.assign(static_cast<char*>(pm), static_cast<char*>(pm) + n);
-                } else {
-                    precondition(false,
-                            "Error in pressure_transform parameters: "
-                            "neither pmask_pattern, nor pmask is set"
-                            );
-                }
-
                 check_params(p, {"precond", "pmask_size"}, {"pmask", "pmask_pattern"});
             }
 
