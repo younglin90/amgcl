@@ -30,6 +30,7 @@ THE SOFTWARE.
  * \brief  Choice of the configuration for a distributed solver.
  */
 
+#include <chrono>
 #include <cmath>
 #include <memory>
 #include <vector>
@@ -45,6 +46,9 @@ namespace detail {
 
 /// Distributed memory context for amgcl::online_solver.
 struct online_context {
+    /// The clock that measures the setup and solution times.
+    typedef std::chrono::steady_clock clock;
+
     communicator comm;
 
     online_context(communicator comm) : comm(comm) {}
@@ -82,14 +86,15 @@ struct online_context {
  * The setup() method takes the local strip of the matrix with global column
  * numbers. The rest is the same as in amgcl::online_solver.
  *
- * \tparam Solver amgcl::mpi::make_solver<> or a class with the same interface.
+ * \tparam Solver  amgcl::mpi::make_solver<> or a class with the same interface.
+ * \tparam Context Provides the communication and the clock.
  */
-template <class Solver>
+template <class Solver, class Context = detail::online_context>
 class online_solver
-    : public amgcl::online_solver<Solver, detail::online_context>
+    : public amgcl::online_solver<Solver, Context>
 {
     public:
-        typedef amgcl::online_solver<Solver, detail::online_context> Base;
+        typedef amgcl::online_solver<Solver, Context> Base;
 
         typedef typename Base::config         config;
         typedef typename Base::params         params;
@@ -101,7 +106,7 @@ class online_solver
                 const params &prm = params(),
                 const backend_params &bprm = backend_params()
                 )
-            : Base(configs, prm, bprm, detail::online_context(comm))
+            : Base(configs, prm, bprm, Context(comm))
         {}
 };
 
