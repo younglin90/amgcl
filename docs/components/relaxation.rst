@@ -497,7 +497,16 @@ SPAI0
 
    .. cpp:class:: params
 
-      The SPAI-0 has no parameters
+      .. cpp:member:: scalar_type l1_limit = 0
+
+         The upper bound for the spectral radius of :math:`MA`. The smoother is
+         only convergent for a symmetric positive definite matrix when the
+         spectral radius is below two, which may not be the case for
+         hexahedral finite elements on flat cells or for 3D elasticity. With a
+         positive value the diagonal of :math:`M` is reduced in the rows where
+         :math:`|m_{ii}| \sum_j |a_{ij}|` is larger than the limit, as in the
+         :math:`l_1`-Jacobi method [BFKY11]_. The other rows are not changed.
+         Use a value slightly below two, such as 1.9. Zero disables the limit.
 
 SPAI1
 ^^^^^
