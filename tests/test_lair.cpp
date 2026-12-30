@@ -652,6 +652,132 @@ BOOST_AUTO_TEST_CASE(drop_tolerances)
     check(*Bc, *A1, 0.01, true, nullptr);
 }
 
+namespace {
+
+// Largest difference between the matrices, relative to the largest value.
+// Returns 1 when the patterns are not the same.
+template <class Matrix>
+double matrix_difference(Matrix A, Matrix B) {
+    if (A.nrows != B.nrows || A.ncols != B.ncols || A.nnz != B.nnz) return 1;
+    amgcl::backend::sort_rows(A);
+    amgcl::backend::sort_rows(B);
+    if (!std::equal(A.ptr, A.ptr + A.nrows + 1, B.ptr) || !std::equal(A.col, A.col + A.nnz, B.col)) return 1;
+
+    double norm = 0, diff = 0;
+    for(size_t j = 0; j < A.nnz; ++j) {
+        typename Matrix::value_type d = A.val[j];
+        d -= B.val[j];
+        norm = std::max<double>(norm, amgcl::math::norm(A.val[j]));
+        diff = std::max<double>(diff, amgcl::math::norm(d));
+    }
+    return diff / norm;
+}
+
+// The product and the removal of the small entries are done in one pass over the
+// rows of the coarse matrix, and A P is not computed for the interpolation from
+// a single point. The result should be the same as with the separate steps.
+template <class V>
+void single_pass(const V &one, double tol) {
+    typedef amgcl::backend::builtin<V>            Backend;
+    typedef typename Backend::matrix              Matrix;
+    typedef amgcl::coarsening::lair<Backend>      Coarsening;
+    typedef amgcl::coarsening::detail::galerkin_workspace<Matrix> Workspace;
+
+    for(bool one_point : {true, false}) for(float drop_a : {0.0f, 0.01f, 0.1f}) {
+        problem<V> p(40, 1e-2, one), q(40, 0.99e-2, one);
+        auto Tp = p.matrix(), Tq = q.matrix();
+        Matrix A(Tp), B(Tq);
+
+        typename Coarsening::params prm;
+        prm.one_point = one_point;
+        prm.drop_r = 0.05f;
+        prm.drop_a = drop_a;
+        Coarsening C(prm);
+
+        auto T = C.transfer_operators(A);
+        const Matrix &P = *std::get<0>(T), &R = *std::get<1>(T);
+
+        std::unique_ptr<int[]> c;
+        BOOST_CHECK_EQUAL(amgcl::coarsening::detail::selected_points(P, c), one_point);
+
+        auto reference = [&](const Matrix &M) {
+            auto Mc = amgcl::backend::product(R, *amgcl::backend::product(M, P));
+            return drop_a > 0 ? amgcl::coarsening::detail::lump_small(*Mc, drop_a) : Mc;
+        };
+
+        BOOST_CHECK_SMALL(matrix_difference(*C.coarse_operator(A, P, R), *reference(A)), tol);
+
+        Workspace w;
+        auto Ac = C.coarse_operator(A, P, R, w);
+        BOOST_CHECK_SMALL(matrix_difference(*Ac, *reference(A)), tol);
+        const Matrix *data = Ac.get();
+        const size_t nnz = Ac->nnz;
+        Ac.reset();
+
+        // The memory and the pattern are used again, and the row sums are right.
+        Ac = C.coarse_operator(B, P, R, w);
+        BOOST_CHECK_EQUAL(Ac.get(), data);
+        BOOST_CHECK_EQUAL(Ac->nnz, nnz);
+
+        auto full = amgcl::backend::product(R, *amgcl::backend::product(B, P));
+        typedef typename amgcl::math::rhs_of<V>::type rhs_type;
+        std::vector<rhs_type> x(P.ncols, amgcl::math::constant<rhs_type>(1)), y(P.ncols), z(P.ncols);
+        amgcl::backend::spmv(1.0, *full, x, 0.0, y);
+        amgcl::backend::spmv(1.0, *Ac,   x, 0.0, z);
+        BOOST_CHECK_SMALL(difference(y, z), 100 * tol);
+        Ac.reset();
+
+        // The matrix that is used by someone else is not changed.
+        auto A1 = C.coarse_operator(A, P, R, w), user = A1;
+        Matrix saved(*A1);
+        auto A2 = C.coarse_operator(B, P, R, w);
+        BOOST_CHECK(A1.get() != A2.get());
+        BOOST_CHECK_EQUAL(matrix_difference(saved, *A1), 0);
+        A1.reset(); A2.reset(); user.reset();
+
+        // The pattern is selected again when a removed entry becomes large.
+        for(ptrdiff_t j = 0; j < static_cast<ptrdiff_t>(B.nnz); ++j)
+            B.val[j] = static_cast<typename amgcl::math::scalar_of<V>::type>(
+                    std::pow(10.0, 2 * std::sin(1.0 * j))) * B.val[j];
+        Ac = C.coarse_operator(B, P, R, w);
+        if (Ac->nnz != nnz || !(drop_a > 0))
+            BOOST_CHECK_SMALL(matrix_difference(*Ac, *reference(B)), tol);
+    }
+}
+
+} // namespace
+
+BOOST_AUTO_TEST_CASE(single_pass_product)
+{
+    typedef amgcl::static_matrix<double, 2, 2> Block;
+    Block one = amgcl::math::identity<Block>();
+    one(0,1) = 0.2; one(1,0) = -0.1;
+
+    single_pass<double>(1.0, 1e-13);
+    single_pass<float>(1.0f, 1e-5);
+    single_pass<std::complex<double>>(std::complex<double>(1.0, 0.5), 1e-13);
+    single_pass<Block>(one, 1e-13);
+}
+
+// A P that is not a selection of the coarse points.
+BOOST_AUTO_TEST_CASE(scaled_interpolation)
+{
+    typedef amgcl::backend::builtin<double> Backend;
+    problem<double> p(20, 1e-2, 1.0);
+    auto T = p.matrix();
+    Backend::matrix A(T);
+
+    amgcl::coarsening::lair<Backend>::params prm;
+    prm.one_point = true;
+    amgcl::coarsening::lair<Backend> C(prm);
+    auto PR = C.transfer_operators(A);
+    Backend::matrix &P = *std::get<0>(PR), &R = *std::get<1>(PR);
+    for(size_t j = 0; j < P.nnz; ++j) P.val[j] = 1 + 0.5 * std::sin(1.0 * j);
+
+    BOOST_CHECK_SMALL(matrix_difference(*C.coarse_operator(A, P, R),
+                *amgcl::backend::product(R, *amgcl::backend::product(A, P))), 1e-13);
+}
+
 // Neither of the new stages depends on the number of threads.
 #ifdef _OPENMP
 BOOST_AUTO_TEST_CASE(threads)

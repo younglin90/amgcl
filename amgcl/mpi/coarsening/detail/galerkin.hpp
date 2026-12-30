@@ -37,6 +37,7 @@ THE SOFTWARE.
 #include <amgcl/backend/builtin.hpp>
 #include <amgcl/coarsening/detail/drop.hpp>
 #include <amgcl/coarsening/detail/galerkin.hpp>
+#include <amgcl/detail/spgemm_replay.hpp>
 #include <amgcl/util.hpp>
 #include <amgcl/mpi/util.hpp>
 #include <amgcl/mpi/distributed_matrix.hpp>
@@ -163,6 +164,10 @@ lump_small(const distributed_matrix<Backend> &A, float tol) {
             pattern, nonzeros);
 }
 
+// Is defined in amgcl/mpi/coarsening/detail/selection_galerkin.hpp
+template <class Backend>
+class selection_product;
+
 /// Results of the previous distributed Galerkin product.
 /**
  * Allows to skip the symbolic part of the products, and to exchange only the
@@ -184,8 +189,16 @@ class galerkin_workspace {
 
         galerkin_workspace& operator=(const galerkin_workspace&) {
             ready = false;
+            selection.reset();
+            selection_checked = false;
             return *this;
         }
+
+        /// Used instead of this class by the coarsenings that are able to.
+        std::shared_ptr< selection_product<Backend> > selection;
+
+        /// Set when it is known whether the transfer operators allow that.
+        bool selection_checked = false;
 
         /// Computes R A P.
         /**
@@ -201,9 +214,12 @@ class galerkin_workspace {
             // All processes should take the same path.
             int valid = ready && update(A);
             if (comm.reduce(MPI_MIN, valid)) {
-                valid = backend::spgemm_numeric(a, p, x);
+                save_terms = updates == 1;
+                ++updates;
+
+                valid = multiply(a, p, x, ap_terms);
                 exchange_values();
-                valid = backend::spgemm_numeric(r, ap, *c) && valid;
+                valid = multiply(r, ap, *c, c_terms) && valid;
                 valid = comm.reduce(MPI_MIN, valid);
             } else {
                 valid = 0;
@@ -250,7 +266,26 @@ class galerkin_workspace {
         partition_ptr c_row_part, c_col_part;
         ptrdiff_t c_nonzeros;
 
+        // Positions of the terms of the two products. These are saved during
+        // the second update, so that a single rebuild does not pay for that.
+        backend::spgemm_replay ap_terms, c_terms;
+        bool   save_terms = false;
+        size_t updates = 0;
+
         static const int tag_ap = 6001;
+
+        // Computes the values of C = A B. The patterns of A and B are known to
+        // be the same as before.
+        bool multiply(const build_matrix &A, const build_matrix &B, build_matrix &C, backend::spgemm_replay &terms) {
+            if (terms) return terms.replay(A, B, C, false);
+
+            // The positions should not take more memory than the matrices.
+            if (save_terms && terms.record(A, B, C,
+                        backend::bytes(A) + backend::nonzeros(C) * (sizeof(value_type) + sizeof(ptrdiff_t))))
+                return true;
+
+            return backend::spgemm_numeric(A, B, C);
+        }
 
         static void make_unique(std::vector<ptrdiff_t> &v) {
             std::sort(v.begin(), v.end());
@@ -323,6 +358,10 @@ class galerkin_workspace {
         }
 
         void init(const matrix &A, const matrix &P, const matrix &R) {
+            ap_terms.clear();
+            c_terms.clear();
+            updates = 0;
+
             const CommPattern &Ca = A.cpat();
             const CommPattern &Cr = R.cpat();
 

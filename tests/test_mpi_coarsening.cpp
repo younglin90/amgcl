@@ -225,10 +225,14 @@ static void same_as_serial(const amgcl::mpi::communicator &comm, const problem<V
     }
 
     // Same without the small entries.
-    for(float dominance : {0.0f, 0.1f}) {
+    for(float dominance : {0.0f, 0.1f}) for(bool one_point : {false, true}) for(float drop_a : {0.01f, 0.0f}) {
+        if (!one_point && !drop_a) continue;
+        const std::string name = one_point ? (drop_a ? "lair, one point, drop" : "lair, one point") : "lair, drop";
+
         typename amgcl::coarsening::lair<B>::params prm;
         prm.drop_r = 0.05f;
-        prm.drop_a = 0.01f;
+        prm.drop_a = drop_a;
+        prm.one_point = one_point;
         prm.dominance = dominance;
 
         amgcl::coarsening::lair<B> CS(prm);
@@ -239,21 +243,21 @@ static void same_as_serial(const amgcl::mpi::communicator &comm, const problem<V
 
         check(comm, CT.splitting()->size() == static_cast<size_t>(end - beg) && std::equal(
                     CT.splitting()->begin(), CT.splitting()->end(), CS.splitting()->begin() + beg),
-                "lair: C/F splitting");
+                name + ": C/F splitting");
 
         const std::vector<ptrdiff_t> rdom = comm.exclusive_sum(std::get<1>(T)->loc_rows());
-        check(comm, difference(*std::get<1>(T), *std::get<1>(S), rdom[comm.rank]) == 0, "lair, drop: R");
+        check(comm, difference(*std::get<1>(T), *std::get<1>(S), rdom[comm.rank]) == 0, name + ": R");
 
         auto A = CS.coarse_operator(G, *std::get<0>(S), *std::get<1>(S));
         check(comm, difference(
                     *CT.coarse_operator(D, *std::get<0>(T), *std::get<1>(T)), *A, rdom[comm.rank]) < 1e-12,
-                "lair, drop: coarse matrix");
+                name + ": coarse matrix");
 
         amgcl::mpi::coarsening::detail::galerkin_workspace<B> w;
         for(int pass : {1, 2})
             check(comm, difference(
                         *CT.coarse_operator(D, *std::get<0>(T), *std::get<1>(T), w), *A, rdom[comm.rank]) < 1e-12,
-                    "lair, drop: coarse matrix, pass " + std::to_string(pass));
+                    name + ": coarse matrix, pass " + std::to_string(pass));
     }
 
     // The complete cycle with the F-F-C relaxation.
