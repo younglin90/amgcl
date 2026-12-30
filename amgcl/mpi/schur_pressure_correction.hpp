@@ -41,9 +41,11 @@ THE SOFTWARE.
 #include <amgcl/util.hpp>
 #include <amgcl/backend/builtin.hpp>
 #include <amgcl/backend/detail/mixing.hpp>
+#include <amgcl/detail/split_unknowns.hpp>
 #include <amgcl/mpi/inner_product.hpp>
 #include <amgcl/mpi/distributed_matrix.hpp>
 #include <amgcl/mpi/detail/rebuild.hpp>
+#include <amgcl/mpi/detail/subtract.hpp>
 
 namespace amgcl {
 namespace mpi {
@@ -68,7 +70,6 @@ class schur_pressure_correction {
 
         typedef typename backend_type::value_type value_type;
         typedef typename math::scalar_of<value_type>::type scalar_type;
-        typedef typename backend_type::matrix     bmatrix;
         typedef typename backend_type::vector     vector;
         typedef typename backend_type::params     backend_params;
 
@@ -231,6 +232,9 @@ class schur_pressure_correction {
             const ptrdiff_t n = K->loc_rows();
             pattern = detail::pattern_hash(*K);
 
+            comm.check(prm.pmask.size() >= static_cast<size_t>(n),
+                    "schur_pressure_correction: pmask should describe all of the local rows");
+
             // Count pressure and flow variables.
             AMGCL_TIC("count pressure/flow vars");
             ptrdiff_t np, nu;
@@ -256,76 +260,8 @@ class schur_pressure_correction {
 
             tmp = backend_type::create_vector(nu, bprm);
 
-            // Scatter/Gather matrices
             AMGCL_TIC("scatter/gather");
-            auto x2u = std::make_shared<build_matrix>();
-            auto x2p = std::make_shared<build_matrix>();
-            auto u2x = std::make_shared<build_matrix>();
-            auto p2x = std::make_shared<build_matrix>();
-
-            x2u->set_size(nu, n, true);
-            x2p->set_size(np, n, true);
-            u2x->set_size(n, nu, true);
-            p2x->set_size(n, np, true);
-
-            {
-                ptrdiff_t x2u_head = 0, x2u_idx = 0;
-                ptrdiff_t x2p_head = 0, x2p_idx = 0;
-                ptrdiff_t u2x_head = 0, u2x_idx = 0;
-                ptrdiff_t p2x_head = 0, p2x_idx = 0;
-
-                for(ptrdiff_t i = 0; i < n; ++i) {
-                    if (prm.pmask[i]) {
-                        x2p->ptr[++x2p_idx] = ++x2p_head;
-                        ++p2x_head;
-                    } else {
-                        x2u->ptr[++x2u_idx] = ++x2u_head;
-                        ++u2x_head;
-                    }
-
-                    p2x->ptr[++p2x_idx] = p2x_head;
-                    u2x->ptr[++u2x_idx] = u2x_head;
-                }
-            }
-
-            x2u->set_nonzeros();
-            x2p->set_nonzeros();
-            u2x->set_nonzeros();
-            p2x->set_nonzeros();
-
-            {
-                ptrdiff_t x2u_head = 0;
-                ptrdiff_t x2p_head = 0;
-                ptrdiff_t u2x_head = 0;
-                ptrdiff_t p2x_head = 0;
-
-                for(ptrdiff_t i = 0; i < n; ++i) {
-                    ptrdiff_t j = idx[i];
-
-                    if (prm.pmask[i]) {
-                        x2p->col[x2p_head] = i;
-                        x2p->val[x2p_head] = math::identity<value_type>();
-                        ++x2p_head;
-
-                        p2x->col[p2x_head] = j;
-                        p2x->val[p2x_head] = math::identity<value_type>();
-                        ++p2x_head;
-                    } else {
-                        x2u->col[x2u_head] = i;
-                        x2u->val[x2u_head] = math::identity<value_type>();
-                        ++x2u_head;
-
-                        u2x->col[u2x_head] = j;
-                        u2x->val[u2x_head] = math::identity<value_type>();
-                        ++u2x_head;
-                    }
-                }
-            }
-
-            this->x2u = backend_type::copy_matrix(x2u, bprm);
-            this->x2p = backend_type::copy_matrix(x2p, bprm);
-            this->u2x = backend_type::copy_matrix(u2x, bprm);
-            this->p2x = backend_type::copy_matrix(p2x, bprm);
+            xup = make_shared<splitter>(prm.pmask, n, bprm);
             AMGCL_TOC("scatter/gather");
         }
 
@@ -412,11 +348,9 @@ class schur_pressure_correction {
         template <class Vec1, class Vec2>
         void apply(const Vec1 &rhs, Vec2 &&x) const {
             const auto one = math::identity<scalar_type>();
-            const auto zero = math::zero<scalar_type>();
 
             AMGCL_TIC("split variables");
-            backend::spmv(one, *x2u, rhs, zero, *rhs_u);
-            backend::spmv(one, *x2p, rhs, zero, *rhs_p);
+            xup->split(rhs, *rhs_u, *rhs_p);
             AMGCL_TOC("split variables");
 
             if (prm.type == 1) {
@@ -471,8 +405,7 @@ class schur_pressure_correction {
             }
 
             AMGCL_TIC("merge variables");
-            backend::spmv(one, *u2x, *u, zero, x);
-            backend::spmv(prm.type == 3 ? -one : one, *p2x, *p, one, x);
+            xup->merge(*u, prm.type == 3 ? -one : one, *p, x);
             AMGCL_TOC("merge variables");
         }
 
@@ -508,7 +441,8 @@ class schur_pressure_correction {
         communicator comm;
         std::uint64_t pattern;
 
-        std::shared_ptr<bmatrix>  x2p, x2u, p2x, u2x;
+        typedef typename amgcl::detail::split_unknowns<backend_type>::type splitter;
+        std::shared_ptr<splitter> xup;
         std::shared_ptr<matrix> K, Kpu, Kup, Lm;
         std::shared_ptr<vector>  rhs_u, rhs_p, u, p, tmp;
         std::shared_ptr<typename backend_type::matrix_diagonal> M, Ld;
@@ -766,14 +700,14 @@ class schur_pressure_correction {
 
                 if (prm.adjust_p == 1) {
                     auto L = schur_diagonal(*Kpu, *Kup_hat);
-                    Kpp = make_shared<matrix>(comm, subtract(*Kpp_loc, *as_matrix(*L)), Kpp_rem);
+                    Kpp = make_shared<matrix>(comm, detail::subtract(*Kpp_loc, *as_matrix(*L)), Kpp_rem);
                     Ld = backend_type::copy_vector(L, bprm);
                 } else {
                     auto S = product(*Kpu, *Kup_hat);
                     Lm = Kpp;
                     Kpp = make_shared<matrix>(comm,
-                            subtract(*Kpp_loc, *S->local()),
-                            subtract(*Kpp_rem, *S->remote()));
+                            detail::subtract(*Kpp_loc, *S->local()),
+                            detail::subtract(*Kpp_rem, *S->remote()));
                     Lm->move_to_backend(bprm);
                 }
                 AMGCL_TOC("adjust P");
@@ -855,69 +789,10 @@ class schur_pressure_correction {
             return A;
         }
 
-        // A - B, with sorted rows. Does not depend on the number of columns, so
-        // is suitable for remote blocks with global column numbers.
-        static std::shared_ptr<build_matrix> subtract(const build_matrix &A, const build_matrix &B) {
-            const ptrdiff_t n = A.nrows;
-
-            auto c = std::make_shared<build_matrix>();
-            build_matrix &C = *c;
-            C.set_size(n, A.ncols, true);
-
-            typedef std::pair<ptrdiff_t, value_type> entry;
-
-            // Combines the rows of A and B, returns the row width.
-            auto merge = [&](ptrdiff_t i, std::vector<entry> &row) -> ptrdiff_t {
-                row.clear();
-                for(ptrdiff_t j = A.ptr[i], e = A.ptr[i+1]; j < e; ++j)
-                    row.push_back(entry(A.col[j], A.val[j]));
-                for(ptrdiff_t j = B.ptr[i], e = B.ptr[i+1]; j < e; ++j)
-                    row.push_back(entry(B.col[j], -B.val[j]));
-
-                std::sort(row.begin(), row.end(), [](const entry &a, const entry &b) {
-                        return a.first < b.first;
-                        });
-
-                ptrdiff_t w = 0;
-                for(size_t j = 0; j < row.size(); ++j) {
-                    if (w && row[w-1].first == row[j].first)
-                        row[w-1].second += row[j].second;
-                    else
-                        row[w++] = row[j];
-                }
-                return w;
-            };
-
-#pragma omp parallel
-            {
-                std::vector<entry> row;
-#pragma omp for
-                for(ptrdiff_t i = 0; i < n; ++i)
-                    C.ptr[i+1] = merge(i, row);
-            }
-
-            C.set_nonzeros(C.scan_row_sizes());
-
-#pragma omp parallel
-            {
-                std::vector<entry> row;
-#pragma omp for
-                for(ptrdiff_t i = 0; i < n; ++i) {
-                    ptrdiff_t w = merge(i, row);
-                    for(ptrdiff_t j = 0, head = C.ptr[i]; j < w; ++j, ++head) {
-                        C.col[head] = row[j].first;
-                        C.val[head] = row[j].second;
-                    }
-                }
-            }
-
-            return c;
-        }
-
 #ifdef AMGCL_DEBUG
         template <typename I, typename E>
         void report(const std::string &name, const std::tuple<I, E> &c) const {
-            if (comm.rank == 0 && prm.report >= 1) {
+            if (comm.rank == 0 && prm.verbose >= 1) {
                 std::cout << name << " (" << std::get<0>(c) << ", " << std::get<1>(c) << ")\n";
             }
         }

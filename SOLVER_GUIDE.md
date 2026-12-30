@@ -606,6 +606,11 @@ solver.type=bicgstab
 takes these parameters with your matrix. The option `-m '%0:4'` marks each fourth
 unknown, starting from the first one, as the pressure.
 
+With a single precision backend, `amgcl::backend::builtin<float>`, in both of the
+nested solvers the solution takes about 10% less time. The outer solver keeps
+`builtin<double>`, and has to get the original matrix: `solve(A, rhs, x)`.
+Otherwise it uses the rounded matrix of the preconditioner.
+
 **One AMG for the velocity and the pressure.** `kind` tells the velocity
 components and the pressure apart, so that these are not mixed on the coarse
 levels.
@@ -733,6 +738,7 @@ parameters with `examples/mpi/mpi_solver.cpp`.
 | `lair` for strong convection | none |
 | Many processes, or one setup for many solutions | `precond.relax.type=fsai` instead of ILU0: the iterations hardly depend on the number of processes |
 | Diffusion | none. `aggr.parallel` is not available |
+| `mpi::schur_pressure_correction` | none, the parameters of [case 7](#7-coupled-systems) hold. `pmask` describes the local unknowns |
 | `mpi::pressure_transform` with `mpi::coarsening::unknown_based` | `precond.precond.coarsening.aggr.mis2=true`, `precond.precond.repart.min_per_proc=2000`. `pmask` and `kind` describe the local unknowns |
 | `mpi::cptr` | none. All of the unknowns of a cell should be in the same process |
 
