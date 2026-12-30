@@ -458,6 +458,81 @@ CPR (DRS)
       This is cheaper than ``rebuild()``, but the pressure part is getting out
       of date.
 
+CPTR
+----
+
+.. cpp:class:: template <class EPrecond, class SPrecond> \
+               amgcl::preconditioner::cptr
+
+   .. rubric:: Include ``<amgcl/preconditioner/cptr.hpp>``
+
+   The Constrained Pressure-Temperature Residual (CPTR) preconditioner
+   [CrCW20]_, [RJLW20]_ is an extension of the CPR for problems where the
+   pressure is not the only unknown with an elliptic nature, such as
+   non-isothermal multiphase flows with a strong heat conduction. The first
+   :math:`m` unknowns of each cell, :math:`e`, are left in the reduced system
+
+   .. math::
+
+      B_{ee} = A_{ee} - D_{es} D_{ss}^{-1} A_{se}
+
+   where :math:`s` are the remaining unknowns, and :math:`D_{es}, D_{ss}` are the
+   diagonal (cell-wise) blocks of the system matrix. The number of the elliptic
+   unknowns is set by the value type of the ``EPrecond`` backend, and
+   ``SPrecond`` is the global preconditioner with either block or scalar values:
+
+   .. code-block:: cpp
+
+      // Pressure, temperature, saturation in each of the cells:
+      typedef amgcl::backend::builtin<amgcl::static_matrix<double, 3, 3>> SBackend;
+      typedef amgcl::backend::builtin<amgcl::static_matrix<double, 2, 2>> EBackend;
+
+      typedef amgcl::make_solver<
+          amgcl::preconditioner::cptr<
+              amgcl::amg<EBackend, amgcl::coarsening::smoothed_aggregation, amgcl::relaxation::ilu0>,
+              amgcl::relaxation::as_preconditioner<SBackend, amgcl::relaxation::ilu0>
+              >,
+          amgcl::solver::bicgstab<SBackend>
+          > Solver;
+
+      Solver solve(amgcl::adapter::block_matrix<SBackend::value_type>(A));
+
+   **When to use it.** With a strong conduction the number of iterations is
+   several times smaller than that of the CPR. When the temperature is mostly
+   advected, :cpp:class:`cpr_drs` is the better choice: the reduced system is
+   hard for smoothed aggregation then, and the solution may diverge.
+   :cpp:class:`amgcl::coarsening::aggregation` in ``EPrecond`` works in both
+   cases, and needs more iterations when the conduction is strong.
+
+   The class is not available for MPI.
+
+   .. cpp:class:: params
+
+      .. cpp:member:: typename EPrecond::params eprecond
+
+         Parameters of the preconditioner for the elliptic unknowns
+
+      .. cpp:member:: typename SPrecond::params sprecond
+
+         Parameters of the global preconditioner
+
+      .. cpp:member:: int block_size
+
+         The number of unknowns in a cell. The elliptic ones go first. Only has to be
+         set when the system matrix has scalar values; the default is :math:`m + 1`
+         in this case.
+
+      .. cpp:member:: size_t active_rows = 0
+
+         When non-zero, only the first ``active_rows`` rows of the matrix belong to the
+         cells, and the rest is left to the global preconditioner.
+
+   .. cpp:function:: template <class Matrix> \
+                     void rebuild(const Matrix &K, const backend_params &bprm = backend_params())
+
+      Rebuild the preconditioner using the new values of the system matrix. See
+      :ref:`rebuild-composite`.
+
 Schur Pressure Correction
 -------------------------
 
