@@ -38,6 +38,7 @@ THE SOFTWARE.
 #include <memory>
 #include <random>
 #include <type_traits>
+#include <utility>
 
 #ifdef _OPENMP
 #  include <omp.h>
@@ -803,6 +804,32 @@ class numa_vector {
                 p[i] = beg[i];
         }
 
+        numa_vector(const numa_vector &other) : n(other.n), p(new T[n]) {
+            copy_values(other);
+        }
+
+        numa_vector(numa_vector &&other) noexcept : n(other.n), p(other.p) {
+            other.n = 0;
+            other.p = 0;
+        }
+
+        /// The memory is reused when the sizes are the same.
+        numa_vector& operator=(const numa_vector &other) {
+            if (this == &other) return *this;
+
+            if (n == other.n && p) {
+                copy_values(other);
+            } else {
+                numa_vector(other).swap(*this);
+            }
+            return *this;
+        }
+
+        numa_vector& operator=(numa_vector &&other) noexcept {
+            numa_vector(std::move(other)).swap(*this);
+            return *this;
+        }
+
         ~numa_vector() {
             delete[] p; p = 0;
         }
@@ -827,7 +854,7 @@ class numa_vector {
             return p;
         }
 
-        void swap(numa_vector &other) {
+        void swap(numa_vector &other) noexcept {
             std::swap(n, other.n);
             std::swap(p, other.p);
         }
@@ -835,6 +862,12 @@ class numa_vector {
     private:
         size_t n;
         T *p;
+
+        void copy_values(const numa_vector &other) {
+#pragma omp parallel for
+            for(ptrdiff_t i = 0; i < static_cast<ptrdiff_t>(n); ++i)
+                p[i] = other.p[i];
+        }
 };
 
 /// Diagonal of a matrix
