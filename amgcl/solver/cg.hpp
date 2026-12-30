@@ -230,8 +230,11 @@ class cg {
             detail::energy_error<scalar_type> energy;
             scalar_type x_norm = 0, error = std::numeric_limits<scalar_type>::max();
             if (prm.energy_norm) {
+                // rhs and x may have another precision.
+                backend::copy(rhs, *s);
+                backend::copy(x,   *p);
                 coef_type dot[2];
-                detail::inner_products(inner_product, dot, rhs, x, *r, x);
+                detail::inner_products(inner_product, dot, *s, *p, *r, *p);
                 x_norm = std::real(dot[0]) + std::real(dot[1]);
                 eps = prm.abstol;
             }

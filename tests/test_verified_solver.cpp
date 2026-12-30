@@ -312,4 +312,32 @@ BOOST_AUTO_TEST_CASE(energy_norm)
     BOOST_CHECK_SMALL(error, 1e-8);
 }
 
+// The vectors passed to the solver have another precision.
+BOOST_AUTO_TEST_CASE(mixed_precision)
+{
+    typedef amgcl::backend::builtin<float> Single;
+    problem p(24);
+
+    for(std::string opt : {"verify", "flexible", "energy_norm"}) {
+        ptree prm;
+        prm.put("solver.type", "cg");
+        prm.put("solver.tol", 1e-4);
+        prm.put("solver." + opt, true);
+
+        amgcl::make_solver<
+            amgcl::amg<Single, amgcl::runtime::coarsening::wrapper, amgcl::runtime::relaxation::wrapper>,
+            amgcl::runtime::solver::wrapper<Single>
+            > S(std::tie(p.n, p.ptr, p.col, p.val), prm);
+
+        std::vector<double> x(p.n, 1.0), r(p.n);
+        size_t iters; float error;
+        std::tie(iters, error) = S(p.rhs, x);
+        BOOST_CHECK_LE(error, 1e-4);
+
+        amgcl::backend::residual(p.rhs, p.matrix(), x, r);
+        BOOST_CHECK_LE(std::sqrt(amgcl::backend::inner_product(r, r) /
+                    amgcl::backend::inner_product(p.rhs, p.rhs)), 1e-3);
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()
