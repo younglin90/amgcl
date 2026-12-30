@@ -530,6 +530,20 @@ Sketched GMRES
          The number of rows in the sketch. Should be several times larger than
          ``M``. ``4 * (M + 1)`` is used when the parameter is zero.
 
+      .. cpp:member:: int s_step = 1
+
+         The number of iterations that share a global reduction. The convergence
+         is only checked after the reductions, and the basis is not as good, so
+         this may add a few iterations. It is worth trying when the reductions
+         take a large part of the time, that is, with cheap preconditioners on
+         many processes.
+
+      .. cpp:member:: scalar_type shift = 1
+
+         With ``s_step > 1``, the shift of the preconditioned matrix that is used
+         to generate the basis. Should be close to the center of its spectrum,
+         which is one for the usual preconditioners.
+
       .. cpp:member:: size_t maxiter = 100
 
          The maximum number of iterations

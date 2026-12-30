@@ -178,7 +178,8 @@ struct count_sketch<Vector, rhs_type,
  * to the one of FGMRES with the same ``M``, but
  *
  * - the cost of an iteration does not grow with the size of the basis,
- * - an iteration needs a single global reduction (of ``sketch`` numbers),
+ * - an iteration needs a single global reduction (of ``sketch`` numbers), or
+ *   ``s_step`` iterations share one,
  * - the memory for the basis is about a half of what FGMRES needs.
  *
  * Works with the backends that keep the vectors in the host memory.
@@ -214,6 +215,18 @@ class sketched_gmres {
             /// Number of rows in the sketch, 4 * (M + 1) when zero.
             unsigned sketch;
 
+            /// Number of iterations that share a global reduction.
+            /** The convergence is only checked after the reductions, and the
+             * basis is not as good, so this may add a few iterations. It is
+             * worth trying when the reductions take a large part of the time,
+             * that is, with cheap preconditioners on many processes.
+             */
+            unsigned s_step;
+
+            /// Shift of the operator for the basis with s_step > 1.
+            /** The center of the spectrum of the preconditioned matrix. */
+            scalar_type shift;
+
             /// Maximum number of iterations.
             unsigned maxiter;
 
@@ -231,7 +244,7 @@ class sketched_gmres {
             bool verbose;
 
             params()
-                : M(50), k(2), sketch(0), maxiter(100), tol(1e-8),
+                : M(50), k(2), sketch(0), s_step(1), shift(1), maxiter(100), tol(1e-8),
                   abstol(std::numeric_limits<scalar_type>::min()),
                   ns_search(false), verbose(false)
             { }
@@ -241,19 +254,23 @@ class sketched_gmres {
                 : AMGCL_PARAMS_IMPORT_VALUE(p, M),
                   AMGCL_PARAMS_IMPORT_VALUE(p, k),
                   AMGCL_PARAMS_IMPORT_VALUE(p, sketch),
+                  AMGCL_PARAMS_IMPORT_VALUE(p, s_step),
+                  AMGCL_PARAMS_IMPORT_VALUE(p, shift),
                   AMGCL_PARAMS_IMPORT_VALUE(p, maxiter),
                   AMGCL_PARAMS_IMPORT_VALUE(p, tol),
                   AMGCL_PARAMS_IMPORT_VALUE(p, abstol),
                   AMGCL_PARAMS_IMPORT_VALUE(p, ns_search),
                   AMGCL_PARAMS_IMPORT_VALUE(p, verbose)
             {
-                check_params(p, {"M", "k", "sketch", "maxiter", "tol", "abstol", "ns_search", "verbose"});
+                check_params(p, {"M", "k", "sketch", "s_step", "shift", "maxiter", "tol", "abstol", "ns_search", "verbose"});
             }
 
             void get(boost::property_tree::ptree &p, const std::string &path) const {
                 AMGCL_PARAMS_EXPORT_VALUE(p, path, M);
                 AMGCL_PARAMS_EXPORT_VALUE(p, path, k);
                 AMGCL_PARAMS_EXPORT_VALUE(p, path, sketch);
+                AMGCL_PARAMS_EXPORT_VALUE(p, path, s_step);
+                AMGCL_PARAMS_EXPORT_VALUE(p, path, shift);
                 AMGCL_PARAMS_EXPORT_VALUE(p, path, maxiter);
                 AMGCL_PARAMS_EXPORT_VALUE(p, path, tol);
                 AMGCL_PARAMS_EXPORT_VALUE(p, path, abstol);
@@ -276,7 +293,7 @@ class sketched_gmres {
         {
             precondition(supported, "sketched_gmres needs a backend with the vectors in the host memory, "
                     "and an inner product that is able to sum several values");
-            precondition(prm.M > 0 && prm.k > 0, "M and k should be positive in sketched_gmres");
+            precondition(prm.M > 0 && prm.k > 0 && prm.s_step > 0, "M, k, and s_step should be positive in sketched_gmres");
             precondition(S.size() > prm.M, "The sketch should have more rows than the basis has vectors");
 
             for(unsigned i = 0; i <= prm.k; ++i)
@@ -322,9 +339,13 @@ class sketched_gmres {
             const scalar_type eps = std::max(prm.tol * norm_rhs, prm.abstol);
             const size_t size = S.size();
 
-            // Sketches of the basis vectors, and the residual.
-            std::vector<sketch> sv(prm.k + 1);
-            sketch g;
+            // Only the last basis vectors are stored.
+            const unsigned ring = prm.k + 1;
+            std::vector<sketch> sv(ring);
+            auto basis = [&](unsigned i) -> sketch& { return sv[i % ring]; };
+
+            // Sketches of the residual, and of a block of vectors.
+            sketch g, w;
 
             // QR decomposition of the sketches of A * z.
             std::vector<sketch> Q;
@@ -332,6 +353,7 @@ class sketched_gmres {
             std::vector<coef_type> y, h;
 
             scalar_type norm_r = zero;
+            scalar_type rate = zero; // Reduction of the residual per iteration.
             size_t iter = 0;
 
             for(;; S.next()) {
@@ -346,100 +368,172 @@ class sketched_gmres {
 
                 Q.clear(); R.clear(); y.clear();
 
-                scalar_type s = norm(g);
-                if (!(s > zero)) break;
-                normalize(*v[0], g, sv[0], s);
+                scalar_type a = norm(g);
+                if (!(a > zero)) break;
+                a = 1 / a;
 
-                scalar_type r_min = zero, r_max = zero;
+                basis(0) = g;
+                for(scalar &c : basis(0)) c *= a;
+                backend::axpby(a, *v[0], zero, *v[0]);
+
+                scalar_type res = norm_r; // The estimate of the residual.
 
                 unsigned j = 0;
-                while(true) {
-                    if (z.size() <= j) z.push_back(Backend::create_vector(n, bprm));
+                for(bool done = false; !done; ) {
+                    // -- Extend the basis with a block of vectors. There is no
+                    // need in more of those than the convergence requires.
+                    unsigned nb = static_cast<unsigned>(std::min<size_t>(
+                                std::min(prm.s_step, prm.M - j), prm.maxiter - iter));
 
-                    vector &v_new = *v[(j + 1) % (prm.k + 1)];
-                    sketch &s_new = sv[(j + 1) % (prm.k + 1)];
+                    if (nb > 1 && rate > zero && rate < one) {
+                        const scalar_type left = std::ceil(std::log(eps * safety / res) / std::log(rate));
+                        if (left < nb) nb = left > one ? static_cast<unsigned>(left) : 1;
+                    }
 
-                    P.apply(*v[j % (prm.k + 1)], *z[j]);
-                    backend::spmv(one, A, *z[j], zero, v_new);
-                    project(v_new, s_new);
+                    w.resize(nb * size);
+                    for(unsigned b = 0; b < nb; ++b) {
+                        if (z.size() <= j + b) z.push_back(Backend::create_vector(n, bprm));
 
-                    ++iter;
+                        const vector &v_old = *v[(j + b)     % ring];
+                        vector       &v_new = *v[(j + b + 1) % ring];
 
-                    // -- Add a column to the least squares problem.
-                    const scalar_type norm_w = norm(s_new);
+                        P.apply(v_old, *z[j + b]);
+                        backend::spmv(one, A, *z[j + b], zero, v_new);
+                        S(v_new, &w[b * size]);
 
-                    sketch q = s_new;
-                    std::vector<coef_type> r(j + 1, math::zero<coef_type>());
-                    for(int pass = 0; pass < 2; ++pass) {
-                        for(unsigned i = 0; i < j; ++i) {
-                            const coef_type c = dot(q, Q[i]);
-                            r[i] += c;
-                            for(size_t m = 0; m < size; ++m) q[m] -= c * Q[i][m];
+                        // The norm of the vector does not matter here.
+                        if (b + 1 < nb) backend::axpby(-prm.shift, v_old, one, v_new);
+                    }
+                    detail::sum_products(inner_product, w.data(), static_cast<int>(w.size()));
+
+                    iter += nb;
+
+                    const scalar_type res_old = res;
+
+                    for(unsigned b = 0; b < nb; ++b) {
+                        const scalar *sw = &w[b * size];
+                        const scalar_type norm_w = norm(sw, size);
+
+                        // -- Add a column to the least squares problem.
+                        sketch q(sw, sw + size);
+                        std::vector<coef_type> r(j + 1, math::zero<coef_type>());
+                        for(int pass = 0; pass < 2; ++pass) {
+                            for(unsigned i = 0; i < j; ++i) {
+                                const coef_type c = dot(q.data(), Q[i].data(), size);
+                                r[i] += c;
+                                for(size_t m = 0; m < size; ++m) q[m] -= c * Q[i][m];
+                            }
+                        }
+
+                        const scalar_type norm_q = norm(q);
+
+                        // The columns are close to linearly dependent.
+                        if (!(norm_q > 10 * tiny * norm_w)) {
+                            done = true;
+                            break;
+                        }
+
+                        r[j] = norm_q;
+                        for(scalar &c : q) c *= 1 / norm_q;
+
+                        const coef_type c = dot(g.data(), q.data(), size);
+                        for(size_t m = 0; m < size; ++m) g[m] -= c * q[m];
+
+                        y.push_back(c);
+                        R.push_back(std::move(r));
+                        Q.push_back(std::move(q));
+
+                        // The minimum in the space of the sketches is less than
+                        // the norm of the residual, since the coefficients are
+                        // adjusted to the sketch itself.
+                        res = norm(g) * std::sqrt(static_cast<scalar_type>(size)
+                                / static_cast<scalar_type>(size - j - 1));
+
+                        // -- The next basis vector. The products of the
+                        // sketches replace the ones of the vectors.
+                        sketch &s_new = basis(j + 1);
+                        s_new.assign(sw, sw + size);
+
+                        if (b + 1 < nb) {
+                            const sketch &s_old = basis(j);
+                            for(size_t m = 0; m < size; ++m) s_new[m] -= prm.shift * s_old[m];
+                        }
+
+                        ++j;
+
+                        // Check for termination
+                        if (!(res > eps * safety)) {
+                            done = true;
+                            break;
                         }
                     }
 
-                    const scalar_type norm_q = norm(q);
+                    if (prm.verbose)
+                        std::cout << iter << "\t" << std::scientific << res / norm_rhs << std::endl;
 
-                    r_min = j ? std::min(r_min, norm_q) : norm_q;
-                    r_max = j ? std::max(r_max, norm_q) : norm_q;
+                    if (iter >= prm.maxiter || j >= prm.M) done = true;
+                    if (done) break;
 
-                    // The column does not add anything to the solution, or the
-                    // problem is too close to a singular one.
-                    if (!(norm_q > 10 * tiny * norm_w) || !(r_min > 10 * tiny * r_max)) break;
+                    rate = std::pow(res / res_old, one / nb);
 
-                    r[j] = norm_q;
-                    for(size_t m = 0; m < size; ++m) q[m] *= 1 / norm_q;
-
-                    const coef_type c = dot(g, q);
-                    for(size_t m = 0; m < size; ++m) g[m] -= c * q[m];
-
-                    y.push_back(c);
-                    R.push_back(std::move(r));
-                    Q.push_back(std::move(q));
-                    ++j;
-
-                    // The minimum in the space of the sketches is less than the
-                    // norm of the residual, since the coefficients are adjusted
-                    // to the sketch itself.
-                    const scalar_type inner_res = norm(g) * std::sqrt(
-                            static_cast<scalar_type>(size) / static_cast<scalar_type>(size - j));
-
-                    if (prm.verbose && iter % 5 == 0)
-                        std::cout << iter << "\t" << std::scientific << inner_res / norm_rhs << std::endl;
-
-                    // Check for termination
-                    if (iter >= prm.maxiter || j >= prm.M || !(inner_res > eps * safety))
-                        break;
-
-                    // -- The next basis vector. The products of the sketches
-                    // replace the ones of the vectors.
+                    // -- Orthogonalize the last vector of the block.
+                    sketch &s_new = basis(j);
+                    const scalar_type norm_w = norm(s_new);
                     const unsigned nk = std::min(j, prm.k);
 
-                    h.resize(nk);
-                    for(unsigned i = 0; i < nk; ++i)
-                        h[i] = dot(s_new, sv[(j - 1 - i) % (prm.k + 1)]);
+                    // The old vectors are not orthogonal to each other when
+                    // those are from the same block, so h is the solution of a
+                    // least squares problem.
+                    h.assign(nk, math::zero<coef_type>());
+                    std::vector<sketch> q(nk);
+                    std::vector<coef_type> T(nk * nk, math::zero<coef_type>());
                     for(unsigned i = 0; i < nk; ++i) {
-                        const sketch &s_old = sv[(j - 1 - i) % (prm.k + 1)];
-                        for(size_t m = 0; m < size; ++m) s_new[m] -= h[i] * s_old[m];
+                        q[i] = basis(j - 1 - i);
+                        const scalar_type d = norm(q[i]);
+                        for(int pass = 0; pass < 2; ++pass) {
+                            for(unsigned l = 0; l < i; ++l) {
+                                const coef_type c = dot(q[i].data(), q[l].data(), size);
+                                T[l * nk + i] += c;
+                                for(size_t m = 0; m < size; ++m) q[i][m] -= c * q[l][m];
+                            }
+                        }
+
+                        const scalar_type t = norm(q[i]);
+                        if (t > 10 * tiny * d) {
+                            T[i * nk + i] = t;
+                            for(scalar &c : q[i]) c *= 1 / t;
+                        } else {
+                            // Skip the vector.
+                            T[i * nk + i] = math::identity<coef_type>();
+                            q[i].assign(size, math::zero<scalar>());
+                        }
+
+                        h[i] = dot(s_new.data(), q[i].data(), size);
+                        for(size_t m = 0; m < size; ++m) s_new[m] -= h[i] * q[i][m];
+                    }
+                    for(unsigned i = nk; i --> 0; ) {
+                        h[i] /= T[i * nk + i];
+                        for(unsigned l = 0; l < i; ++l) h[l] -= T[l * nk + i] * h[i];
                     }
 
-                    s = norm(s_new);
-                    if (!(s > tiny * norm_w)) break;
-                    s = 1 / s;
+                    a = norm(s_new);
+                    if (!(a > tiny * norm_w)) break;
+                    a = 1 / a;
 
-                    for(size_t m = 0; m < size; ++m) s_new[m] *= s;
+                    for(scalar &c : s_new) c *= a;
 
-                    coef_type a = static_cast<coef_type>(s);
+                    vector &v_new = *v[j % ring];
+                    coef_type d = static_cast<coef_type>(a);
                     unsigned i = 0;
                     for(; i + 1 < nk; i += 2) {
                         backend::axpbypcz(
-                                -s * h[i],     *v[(j - 1 - i) % (prm.k + 1)],
-                                -s * h[i + 1], *v[(j - 2 - i) % (prm.k + 1)],
-                                a, v_new);
-                        a = math::identity<coef_type>();
+                                -a * h[i],     *v[(j - 1 - i) % ring],
+                                -a * h[i + 1], *v[(j - 2 - i) % ring],
+                                d, v_new);
+                        d = math::identity<coef_type>();
                     }
                     if (i < nk)
-                        backend::axpby(-s * h[i], *v[(j - 1 - i) % (prm.k + 1)], a, v_new);
+                        backend::axpby(-a * h[i], *v[(j - 1 - i) % ring], d, v_new);
                 }
 
                 if (j == 0) break;
@@ -525,22 +619,18 @@ class sketched_gmres {
             return r;
         }
 
-        static coef_type dot(const sketch &a, const sketch &b) {
+        static coef_type dot(const scalar *a, const scalar *b, size_t n) {
             coef_type s = math::zero<coef_type>();
-            for(size_t i = 0, n = a.size(); i < n; ++i) s += math::inner_product(a[i], b[i]);
+            for(size_t i = 0; i < n; ++i) s += math::inner_product(a[i], b[i]);
             return s;
         }
 
-        static scalar_type norm(const sketch &a) {
-            return std::abs(sqrt(dot(a, a)));
+        static scalar_type norm(const scalar *a, size_t n) {
+            return std::abs(sqrt(dot(a, a, n)));
         }
 
-        // v = v / s, sv = sx / s
-        static void normalize(vector &v, const sketch &sx, sketch &sv, scalar_type s) {
-            s = 1 / s;
-            sv = sx;
-            for(auto &c : sv) c *= s;
-            backend::axpby(s, v, math::zero<scalar_type>(), v);
+        static scalar_type norm(const sketch &a) {
+            return norm(a.data(), a.size());
         }
 };
 

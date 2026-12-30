@@ -694,6 +694,7 @@ parameters with `examples/mpi/mpi_solver.cpp`.
 | ILU0 for convection, two or more processes | `precond.coarsening.aggr.mis2=true` |
 | `lair` for strong convection | none |
 | Many processes, or one setup for many solutions | `precond.relax.type=fsai` instead of ILU0: the iterations hardly depend on the number of processes |
+| Global reductions take a large part of the time on many processes | `solver.type=sketched_gmres`, `solver.s_step=5`: one reduction per five iterations. The gain was only seen in a simulation of 64 processes |
 | Diffusion | none. `aggr.parallel` is not available |
 
 ### 9. GPU

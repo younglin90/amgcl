@@ -655,6 +655,7 @@ void setup(Solver::params &prm) {
 | 강한 대류의 `lair` | 없음 |
 | 프로세스가 많거나, 셋업 한 번으로 여러 번 풀기 | ILU0 대신 `precond.relax.type=fsai`. 반복 횟수가 프로세스 수에 거의 영향받지 않음 |
 | 확산 | 없음. `aggr.parallel`은 쓸 수 없음 |
+| 프로세스가 아주 많아 전역 축약이 시간의 큰 부분을 차지 | `solver.type=sketched_gmres`, `solver.s_step=5`. 반복 다섯 번에 축약 한 번. 64프로세스 모사에서만 이득을 확인 |
 
 ### 9. GPU
 

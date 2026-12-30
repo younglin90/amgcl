@@ -80,7 +80,7 @@ std::tuple<size_t, double, double> solve(const S &s, const Vector &f, Vector &x)
 }
 
 template <class Backend, template <class> class Relax>
-void compare(ptrdiff_t m, double conv, double tol, unsigned M, size_t maxiter = 500) {
+void compare(ptrdiff_t m, double conv, double tol, unsigned M, unsigned s_step = 1, size_t maxiter = 500) {
     typedef amgcl::relaxation::as_preconditioner<Backend, Relax> Precond;
     typedef amgcl::make_solver<Precond, sl::fgmres<Backend> >         F;
     typedef amgcl::make_solver<Precond, sl::sketched_gmres<Backend> > S;
@@ -89,6 +89,7 @@ void compare(ptrdiff_t m, double conv, double tol, unsigned M, size_t maxiter = 
 
     typename F::params fp; fp.solver.M = M; fp.solver.tol = tol; fp.solver.maxiter = maxiter;
     typename S::params sp; sp.solver.M = M; sp.solver.tol = tol; sp.solver.maxiter = maxiter;
+    sp.solver.s_step = s_step;
 
     F f(p.matrix(), fp);
     S s(p.matrix(), sp);
@@ -106,7 +107,7 @@ void compare(ptrdiff_t m, double conv, double tol, unsigned M, size_t maxiter = 
 
     BOOST_CHECK_LE(e1, tol);
     BOOST_CHECK_LE(t1, 1.01 * tol + 1e-14);
-    BOOST_CHECK_LE(i1, i0 + i0 / 5 + 5);
+    BOOST_CHECK_LE(i1, i0 + i0 / 5 + 5 * s_step);
 }
 
 BOOST_AUTO_TEST_SUITE(sketched_gmres)
@@ -133,6 +134,16 @@ BOOST_AUTO_TEST_CASE(same_convergence_as_fgmres)
     // Restarts.
     compare<D, spai0>(30, 0.5, 1e-8, 20);
     compare<B, spai0>(30, 0.5, 1e-8, 20);
+
+    // Several iterations per reduction.
+    for(double conv : {0.0, 0.5, 100.0}) {
+        compare<D, ilu0>(40, conv, 1e-8, 50, 5);
+        compare<S, spai0>(40, conv, 1e-8, 100, 5);
+        compare<C, ilu0>(40, conv, 1e-8, 50, 5);
+        compare<B, ilu0>(30, conv, 1e-8, 50, 5);
+    }
+    compare<D, spai0>(30, 0.5, 1e-8, 20, 7);
+
     // The tolerance is close to the precision of the numbers.
     compare<D, ilu0>(40, 0.5, 1e-13, 50);
 }
@@ -229,9 +240,10 @@ BOOST_AUTO_TEST_CASE(parameters)
     BOOST_CHECK_LE(Solver(1000, prm).bytes(), 5 * 1000 * sizeof(double) + 10000);
 
     boost::property_tree::ptree p;
-    p.put("M", 10); p.put("k", 3); p.put("sketch", 64);
+    p.put("M", 10); p.put("k", 3); p.put("sketch", 64); p.put("s_step", 5);
     Solver::params q(p);
     BOOST_CHECK_EQUAL(q.M, 10); BOOST_CHECK_EQUAL(q.k, 3); BOOST_CHECK_EQUAL(q.sketch, 64);
+    BOOST_CHECK_EQUAL(q.s_step, 5);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
