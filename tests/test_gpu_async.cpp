@@ -66,8 +66,10 @@ void run(const char *name, const problem<1> &p) {
         BOOST_TEST_MESSAGE(name << ", " << iters << " iterations: " << c);
 
 #ifdef AMGCL_GPU_ASYNC_ENABLED
+        // The host only waits for the transfers. Thrust may do that twice, for
+        // the kernel that prepares the result and for the copy of the result.
         BOOST_CHECK_EQUAL(c.allocs, 0);
-        BOOST_CHECK_LT(c.syncs, c.kernels / 2);
+        BOOST_CHECK_LE(c.syncs, 2 * c.downloads + c.uploads);
 #endif
     }
 }
