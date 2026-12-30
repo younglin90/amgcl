@@ -202,6 +202,64 @@ BOOST_AUTO_TEST_CASE(complex_values)
     BOOST_CHECK_LE(iters_real, iters + 1);
 }
 
+// Some of the fine points with the worst rows of A_FF become coarse.
+BOOST_AUTO_TEST_CASE(dominance)
+{
+    typedef amgcl::backend::builtin<double> Backend;
+
+    // Break the regular structure of the grid.
+    problem<double> p(60, 1e-2, 1.0);
+    for(ptrdiff_t i = 0; i < p.n; ++i)
+        for(ptrdiff_t j = p.ptr[i]; j < p.ptr[i+1]; ++j)
+            if (p.col[j] != i) p.val[j] *= 1 + 0.5 * std::sin(1.7 * j);
+
+    auto T = p.matrix();
+    amgcl::backend::crs<double> A(T);
+
+    auto ratio = [&](const std::vector<char> &cf, ptrdiff_t i) {
+        double dia = 0, off = 0;
+        for(ptrdiff_t j = p.ptr[i]; j < p.ptr[i+1]; ++j) {
+            if (p.col[j] == i) dia = p.val[j];
+            else if (cf[p.col[j]] == 'F') off += std::abs(p.val[j]);
+        }
+        return off / dia;
+    };
+
+    amgcl::coarsening::lair<Backend>::params prm;
+    amgcl::coarsening::lair<Backend> C0(prm);
+    C0.transfer_operators(A);
+    const std::vector<char> a = *C0.splitting();
+
+    prm.dominance = 0.1f;
+    amgcl::coarsening::lair<Backend> C1(prm);
+    C1.transfer_operators(A);
+    const std::vector<char> b = *C1.splitting();
+
+    ptrdiff_t fine = 0, moved = 0;
+    double least = std::numeric_limits<double>::max(), most = 0;
+    for(ptrdiff_t i = 0; i < p.n; ++i) {
+        if (a[i] == 'C') {
+            BOOST_CHECK_EQUAL(b[i], 'C');
+            continue;
+        }
+
+        ++fine;
+        if (b[i] == 'C') {
+            ++moved;
+            least = std::min(least, ratio(a, i));
+        } else {
+            most = std::max(most, ratio(a, i));
+        }
+    }
+
+    BOOST_CHECK_GT(moved, fine / 20);
+    BOOST_CHECK_LE(moved, fine / 10);
+    BOOST_CHECK_LE(most, least);
+
+    prm.dominance = 1;
+    BOOST_CHECK_THROW(amgcl::coarsening::lair<Backend> C2(prm), std::runtime_error);
+}
+
 BOOST_AUTO_TEST_CASE(runtime)
 {
     std::stringstream s("lair");
@@ -212,6 +270,7 @@ BOOST_AUTO_TEST_CASE(runtime)
     boost::property_tree::ptree prm;
     prm.put("type", t);
     prm.put("degree", 2);
+    prm.put("dominance", 0.05);
     amgcl::runtime::coarsening::wrapper<amgcl::backend::builtin<double>> C(prm);
 
     problem<double> p(20, 1e-2, 1.0);

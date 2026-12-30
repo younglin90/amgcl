@@ -220,10 +220,11 @@ static void same_as_serial(const amgcl::mpi::communicator &comm, const problem<V
     }
 
     // Same without the small entries.
-    {
+    for(float dominance : {0.0f, 0.1f}) {
         typename amgcl::coarsening::lair<B>::params prm;
         prm.drop_r = 0.05f;
         prm.drop_a = 0.01f;
+        prm.dominance = dominance;
 
         amgcl::coarsening::lair<B> CS(prm);
         amgcl::mpi::coarsening::lair<B> CT(prm);
