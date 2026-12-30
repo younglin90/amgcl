@@ -479,7 +479,8 @@ for(int step = 0; step < nsteps; ++step) {
 ```
 
 `update_matrix` changes the values of a `builtin_sell` matrix in place instead of
-making a new copy. With the other backends it makes a copy.
+making a new copy. The CUDA and HIP backends do that with
+`bprm.reuse_pattern = true`. The other backends make a copy.
 
 Do not rebuild when the matrix has not changed. After a large change, such as in
 the first steps, a new setup gives fewer iterations.
@@ -770,6 +771,7 @@ OMP_NUM_THREADS=4 OMP_PLACES=cores OMP_PROC_BIND=close mpirun --map-by slot:PE=4
 | Sequential triangular solves of ILU0 | `relaxation::multicolor_dilu`, a compile-time choice. Needs about twice the iterations of ILU0 with strong convection |
 | Transfers for the coarsest level | backend `cuda<double, solver::device_dense<double>>`. May add iterations |
 | Repeated analysis in `rebuild()` with ILU0 | `precond.relax.reuse_analysis=true`, CUDA 12.1 or later |
+| Transfers and allocations in `rebuild()` when only the values change | `bprm.reuse_pattern = true` in the parameters of the backend |
 
 The preconditioners of the coupled systems ([case 7](#7-coupled-systems)) also
 work with these backends. The splitting of the matrix stays on the host.
@@ -880,6 +882,7 @@ of `amgcl::amg` with the builtin backend.
 | `preconditioner::cptr` | CPR with two or more elliptic unknowns | [Case 7](#7-coupled-systems) |
 | `preconditioner::multilevel_ilu` | Matrices with zeros on the diagonal | [Case 7](#7-coupled-systems) |
 | `rebuild()` in `cpr`, `cpr_drs`, `cptr`, and `schur_pressure_correction` | New values in the same pattern. Set `allow_rebuild=true` for the nested AMG with MPI | [Case 6](#6-sequences-of-systems) |
+| `pressure_residual=true` in `cpr` and `cpr_drs` | Replaces the product with the system matrix by one with the pressure equations only. 4 to 16% less time per iteration with 3 or 4 unknowns in a cell, and more memory. Not available with MPI | [Case 7](#7-coupled-systems) |
 
 ### Solvers
 

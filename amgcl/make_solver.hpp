@@ -34,6 +34,7 @@ THE SOFTWARE.
 #include <type_traits>
 #include <amgcl/backend/builtin.hpp>
 #include <amgcl/util.hpp>
+#include <amgcl/solver/detail/uses_initial_guess.hpp>
 
 namespace amgcl {
 namespace detail {
@@ -71,6 +72,9 @@ class make_solver : public amgcl::detail::non_copyable {
         typedef typename backend::builtin<value_type, col_type, ptr_type>::matrix build_matrix;
 
         typedef typename math::scalar_of<value_type>::type scalar_type;
+
+        static const bool uses_initial_guess =
+            solver::detail::uses_initial_guess<IterativeSolver>::value;
 
         /** Combined parameters of the bundled preconditioner and the iterative
          * solver.
@@ -198,7 +202,7 @@ class make_solver : public amgcl::detail::non_copyable {
          */
         template <class Vec1, class Vec2>
         void apply(const Vec1 &rhs, Vec2 &&x) const {
-            backend::clear(x);
+            if (uses_initial_guess) backend::clear(x);
             S(P, rhs, x);
         }
 

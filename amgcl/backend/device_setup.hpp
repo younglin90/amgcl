@@ -284,6 +284,30 @@ struct setup_ops< device_csr<real, Col, Ptr> > {
         return std::make_shared<matrix>(A);
     }
 
+    /// Makes D equal to A, with sorted rows.
+    /**
+     * Only the values are copied when the pattern did not change since the last
+     * call and D may be overwritten.
+     */
+    template <class M>
+    static void refresh_matrix(std::shared_ptr<matrix> &D, const M &A, bool overwrite) {
+        typename builtin<real>::matrix H(A);
+        backend::sort_rows(H);
+
+        if (overwrite && D && D->update(H)) return;
+
+        D = std::make_shared<matrix>(H);
+        D->pattern = detail::ordered_pattern(H);
+    }
+
+    template <typename V, typename C, typename P>
+    static void refresh_matrix(std::shared_ptr<matrix> &D, const device_csr<V, C, P> &A, bool overwrite) {
+        if (overwrite && D && copy_values(A, *D)) return;
+
+        D = create_matrix(A);
+        sort_rows(*D);
+    }
+
     template <class Coarsening>
     static std::tuple< std::shared_ptr<matrix>, std::shared_ptr<matrix> >
     transfer_operators(Coarsening &C, const matrix &A) {

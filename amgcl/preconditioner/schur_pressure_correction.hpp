@@ -48,6 +48,8 @@ THE SOFTWARE.
 
 #include <amgcl/backend/builtin.hpp>
 #include <amgcl/backend/detail/mixing.hpp>
+#include <amgcl/solver/detail/uses_initial_guess.hpp>
+#include <amgcl/backend/detail/update.hpp>
 #include <amgcl/detail/rebuild.hpp>
 #include <amgcl/detail/split_unknowns.hpp>
 #include <amgcl/util.hpp>
@@ -230,38 +232,38 @@ class schur_pressure_correction {
 
             if (prm.type == 1) {
                 // Kuu u = rhs_u
-                backend::clear(*u);
+                clear<USolver>(*u);
                 report("U1", (*U)(*rhs_u, *u));
 
                 // rhs_p -= Kpu u
                 backend::spmv(-one, *Kpu, *u, one, *rhs_p);
 
                 // S p = rhs_p
-                backend::clear(*p);
+                clear<PSolver>(*p);
                 report("P1", (*P)(*this, *rhs_p, *p));
 
                 // rhs_u -= Kup p
                 backend::spmv(-one, *Kup, *p, one, *rhs_u);
 
                 // Kuu u = rhs_u
-                backend::clear(*u);
+                clear<USolver>(*u);
                 report("U2", (*U)(*rhs_u, *u));
             } else if (prm.type == 2) {
                 // S p = fp
-                backend::clear(*p);
+                clear<PSolver>(*p);
                 report("P", (*P)(*this, *rhs_p, *p));
 
                 // Kuu u = fu - Kup p
                 backend::spmv(-one, *Kup, *p, one, *rhs_u);
-                backend::clear(*u);
+                clear<USolver>(*u);
                 report("U", (*U)(*rhs_u, *u));
             } else if (prm.type == 3) {
                 // Kuu u = fu
-                backend::clear(*u);
+                clear<USolver>(*u);
                 report("U", (*U)(*rhs_u, *u));
 
                 // -S p = fp
-                backend::clear(*p);
+                clear<PSolver>(*p);
                 report("P", (*P)(*this, *rhs_p, *p));
             }
 
@@ -288,7 +290,7 @@ class schur_pressure_correction {
             if (prm.approx_schur) {
                 backend::vmul(one, *M, *tmp, zero, *u);
             } else {
-                backend::clear(*u);
+                clear<USolver>(*u);
                 (*U)(*tmp, *u);
             }
 
@@ -402,6 +404,12 @@ class schur_pressure_correction {
         std::shared_ptr<USolver> U;
         std::shared_ptr<PSolver> P;
 
+        // The nested solvers start with zero, but not all of them need that.
+        template <class Solver>
+        static void clear(vector &x) {
+            if (solver::detail::uses_initial_guess<Solver>::value) backend::clear(x);
+        }
+
         void init(const std::shared_ptr<build_matrix> &K, const backend_params &bprm)
         {
             precondition(prm.type >= 1 && prm.type <= 3,
@@ -444,7 +452,11 @@ class schur_pressure_correction {
         std::tuple<std::shared_ptr<build_matrix>, std::shared_ptr<build_matrix>>
         split(const std::shared_ptr<build_matrix> &K, const std::vector<ptrdiff_t> &idx, const backend_params &bprm)
         {
-            this->K = backend_type::copy_matrix(K, bprm);
+            // These reuse the memory of the previous matrices if the backend is told to.
+            using backend::detail::assign_matrix;
+            using backend::detail::assign_vector;
+
+            assign_matrix<backend_type>(this->K, K, bprm);
 
             // Extract matrix subblocks.
             auto Kuu = std::make_shared<build_matrix>();
@@ -580,9 +592,9 @@ class schur_pressure_correction {
                         }
                     }
                 }
-                Ld = backend_type::copy_vector(L, bprm);
+                assign_vector<backend_type>(Ld, L, bprm);
             } else if (prm.adjust_p == 2) {
-                Lm = backend_type::copy_matrix(Kpp, bprm);
+                assign_matrix<backend_type>(Lm, Kpp, bprm);
 
                 // Use (Kpp - Kpu * dia(Kuu)^-1 * Kup)
                 // to setup the P preconditioner.
@@ -611,11 +623,11 @@ class schur_pressure_correction {
                        -math::identity<value_type>(), *backend::product(*Kpu, Kup_hat));
             }
 
-            this->Kup = backend_type::copy_matrix(Kup, bprm);
-            this->Kpu = backend_type::copy_matrix(Kpu, bprm);
+            assign_matrix<backend_type>(this->Kup, Kup, bprm);
+            assign_matrix<backend_type>(this->Kpu, Kpu, bprm);
 
             if (prm.approx_schur)
-                M = backend_type::copy_vector(Kuu_dia, bprm);
+                assign_vector<backend_type>(M, Kuu_dia, bprm);
 
             return std::make_tuple(Kuu, Kpp);
         }

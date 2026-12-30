@@ -358,6 +358,24 @@ class hip_matrix {
             detail::csr_apply<1>(A->nrows, A->ptr, A->col, A->val, alpha, x, beta, w, z);
         }
 
+        /// Matrix data.
+        storage& data() { return *A; }
+
+        /// The values have changed, but the pattern is the same.
+        /**
+         * The analysis made by HIPSPARSE is repeated before the next product, since
+         * nothing is promised about its use with another values. The memory of
+         * the work buffer stays.
+         */
+        void values_changed() {
+            if (!ready_for_spmv) return;
+            desc.reset(
+                    detail::hip_matrix_description(A->nrows, A->ncols, A->nnz, A->ptr, A->col, A->val),
+                    backend::detail::hip_deleter()
+                    );
+            ready_for_spmv = false;
+        }
+
         size_t rows()     const { return A->nrows; }
         size_t cols()     const { return A->ncols; }
         size_t nonzeros() const { return A->nnz;   }
@@ -385,17 +403,27 @@ struct hip_params {
     /// hipSPARSE handle.
     hipsparseHandle_t hipsparse_handle;
 
+    /// Keep the device memory when only the values of a matrix have changed.
+    /**
+     * The hierarchy rebuild, and update_matrix(), then only copy the values if
+     * the nonzero pattern is still the same. The patterns are compared by their
+     * hash values.
+     */
+    bool reuse_pattern = false;
+
     hip_params(hipsparseHandle_t handle = 0) : hipsparse_handle(handle) {}
 
 #ifndef AMGCL_NO_BOOST
     hip_params(const boost::property_tree::ptree &p)
-        : AMGCL_PARAMS_IMPORT_VALUE(p, hipsparse_handle)
+        : AMGCL_PARAMS_IMPORT_VALUE(p, hipsparse_handle),
+          reuse_pattern(p.get("reuse_pattern", false))
     {
-        check_params(p, {"hipsparse_handle"});
+        check_params(p, {"hipsparse_handle", "reuse_pattern"});
     }
 
     void get(boost::property_tree::ptree &p, const std::string &path) const {
         AMGCL_PARAMS_EXPORT_VALUE(p, path, hipsparse_handle);
+        AMGCL_PARAMS_EXPORT_VALUE(p, path, reuse_pattern);
     }
 #endif
 };
@@ -452,7 +480,20 @@ struct hip {
     static std::shared_ptr<matrix>
     copy_matrix(std::shared_ptr< typename builtin<real>::matrix > A, const params &prm)
     {
-        return copy_matrix(*A, prm, std::integral_constant<bool, math::static_rows<real>::value == 1>());
+        auto M = copy_matrix(*A, prm, std::integral_constant<bool, math::static_rows<real>::value == 1>());
+        if (prm.reuse_pattern) M->data().pattern = detail::ordered_pattern(*A);
+        return M;
+    }
+
+    /// Copies the values of A to M if the matrices have the same nonzero pattern.
+    /**
+     * Needs reuse_pattern to be set, also when M was created. Returns false
+     * otherwise, and does not change M. A is either a host matrix or the matrix
+     * on the device that M refers to.
+     */
+    template <class Matrix>
+    static bool update_matrix(matrix &M, const Matrix &A, const params &prm) {
+        return prm.reuse_pattern && detail::update_device_matrix(M, A);
     }
 
     /// Create matrix that refers to the data already residing on the device.
@@ -493,6 +534,14 @@ struct hip {
     copy_vector(std::shared_ptr< numa_vector<T> > x, const params &prm)
     {
         return copy_vector(*x, prm);
+    }
+
+    /// Copies the values of x to v if the size is the same and prm.reuse_pattern is set.
+    template <class T>
+    static bool update_vector(typename detail::host_to_device<T>::type &v,
+            const numa_vector<T> &x, const params &prm)
+    {
+        return prm.reuse_pattern && detail::host_to_device<T>::update(v, x.data(), x.size());
     }
 
     /// Create vector of the specified size.

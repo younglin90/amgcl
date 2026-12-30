@@ -451,7 +451,7 @@ for(int step = 0; step < nsteps; ++step) {
 }
 ```
 
-`update_matrix`는 값만 바뀐 `builtin_sell` 행렬을 새로 복사하지 않고 그 자리에서 고칩니다. 다른 백엔드에서는 새로 복사합니다.
+`update_matrix`는 값만 바뀐 `builtin_sell` 행렬을 새로 복사하지 않고 그 자리에서 고칩니다. CUDA와 HIP 백엔드에서는 `bprm.reuse_pattern = true`일 때 그렇게 합니다. 다른 백엔드에서는 새로 복사합니다.
 
 행렬이 바뀌지 않았으면 재구성하지 마십시오. 초기 단계처럼 행렬이 크게 바뀐 뒤에는 새 셋업이 반복을 줄입니다.
 
@@ -720,6 +720,7 @@ OMP_NUM_THREADS=4 OMP_PLACES=cores OMP_PROC_BIND=close mpirun --map-by slot:PE=4
 | ILU0의 순차적인 삼각 풀이 | `relaxation::multicolor_dilu`, 컴파일 시 선택. 강한 대류에서는 ILU0보다 반복이 약 2배 |
 | 가장 거친 레벨의 전송 | 백엔드 `cuda<double, solver::device_dense<double>>`. 반복이 늘 수 있음 |
 | ILU0의 `rebuild()`에서 반복되는 분석 | `precond.relax.reuse_analysis=true`, CUDA 12.1 이상 |
+| 값만 바뀔 때 `rebuild()`의 전송과 메모리 할당 | 백엔드 매개변수에서 `bprm.reuse_pattern = true` |
 
 결합계의 전처리기([7번](#7-결합계))도 이 백엔드에서 쓸 수 있습니다. 행렬을 나누는 일은 CPU가 합니다.
 
@@ -825,6 +826,7 @@ OMP_NUM_THREADS=4 OMP_PLACES=cores OMP_PROC_BIND=close mpirun --map-by slot:PE=4
 | `preconditioner::cptr` | 타원형 미지수가 둘 이상인 CPR | [7번](#7-결합계) |
 | `preconditioner::multilevel_ilu` | 대각에 0이 있는 행렬 | [7번](#7-결합계) |
 | `cpr`, `cpr_drs`, `cptr`, `schur_pressure_correction`의 `rebuild()` | 같은 구조에 새 값 적용. MPI에서는 내부 AMG에 `allow_rebuild=true` 설정 | [6번](#6-이어지는-계산) |
+| `cpr`, `cpr_drs`의 `pressure_residual=true` | 전체 행렬 곱을 압력 식만의 곱으로 대체. 셀당 미지수 3~4개에서 반복당 시간 4~16% 감소, 메모리 증가. MPI에서는 지원하지 않음 | [7번](#7-결합계) |
 
 ### 솔버
 

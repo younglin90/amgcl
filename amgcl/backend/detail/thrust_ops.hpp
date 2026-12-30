@@ -36,13 +36,17 @@ THE SOFTWARE.
  * operations do not depend on the block size.
  */
 
+#include <algorithm>
 #include <limits>
 #include <memory>
 #include <type_traits>
 #include <vector>
 
 #include <amgcl/backend/builtin.hpp>
+#include <amgcl/backend/detail/mixing.hpp>
 #include <amgcl/backend/detail/thrust_exec.hpp>
+#include <amgcl/backend/detail/update.hpp>
+#include <amgcl/detail/split_unknowns.hpp>
 #include <amgcl/value_type/static_matrix.hpp>
 #include <amgcl/util.hpp>
 
@@ -75,6 +79,20 @@ void check_index_range(size_t ncols, size_t nnz) {
             "The matrix is too big for the index type of the backend, "
             "use the backend with 64bit indices"
             );
+}
+
+// Copies the indices to the host. A copy with the type conversion would need a
+// temporary vector and a kernel on the device.
+template <typename T, typename I>
+void copy_index(const thrust::device_vector<T> &x, I *y) {
+    std::vector<T> t(x.size());
+    thrust::copy(x.begin(), x.end(), t.begin());
+    std::copy(t.begin(), t.end(), y);
+}
+
+template <typename T>
+void copy_index(const thrust::device_vector<T> &x, T *y) {
+    thrust::copy(x.begin(), x.end(), y);
 }
 
 // z = alpha * A * x + beta * w, with N x N blocks in A.
@@ -190,6 +208,14 @@ struct device_csr {
     // The backend matrix that uses this storage (if any).
     std::weak_ptr<void> view;
 
+    // Pattern of the host matrix the data was copied from, zero if unknown.
+    // See detail::ordered_pattern().
+    std::uint64_t pattern = 0;
+
+    // Used by the kernels that overwrite the values to report a wrong pattern.
+    // Is zero between the calls.
+    thrust::device_vector<int> mismatch;
+
     device_csr() : nrows(0), ncols(0), nnz(0) {}
 
     /// Copies the data. The iterators may point to either the host or the device memory.
@@ -218,13 +244,37 @@ struct device_csr {
 
     device_csr& operator=(const device_csr&) = delete;
 
+    /// Copies the values of a host matrix with the known pattern.
+    /** Returns false if the patterns differ, or if there is nothing to compare with. */
+    template <typename C, typename P>
+    bool update(const crs<real, C, P> &A) {
+        if (!pattern || nrows != A.nrows || ncols != A.ncols || nnz != A.nnz ||
+                pattern != detail::ordered_pattern(A)) return false;
+
+        const scalar_type *v = reinterpret_cast<const scalar_type*>(A.val);
+        thrust::copy(v, v + val.size(), val.begin());
+        return true;
+    }
+
+    /// Value of the flag that was passed to the last kernel. Clears the flag.
+    bool take_mismatch() {
+        if (mismatch[0] == 0) return false;
+        mismatch.clear();
+        return true;
+    }
+
+    int* mismatch_flag() {
+        if (mismatch.empty()) mismatch.resize(1, 0);
+        return detail::raw_data(mismatch);
+    }
+
     /// Copies the matrix to the builtin backend.
     std::shared_ptr< typename builtin<real>::matrix > to_host() const {
         auto A = std::make_shared< typename builtin<real>::matrix >();
         A->set_size(nrows, ncols);
-        thrust::copy(ptr.begin(), ptr.end(), A->ptr);
+        detail::copy_index(ptr, A->ptr);
         A->set_nonzeros(nnz);
-        thrust::copy(col.begin(), col.end(), A->col);
+        detail::copy_index(col, A->col);
         thrust::copy(val.begin(), val.end(), reinterpret_cast<scalar_type*>(A->val));
         return A;
     }
@@ -269,10 +319,16 @@ class device_block_matrix {
             detail::csr_apply<block_size>(A->nrows, A->ptr, A->col, A->val, alpha, x, beta, w, z);
         }
 
+        /// Matrix data.
+        storage& data() { return *A; }
+
         size_t rows()     const { return A->nrows; }
         size_t cols()     const { return A->ncols; }
         size_t nonzeros() const { return A->nnz;   }
         size_t bytes()    const { return A->bytes(); }
+
+        /// The values have changed, but the pattern is the same.
+        void values_changed() {}
     private:
         std::shared_ptr<storage> A;
 };
@@ -301,6 +357,22 @@ struct device_block_diagonal {
 
 namespace detail {
 
+// Implementation of update_matrix() for the matrices that refer to device_csr.
+template <class Matrix, typename real, typename C, typename P>
+bool update_device_matrix(Matrix &M, const crs<real, C, P> &A) {
+    if (!M.data().update(A)) return false;
+    M.values_changed();
+    return true;
+}
+
+// The setup on the device overwrites the values in place.
+template <class Matrix, typename real, typename C, typename P>
+bool update_device_matrix(Matrix &M, const device_csr<real, C, P> &A) {
+    if (&M.data() != &A) return false;
+    M.values_changed();
+    return true;
+}
+
 // Transfers host vectors of scalars, of N x 1 blocks (stored as scalars), and
 // of N x N blocks (stored as block-diagonal matrices) to the device.
 template <typename T, class Enable = void>
@@ -311,6 +383,14 @@ struct host_to_device {
     static std::shared_ptr<type> get(const T *x, size_t n) {
         const scalar_type *p = reinterpret_cast<const scalar_type*>(x);
         return std::make_shared<type>(p, p + n * math::static_rows<T>::value);
+    }
+
+    static bool update(type &v, const T *x, size_t n) {
+        const size_t m = n * math::static_rows<T>::value;
+        if (v.size() != m) return false;
+        const scalar_type *p = reinterpret_cast<const scalar_type*>(x);
+        thrust::copy(p, p + m, v.begin());
+        return true;
     }
 };
 
@@ -323,6 +403,13 @@ struct host_to_device<T,
 
     static std::shared_ptr<type> get(const T *x, size_t n) {
         return std::make_shared<type>(x, n);
+    }
+
+    static bool update(type &v, const T *x, size_t n) {
+        if (v.size() != n) return false;
+        const typename type::scalar_type *p = reinterpret_cast<const typename type::scalar_type*>(x);
+        thrust::copy(p, p + v.val.size(), v.val.begin());
+        return true;
     }
 };
 
@@ -337,6 +424,82 @@ inline std::vector<ptrdiff_t> expand_index(const std::vector<ptrdiff_t> &I, int 
             J.push_back(i * block_size + k);
     return J;
 }
+
+// The bits of the positions in p are inverted, so these are the negative ones.
+template <typename I, typename X, typename Y>
+struct split_kernel {
+    const I *idx;
+    const X *x;
+    Y *u, *p;
+
+    __host__ __device__ void operator()(ptrdiff_t i) const {
+        const I k = idx[i];
+        if (k >= 0) u[k] = x[i]; else p[~k] = x[i];
+    }
+};
+
+template <typename I, typename X, typename Y, typename S>
+struct merge_kernel {
+    const I *idx;
+    const Y *u, *p;
+    X *x;
+    S alpha;
+
+    __host__ __device__ void operator()(ptrdiff_t i) const {
+        const I k = idx[i];
+        x[i] = k >= 0 ? static_cast<X>(u[k]) : static_cast<X>(alpha * p[~k]);
+    }
+};
+
+/// Splits a vector in a single kernel, and puts the parts together in another one.
+/** See amgcl/detail/split_unknowns.hpp */
+template <class Backend>
+class split_on_device {
+    public:
+        typedef typename math::scalar_of<typename Backend::value_type>::type scalar_type;
+        typedef typename Backend::col_type index;
+
+        split_on_device(const std::vector<char> &pmask, size_t n, const typename Backend::params&) {
+            check_index_range<index, index>(n, n);
+
+            std::vector<index> t(n);
+            index u = 0, p = 0;
+            for(size_t i = 0; i < n; ++i) t[i] = pmask[i] ? static_cast<index>(~p++) : u++;
+
+            idx = thrust::device_vector<index>(t.begin(), t.end());
+        }
+
+        template <typename X, typename Y>
+        void split(const thrust::device_vector<X> &x,
+                thrust::device_vector<Y> &u, thrust::device_vector<Y> &p) const
+        {
+            split_kernel<index, X, Y> k = {raw_data(idx), raw_data(x), raw_data(u), raw_data(p)};
+            run(k);
+        }
+
+        /// x = [u, alpha p]
+        template <typename Y, typename X>
+        void merge(const thrust::device_vector<Y> &u, scalar_type alpha,
+                const thrust::device_vector<Y> &p, thrust::device_vector<X> &x) const
+        {
+            merge_kernel<index, X, Y, scalar_type> k = {
+                raw_data(idx), raw_data(u), raw_data(p), raw_data(x), alpha};
+            run(k);
+        }
+
+        size_t bytes() const { return sizeof(index) * idx.size(); }
+
+    private:
+        thrust::device_vector<index> idx;
+
+        template <class Kernel>
+        void run(const Kernel &k) const {
+            thrust::for_each(kernel_policy(),
+                    thrust::counting_iterator<ptrdiff_t>(0),
+                    thrust::counting_iterator<ptrdiff_t>(idx.size()),
+                    k);
+        }
+};
 
 } // namespace detail
 
@@ -431,6 +594,16 @@ struct reinterpret_as_rhs_impl<MatrixValue, thrust::device_vector<T>, IsConst> {
 };
 
 } // namespace backend
+namespace detail {
+
+template <class Backend>
+struct split_unknowns<Backend,
+    typename std::enable_if<backend::detail::scalar_vectors<Backend>::value>::type>
+{
+    typedef backend::detail::split_on_device<Backend> type;
+};
+
+} // namespace detail
 } // namespace amgcl
 
 #endif

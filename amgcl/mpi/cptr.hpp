@@ -154,8 +154,8 @@ class cptr {
             backend::spmv(one, *R, rhs, zero, *re);
             AMGCL_TIC("eprecond");
             {
-                auto f = backend::reinterpret_as_rhs<value_type_e>(*re);
-                auto z = backend::reinterpret_as_rhs<value_type_e>(*xe);
+                auto &&f = backend::reinterpret_as_rhs<value_type_e>(*re);
+                auto &&z = backend::reinterpret_as_rhs<value_type_e>(*xe);
                 E->apply(f, z);
             }
             AMGCL_TOC("eprecond");

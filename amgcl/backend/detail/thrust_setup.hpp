@@ -440,6 +440,31 @@ struct numeric_product_kernel {
     }
 };
 
+// Copies the values if the patterns are the same. The flag is set otherwise.
+template <typename CA, typename PA, typename VA, typename CB, typename PB, typename VB>
+struct same_pattern_kernel {
+    int n; // Number of scalars in a value
+    const PA *a_ptr;
+    const CA *a_col;
+    const VA *a_val;
+    const PB *b_ptr;
+    const CB *b_col;
+    VB       *b_val;
+    int      *mismatch;
+
+    __host__ __device__ void operator()(ptrdiff_t i) const {
+        const ptrdiff_t beg = b_ptr[i], end = b_ptr[i+1];
+        if (static_cast<ptrdiff_t>(a_ptr[i]) != beg || static_cast<ptrdiff_t>(a_ptr[i+1]) != end) {
+            *mismatch = 1;
+            return;
+        }
+        for(ptrdiff_t j = beg; j < end; ++j) {
+            if (static_cast<ptrdiff_t>(a_col[j]) != static_cast<ptrdiff_t>(b_col[j])) { *mismatch = 1; return; }
+            for(ptrdiff_t k = j * n; k < (j + 1) * n; ++k) b_val[k] = static_cast<VB>(a_val[k]);
+        }
+    }
+};
+
 //---------------------------------------------------------------------------
 // Diagonals and spectral radius
 //---------------------------------------------------------------------------
@@ -1110,15 +1135,36 @@ bool spgemm_numeric(
     if (A.ncols != B.nrows || M.nrows != A.nrows || M.ncols != B.ncols) return false;
 
     detail::csr_view<V, C, P> a(A), b(B), m(M);
-    thrust::device_vector<int> mismatch(1, 0);
 
     detail::numeric_product_kernel<C, P, value> k = {
         a.ptr, a.col, a.val, b.ptr, b.col, b.val, m.ptr, m.col,
-        detail::mutable_values(M), detail::raw_data(mismatch)
+        detail::mutable_values(M), M.mismatch_flag()
     };
     detail::for_each_index(A.nrows, k);
 
-    return mismatch[0] == 0;
+    return !M.take_mismatch();
+}
+
+/// Copy the values of A to B if the matrices have the same sparsity pattern.
+/** Returns false otherwise, the values of B are not usable then. */
+template <typename VA, typename CA, typename PA, typename VB, typename CB, typename PB>
+bool copy_values(const device_csr<VA, CA, PA> &A, device_csr<VB, CB, PB> &B) {
+    static const int N = device_csr<VB, CB, PB>::block_size;
+    static_assert(device_csr<VA, CA, PA>::block_size == N, "The matrices should have the same block size");
+
+    if (A.nrows != B.nrows || A.ncols != B.ncols || A.nnz != B.nnz) return false;
+
+    detail::same_pattern_kernel<
+        CA, PA, typename device_csr<VA, CA, PA>::scalar_type,
+        CB, PB, typename device_csr<VB, CB, PB>::scalar_type
+        > k = {
+        N * N, detail::raw_data(A.ptr), detail::raw_data(A.col), detail::raw_data(A.val),
+        detail::raw_data(B.ptr), detail::raw_data(B.col), detail::raw_data(B.val),
+        B.mismatch_flag()
+    };
+    detail::for_each_index(B.nrows, k);
+
+    return !B.take_mismatch();
 }
 
 /// Matrix-matrix product.
@@ -1262,21 +1308,29 @@ diagonal(const device_csr<V, C, P> &A, bool invert = false) {
 }
 
 /// Diagonal approximation to the matrix inverse, see relaxation::spai0.
+/** This version overwrites the existing diagonal. */
 template <typename V, typename C, typename P>
-std::shared_ptr<typename detail::device_diagonal<V>::type>
-spai0_diagonal(const device_csr<V, C, P> &A, typename math::scalar_of<V>::type l1_limit = 0) {
+void spai0_diagonal(const device_csr<V, C, P> &A, typename detail::device_diagonal<V>::type &dia,
+        typename math::scalar_of<V>::type l1_limit)
+{
     typedef typename detail::csr_view<V, C, P>::value  value;
     typedef typename detail::csr_view<V, C, P>::scalar scalar;
     typedef detail::device_diagonal<V> diag;
 
     detail::csr_view<V, C, P> a(A);
-    auto dia = diag::create(A.nrows);
 
     detail::spai0_kernel<C, P, value, scalar> k = {
-        a.ptr, a.col, a.val, reinterpret_cast<value*>(diag::data(*dia)), scalar(l1_limit)
+        a.ptr, a.col, a.val, reinterpret_cast<value*>(diag::data(dia)), scalar(l1_limit)
     };
     detail::for_each_index(A.nrows, k);
+}
 
+/// Diagonal approximation to the matrix inverse, see relaxation::spai0.
+template <typename V, typename C, typename P>
+std::shared_ptr<typename detail::device_diagonal<V>::type>
+spai0_diagonal(const device_csr<V, C, P> &A, typename math::scalar_of<V>::type l1_limit = 0) {
+    auto dia = detail::device_diagonal<V>::create(A.nrows);
+    spai0_diagonal(A, *dia, l1_limit);
     return dia;
 }
 
@@ -1538,15 +1592,14 @@ bool lump_to_pattern(const device_csr<V, C, P> &A, float tol, device_csr<V, C, P
     if (A.nrows != B.nrows || A.ncols != B.ncols) return false;
 
     detail::csr_view<V, C, P> a(A), b(B);
-    thrust::device_vector<int> mismatch(1, 0);
 
     detail::lump_to_pattern_kernel<C, P, value, scalar> k = {
         a.ptr, a.col, a.val, b.ptr, b.col, detail::mutable_values(B),
-        detail::raw_data(mismatch), static_cast<scalar>(tol)
+        B.mismatch_flag(), static_cast<scalar>(tol)
     };
     detail::for_each_index(A.nrows, k);
 
-    return mismatch[0] == 0;
+    return !B.take_mismatch();
 }
 
 /// Matrix S = I - omega * D^-1 * A^F, see coarsening::smoothed_aggregation.

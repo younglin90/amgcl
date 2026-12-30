@@ -38,6 +38,9 @@ class make_block_solver {
             S = std::make_shared<Solver>(adapter::block_matrix<value_type>(A), prm, bprm);
         }
 
+        static const bool uses_initial_guess =
+            solver::detail::uses_initial_guess<IterativeSolver>::value;
+
         template <class Matrix, class Vec1, class Vec2>
         std::tuple<size_t, scalar_type> operator()(
                 const Matrix &A, const Vec1 &rhs, Vec2 &&x) const

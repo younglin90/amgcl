@@ -370,11 +370,19 @@ struct wrapper {
             static_cast<amgcl::relaxation::fc_jacobi<Backend>*>(handle)->set_splitting(cf, bprm);
     }
 
-    /// Only ilu0 may be updated in place, and only for some of the backends.
+    /// Only ilu0 and spai0 may be updated in place, and only for some of the backends.
     template <class Matrix>
     bool update(const Matrix &A, const backend_params &bprm) {
-        return r == ilu0 && amgcl::relaxation::detail::update(
-                *static_cast<amgcl::relaxation::ilu0<Backend>*>(handle), A, bprm);
+        switch(r) {
+            case ilu0:
+                return amgcl::relaxation::detail::update(
+                        *static_cast<amgcl::relaxation::ilu0<Backend>*>(handle), A, bprm);
+            case spai0:
+                return amgcl::relaxation::detail::update(
+                        *static_cast<amgcl::relaxation::spai0<Backend>*>(handle), A, bprm);
+            default:
+                return false;
+        }
     }
 
     void copy_splitting(const wrapper &other, const backend_params &bprm) {

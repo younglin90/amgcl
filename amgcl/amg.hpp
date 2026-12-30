@@ -38,7 +38,9 @@ THE SOFTWARE.
 
 #include <amgcl/backend/builtin.hpp>
 #include <amgcl/backend/detail/setup.hpp>
+#include <amgcl/backend/detail/update.hpp>
 #include <amgcl/solver/detail/default_inner_product.hpp>
+#include <amgcl/solver/detail/uses_initial_guess.hpp>
 #include <amgcl/coarsening/detail/galerkin.hpp>
 #include <amgcl/detail/cycle.hpp>
 #include <amgcl/util.hpp>
@@ -289,9 +291,7 @@ class amg {
                 )
         {
             precondition(prm.allow_rebuild, "allow_rebuild is not set!");
-            auto A = host.template get<setup_ops>(M, levels.front().A);
-            sort_rows(*A);
-            rebuild(A, bprm);
+            rebuild_levels(input_matrix<setup_ops>(M, bprm, 0), bprm);
         }
 
         /// Rebuild the hierarchy using the new system matrix.
@@ -304,20 +304,8 @@ class amg {
                 const backend_params &bprm = backend_params()
                 )
         {
-            precondition(prm.allow_rebuild,
-                    "allow_rebuild is not set!");
-            precondition(
-                    backend::rows(*A) == backend::rows(system_matrix()) &&
-                    backend::cols(*A) == backend::rows(*A),
-                    "Matrix dimensions differ from the original ones!"
-                    );
-
-            AMGCL_TIC("rebuild");
-            coarsening_type C(prm.coarsening);
-            for(auto &level : levels) {
-                A = level.rebuild(A, C, prm, bprm);
-            }
-            AMGCL_TOC("rebuild");
+            input.reset();
+            rebuild_levels(A, bprm);
         }
 
         /// Rebuild the hierarchy using the new system matrix.
@@ -387,6 +375,8 @@ class amg {
         size_t bytes() const {
             size_t b = 0;
             for(const auto &lvl : levels) b += lvl.bytes();
+            // The finest level often refers to the same data.
+            if (input && input.use_count() == 1) b += backend::bytes(*input);
             if (!levels.empty()) b += host.bytes(levels.front().A);
             return b;
         }
@@ -536,14 +526,14 @@ class amg {
             {
                 if (this->A) {
                     AMGCL_TIC("move to backend");
-                    if (!backend::detail::update_in_place(this->A, *A))
-                        this->A = Backend::copy_matrix(A, bprm);
+                    backend::detail::assign_matrix<Backend>(this->A, A, bprm);
                     AMGCL_TOC("move to backend");
                 }
 
                 if(relax) {
                     AMGCL_TIC("relaxation");
-                    if (!amgcl::relaxation::detail::update(*relax, *A, bprm)) {
+                    if (relax.use_count() > 1 ||
+                            !amgcl::relaxation::detail::update(*relax, *A, bprm)) {
                         std::shared_ptr<relax_type> old = relax;
                         relax = setup_ops::template create_relaxation<relax_type>(*A, prm.relax, bprm);
                         amgcl::relaxation::detail::copy_splitting(*relax, *old, bprm);
@@ -553,7 +543,9 @@ class amg {
 
                 if (solve) {
                     AMGCL_TIC("coarsest level");
-                    solve = setup_ops::template create_solver<Backend>(A, bprm);
+                    if (!backend::detail::reuse_pattern(bprm) || solve.use_count() > 1 ||
+                            !backend::detail::update_solver(*solve, *A, 0))
+                        solve = setup_ops::template create_solver<Backend>(A, bprm);
                     AMGCL_TOC("coarsest level");
                 }
 
@@ -600,6 +592,56 @@ class amg {
         typedef typename std::list<level>::const_iterator level_iterator;
 
         std::list<level> levels;
+
+        // The matrix given to rebuild(). Only kept for the setup on the device,
+        // and when the backend is told to reuse the memory.
+        std::shared_ptr<build_matrix> input;
+
+        // Creates the matrix for the finest level from the user input.
+        template <class Ops, class Matrix>
+        auto input_matrix(const Matrix &M, const backend_params &bprm, int)
+            -> decltype(Ops::refresh_matrix(std::declval<std::shared_ptr<build_matrix>&>(), M, true),
+                    std::shared_ptr<build_matrix>())
+        {
+            if (!backend::detail::reuse_pattern(bprm)) {
+                input.reset();
+                return input_matrix<Ops>(M, bprm, 0L);
+            }
+
+            // The matrix may be used by the finest level, but not by the user or
+            // by a copy of this class.
+            using backend::shared_views;
+            const bool overwrite = input && levels.front().A.use_count() == 1 &&
+                input.use_count() + shared_views(*input) <= 2;
+
+            Ops::refresh_matrix(input, M, overwrite);
+            return input;
+        }
+
+        template <class Ops, class Matrix>
+        std::shared_ptr<build_matrix> input_matrix(const Matrix &M, const backend_params&, long) {
+            auto A = host.template get<Ops>(M, levels.front().A);
+            sort_rows(*A);
+            return A;
+        }
+
+        void rebuild_levels(std::shared_ptr<build_matrix> A, const backend_params &bprm)
+        {
+            precondition(prm.allow_rebuild,
+                    "allow_rebuild is not set!");
+            precondition(
+                    backend::rows(*A) == backend::rows(system_matrix()) &&
+                    backend::cols(*A) == backend::rows(*A),
+                    "Matrix dimensions differ from the original ones!"
+                    );
+
+            AMGCL_TIC("rebuild");
+            coarsening_type C(prm.coarsening);
+            for(auto &level : levels) {
+                A = level.rebuild(A, C, prm, bprm);
+            }
+            AMGCL_TOC("rebuild");
+        }
 
         void do_init(
                 std::shared_ptr<build_matrix> A,
@@ -750,7 +792,8 @@ class amg {
 
             if (nxt == end) {
                 if (lvl->solve) {
-                    if (zero_guess) backend::clear(x);
+                    if (zero_guess && solver::detail::uses_initial_guess<typename Backend::direct_solver>::value)
+                        backend::clear(x);
 
                     AMGCL_TIC("coarse");
                     (*lvl->solve)(rhs, x);

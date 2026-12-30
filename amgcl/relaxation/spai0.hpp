@@ -32,7 +32,9 @@ THE SOFTWARE.
  */
 
 #include <memory>
+#include <utility>
 #include <amgcl/backend/builtin.hpp>
+#include <amgcl/backend/detail/update.hpp>
 #include <amgcl/util.hpp>
 
 namespace amgcl {
@@ -131,9 +133,21 @@ struct spai0 {
     /// \copydoc amgcl::relaxation::damped_jacobi::damped_jacobi
     template <class Matrix>
     spai0( const Matrix &A, const params &prm, const typename Backend::params &backend_prm)
-        : prm(prm)
+        : prm(prm), n(backend::rows(A))
     {
         M = Backend::copy_vector(spai0_diagonal(A, prm.l1_limit), backend_prm);
+    }
+
+    /// Computes the diagonal for a matrix of the same size in place.
+    /**
+     * Returns false if this was not asked for (see reuse_pattern in the
+     * parameters of the backend), or if that is not possible.
+     */
+    template <class Matrix>
+    bool update(const Matrix &A, const typename Backend::params &backend_prm) {
+        return backend::detail::reuse_pattern(backend_prm)
+            && M.use_count() == 1 && backend::rows(A) == n
+            && refresh(A, backend_prm, 0);
     }
 
     /// \copydoc amgcl::relaxation::damped_jacobi::apply_pre
@@ -178,6 +192,23 @@ struct spai0 {
     }
 
     std::shared_ptr<matrix_diagonal> M;
+
+    private:
+        size_t n;
+
+        // The matrix and the diagonal are in the memory of the device.
+        template <class Matrix>
+        auto refresh(const Matrix &A, const typename Backend::params&, int)
+            -> decltype(spai0_diagonal(A, std::declval<matrix_diagonal&>(), scalar_type()), bool())
+        {
+            spai0_diagonal(A, *M, prm.l1_limit);
+            return true;
+        }
+
+        template <class Matrix>
+        bool refresh(const Matrix &A, const typename Backend::params &backend_prm, long) {
+            return backend::detail::update_vector<Backend>(*M, *spai0_diagonal(A, prm.l1_limit), backend_prm, 0);
+        }
 };
 
 } // namespace relaxation

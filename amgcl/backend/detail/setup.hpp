@@ -39,6 +39,7 @@ THE SOFTWARE.
 #include <type_traits>
 
 #include <amgcl/backend/builtin.hpp>
+#include <amgcl/backend/detail/update.hpp>
 
 namespace amgcl {
 namespace backend {
@@ -61,11 +62,6 @@ struct setup_traits {
 };
 
 namespace detail {
-
-template <class Matrix, class Source>
-bool update_in_place(const std::shared_ptr<Matrix> &A, const Source &M) {
-    return A.use_count() == 1 && update_values(*A, M);
-}
 
 template <class Source>
 struct update_source {
@@ -100,9 +96,16 @@ void update_matrix(std::shared_ptr<typename Backend::matrix> &A, const Source &M
         const typename Backend::params &prm = typename Backend::params())
 {
     typedef detail::update_source<Source> source;
-    if (detail::update_in_place(A, source::get(M))) return;
+    if (A.use_count() == 1 && update_values(*A, source::get(M))) return;
+
+    // The other backends only do that when told to.
+    if (!detail::reuse_pattern(prm)) A.reset();
+
+    auto H = source::template pointer<typename setup_traits<Backend>::matrix>(M);
+    if (A.use_count() == 1 && detail::update_matrix<Backend>(*A, *H, prm, 0)) return;
+
     A.reset();
-    A = Backend::copy_matrix(source::template pointer<typename setup_traits<Backend>::matrix>(M), prm);
+    A = Backend::copy_matrix(H, prm);
 }
 
 /// Keeps the matrix the hierarchy is built from, and uses its memory for the next one.

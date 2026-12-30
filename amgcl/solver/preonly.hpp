@@ -58,6 +58,9 @@ class preonly {
         /// The matrix may differ from the original one, see backend::approximate_matrix.
         static const bool uses_matrix = false;
 
+        /// The preconditioner overwrites the solution.
+        static const bool uses_initial_guess = false;
+
         typedef typename Backend::vector     vector;
         typedef typename Backend::value_type value_type;
         typedef typename Backend::params     backend_params;

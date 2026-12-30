@@ -161,6 +161,40 @@ transfers there, and only the matrix of the coarsest level is copied to the host
 test_lair_cuda checks this on the simulated GPU, and compares the iterations with
 the ones of the builtin backend.
 
+## Rebuild in the same memory
+
+rebuild() copies every matrix to the device again, with the memory allocated and
+the nonzero pattern sent for the second time. This can be avoided when only the
+values change from step to step:
+
+```cpp
+Backend::params bprm(handle);
+bprm.reuse_pattern = true;
+
+// A is amgcl::backend::crs<double>, and precond.allow_rebuild is set.
+Solver solve(A, prm, bprm);
+std::shared_ptr<Backend::matrix> As;
+amgcl::backend::update_matrix<Backend>(As, A, bprm);
+
+// On each step:
+solve.precond().rebuild(A, bprm);
+amgcl::backend::update_matrix<Backend>(As, A, bprm);
+solve(*As, f, x);
+```
+
+* The matrices of the CUDA and HIP backends only receive the values. The sliced
+  ELLPACK matrices receive the padded array of the values, that is, about two bytes
+  per nonzero with device_bfloat16, and the conversion on the device is skipped.
+* With device_setup nothing is allocated either. A matrix that is already on the
+  device (backend::device_csr) may be passed to rebuild(), and then only the
+  matrix of the coarsest level goes through the host.
+* This works for the SPAI0 and ILU(0) relaxation (the latter with
+  relax.reuse_analysis=true), device_dense, CPR, CPR-DRS, CPTR, the Schur pressure
+  correction, and pressure_transform. The other parts are created again as before.
+* The pattern is verified: the host matrices are compared by a 64-bit hash of the
+  pattern, and those on the device element by element. The matrix is copied anew
+  if the pattern has changed, or if somebody else still refers to the old one.
+
 ## Coupled systems
 
 CPR, CPR-DRS, CPTR, the Schur pressure correction and pressure_transform work with
@@ -184,6 +218,11 @@ typedef amgcl::preconditioner::cpr_drs<
 The splitting of the system matrix is still done on the host. With 16-bit values
 pass the matrix to the outer solver explicitly. A nested make_solver may use the
 rounded matrices when its solver is preonly, which does not need the matrix.
+
+The Schur pressure correction splits a vector into the two sets of unknowns in a
+single kernel, and puts the parts together in another one. The vectors are not
+cleared before the nested solvers that ignore the initial guess, such as preonly,
+and before the direct solver on the coarsest level.
 
 tests/test_gpu_coupled.cpp compares a single application of each of these with
 the builtin backend, before and after rebuild().

@@ -182,7 +182,8 @@ class split_with_indices {
 };
 
 /// The best way to split the vectors of the backend.
-template <class Backend>
+/** Specialized by the GPU backends. */
+template <class Backend, class Enable = void>
 struct split_unknowns : std::conditional<
     backend::is_builtin_vector<typename Backend::vector>::value,
     split_with_indices<Backend>, split_with_matrices<Backend>

@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <memory>
 #include <type_traits>
+#include <vector>
 
 #include <amgcl/backend/builtin.hpp>
 #include <amgcl/backend/detail/thrust_ops.hpp>
@@ -284,6 +285,45 @@ struct sell_fill_kernel {
     }
 };
 
+// Overwrites the values of the row in the position k. Slots that are not used
+// by the row get zeros. The flag is set when the row has other columns.
+template <int N, typename V, typename T, typename C, typename P>
+struct sell_update_kernel {
+    sell_device_view<T, C, P> A;
+    const P *ptr;
+    const C *col;
+    const V *val;
+    T       *dst;
+    int     *mismatch;
+
+    __host__ __device__ void operator()(ptrdiff_t k) const {
+        const ptrdiff_t s = k / device_slice;
+        const ptrdiff_t r = k % device_slice;
+        const ptrdiff_t i = sell_row(A.perm, k);
+
+        const ptrdiff_t beg   = A.slot[s];
+        const ptrdiff_t width = A.slot[s+1] - beg;
+        const ptrdiff_t start = A.start[s];
+        const ptrdiff_t len   = ptr[i+1] - ptr[i];
+
+        if (len > width) { *mismatch = 1; return; }
+
+        for(ptrdiff_t j = 0; j < width; ++j) {
+            T *d = dst + (beg + j) * device_slice * N * N + r;
+            if (j < len) {
+                const ptrdiff_t a = ptr[i] + j;
+                const ptrdiff_t c = start >= 0
+                    ? static_cast<ptrdiff_t>(A.base[start + j]) + A.narrow[(start + j) * device_slice + r]
+                    : static_cast<ptrdiff_t>(A.wide[(~start + j) * device_slice + r]);
+                if (c != static_cast<ptrdiff_t>(col[a])) { *mismatch = 1; return; }
+                for(int l = 0; l < N * N; ++l) d[l * device_slice] = static_cast<T>(val[a * N * N + l]);
+            } else {
+                for(int l = 0; l < N * N; ++l) d[l * device_slice] = static_cast<T>(V());
+            }
+        }
+    }
+};
+
 } // namespace detail
 
 /// Matrix in the sliced ELLPACK format in the device memory.
@@ -391,6 +431,81 @@ class device_sell_matrix {
             detail::for_each_index(n, k);
         }
 
+        /// Remembers the pattern of the host matrix this one is a copy of.
+        void set_pattern(std::uint64_t p) {
+            pattern = p;
+            if (fallback) fallback->pattern = p;
+        }
+
+        /// Copies the values of a host matrix with the known pattern.
+        /**
+         * The values are put in order on the host, so that only the array with
+         * the elements is sent to the device. Returns false if the pattern has
+         * changed, or was not set. The rows should be sorted.
+         */
+        template <typename C, typename P>
+        bool update(const crs<real, C, P> &A) {
+            if (fallback) return fallback->update(A);
+
+            if (!pattern || nrows != A.nrows || ncols != A.ncols || nnz != A.nnz ||
+                    pattern != detail::ordered_pattern(A)) return false;
+
+            const ptrdiff_t n = slot.size() - 1;
+            if (host_slot.empty()) {
+                host_slot.resize(slot.size());
+                host_perm.resize(perm.size());
+                thrust::copy(slot.begin(), slot.end(), host_slot.begin());
+                thrust::copy(perm.begin(), perm.end(), host_perm.begin());
+            }
+
+            static const int B = block_size * block_size, L = detail::device_slice;
+            const uint8_t *order = host_perm.empty() ? 0 : host_perm.data();
+            const scalar_type *a = reinterpret_cast<const scalar_type*>(A.val);
+
+            std::unique_ptr<Store[]> v(new Store[val.size()]);
+
+#pragma omp parallel for
+            for(ptrdiff_t s = 0; s < n; ++s) {
+                const ptrdiff_t width = host_slot[s+1] - host_slot[s];
+                Store *d = v.get() + host_slot[s] * L * B;
+                for(ptrdiff_t r = 0; r < L; ++r) {
+                    const ptrdiff_t k = s * L + r;
+                    ptrdiff_t beg = 0, len = 0;
+                    if (k < static_cast<ptrdiff_t>(nrows)) {
+                        const ptrdiff_t i = detail::sell_row(order, k);
+                        beg = A.ptr[i];
+                        len = A.ptr[i+1] - beg;
+                    }
+                    for(ptrdiff_t j = 0; j < width; ++j)
+                        for(int l = 0; l < B; ++l)
+                            d[(j * B + l) * L + r] = static_cast<Store>(
+                                    j < len ? a[(beg + j) * B + l] : scalar_type());
+                }
+            }
+
+            thrust::copy(v.get(), v.get() + val.size(), val.begin());
+            return true;
+        }
+
+        /// Copies the values of a matrix in the device memory.
+        /** Returns false if the columns differ, the values are not usable then. */
+        bool update(const csr &A) {
+            if (fallback) return fallback.get() == &A;
+            if (nrows != A.nrows || ncols != A.ncols || nnz != A.nnz) return false;
+
+            if (mismatch.empty()) mismatch.resize(1, 0);
+
+            detail::sell_update_kernel<block_size, scalar_type, Store, Col, Ptr> k = {
+                view(), detail::raw_data(A.ptr), detail::raw_data(A.col), detail::raw_data(A.val),
+                detail::raw_data(val), detail::raw_data(mismatch)
+            };
+            detail::for_each_index(nrows, k);
+
+            if (mismatch[0] == 0) return true;
+            mismatch.clear();
+            return false;
+        }
+
         /// z = alpha * A * x + beta * w
         template <typename X, typename W, typename Z>
         void apply(
@@ -408,12 +523,7 @@ class device_sell_matrix {
             typedef typename std::common_type<X, W>::type S;
 
             detail::sell_kernel<block_size, Store, Col, Ptr, X, W, Z, S> k = {
-                {
-                    static_cast<ptrdiff_t>(nrows),
-                    detail::raw_data(slot), detail::raw_data(start), detail::raw_data(base),
-                    detail::raw_data(narrow), detail::raw_data(wide), detail::raw_data(val),
-                    row_order()
-                },
+                view(),
                 detail::raw_data(x), detail::raw_data(w), detail::raw_data(z),
                 static_cast<S>(alpha), static_cast<S>(beta)
             };
@@ -456,6 +566,22 @@ class device_sell_matrix {
         thrust::device_vector<uint8_t>  perm;
 
         std::shared_ptr<csr> fallback;
+
+        // Only used by update().
+        std::uint64_t pattern = 0;
+        std::vector<Ptr>     host_slot;
+        std::vector<uint8_t> host_perm;
+        thrust::device_vector<int> mismatch;
+
+        detail::sell_device_view<Store, Col, Ptr> view() const {
+            detail::sell_device_view<Store, Col, Ptr> v = {
+                static_cast<ptrdiff_t>(nrows),
+                detail::raw_data(slot), detail::raw_data(start), detail::raw_data(base),
+                detail::raw_data(narrow), detail::raw_data(wide), detail::raw_data(val),
+                row_order()
+            };
+            return v;
+        }
 
         const uint8_t* row_order() const { return perm.empty() ? 0 : detail::raw_data(perm); }
 
@@ -511,8 +637,17 @@ struct device_sell : public Backend {
     static std::string name() { return Backend::name() + " (sliced ELLPACK)"; }
 
     static std::shared_ptr<matrix>
-    copy_matrix(std::shared_ptr< typename builtin<value_type>::matrix > A, const params&) {
-        return std::make_shared<matrix>(std::make_shared<csr>(*A));
+    copy_matrix(std::shared_ptr< typename builtin<value_type>::matrix > A, const params &prm) {
+        auto M = std::make_shared<matrix>(std::make_shared<csr>(*A));
+        if (detail::reuse_pattern(prm)) M->set_pattern(detail::ordered_pattern(*A));
+        return M;
+    }
+
+    /// Copies the values of A to M if the matrices have the same nonzero pattern.
+    /** See cuda::update_matrix(). */
+    template <class Matrix>
+    static bool update_matrix(matrix &M, const Matrix &A, const params &prm) {
+        return detail::reuse_pattern(prm) && M.update(A);
     }
 
     static std::shared_ptr<matrix>

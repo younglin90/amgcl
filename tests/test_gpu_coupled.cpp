@@ -169,9 +169,13 @@ struct reservoir_pair {
 };
 
 struct configure_cpr {
+    bool pressure_residual;
+    configure_cpr(bool pressure_residual = false) : pressure_residual(pressure_residual) {}
+
     template <class P>
     void operator()(P &prm) const {
         prm.block_size = 3;
+        prm.pressure_residual = pressure_residual;
         setup(prm.pprecond, 0);
     }
 };
@@ -202,6 +206,12 @@ void test_cpr() {
     compare<blocks, CPR<multigrid<D1>, smoother<D3>>>("double, blocks", p.A, p.B, eps_double, conf);
     compare<blocks, CPR<multigrid<F1>, smoother<F3>>>("float, blocks", p.A, p.B, eps_float, conf);
     compare<blocks, CPR<multigrid<sell16<F1>>, smoother<sell16<F3>>>>("SELL, 16 bits, blocks", p.A, p.B, eps_half, conf);
+
+    const configure_cpr pres(true);
+    compare<scalar, CPR<multigrid<D1>, smoother<D1>>>("double, pressure residual", p.A, p.B, eps_double, pres);
+    compare<scalar, CPR<multigrid<sell16<F1>>, smoother<sell16<F1>>>>("SELL, 16 bits, pressure residual", p.A, p.B, eps_half, pres);
+    compare<blocks, CPR<multigrid<D1>, smoother<D3>>>("double, blocks, pressure residual", p.A, p.B, eps_double, pres);
+    compare<blocks, CPR<multigrid<sell16<F1>>, smoother<sell16<F3>>>>("SELL, 16 bits, blocks, pressure residual", p.A, p.B, eps_half, pres);
 }
 
 } // namespace
