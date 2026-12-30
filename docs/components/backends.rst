@@ -111,7 +111,10 @@ OpenMP (builtin) backend with SELL matrices
     16 (single precision) or 8 (double precision) consecutive rows is stored
     column-wise, so that several rows are multiplied at once with the vector
     instructions. The column numbers take 16 bits each, plus 32 bits for each
-    group of 16 (8) nonzeros, or 32 bits where that is not possible. The results
+    group of 16 (8) nonzeros, or 32 bits where that is not possible. Where the
+    column numbers of consecutive rows only differ by one, as with regular
+    meshes, only the 32 bits for each group are stored, and the vector is loaded
+    and not gathered, see ``examples/sell_diagonals.md``. The results
     are the same as with the builtin backend, up to rounding. This only affects
     the solution phase, and is most useful with the relaxations based on the
     matrix-vector product, such as SPAI-0, damped Jacobi, or Chebyshev. The
