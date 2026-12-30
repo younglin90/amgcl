@@ -47,6 +47,7 @@ THE SOFTWARE.
 #include <amgcl/backend/detail/setup.hpp>
 #include <amgcl/coarsening/ruge_stuben.hpp>
 #include <amgcl/coarsening/lair.hpp>
+#include <amgcl/coarsening/classical.hpp>
 #include <amgcl/coarsening/aggregation.hpp>
 #include <amgcl/coarsening/quality_aggregation.hpp>
 #include <amgcl/coarsening/smoothed_aggregation.hpp>
@@ -65,7 +66,8 @@ enum type {
     smoothed_aggregation,   ///< Smoothed aggregation
     smoothed_aggr_emin,     ///< Smoothed aggregation with energy minimization
     lair,                   ///< Local approximate ideal restriction
-    quality_aggregation     ///< Aggregation with quality control
+    quality_aggregation,    ///< Aggregation with quality control
+    classical               ///< Classical coarsening with distance-two interpolation
 };
 
 inline std::ostream& operator<<(std::ostream &os, type c) {
@@ -82,6 +84,8 @@ inline std::ostream& operator<<(std::ostream &os, type c) {
             return os << "quality_aggregation";
         case lair:
             return os << "lair";
+        case classical:
+            return os << "classical";
         default:
             return os << "???";
     }
@@ -104,9 +108,11 @@ inline std::istream& operator>>(std::istream &in, type &c)
         c = quality_aggregation;
     else if (val == "lair")
         c = lair;
+    else if (val == "classical")
+        c = classical;
     else
         throw std::invalid_argument("Invalid coarsening value. Valid choices are: "
-                "ruge_stuben, aggregation, smoothed_aggregation, smoothed_aggr_emin, lair, quality_aggregation.");
+                "ruge_stuben, aggregation, smoothed_aggregation, smoothed_aggr_emin, lair, quality_aggregation, classical.");
 
     return in;
 }
@@ -131,6 +137,7 @@ struct wrapper {
                 block_value_type &&
                 c != ruge_stuben &&
                 c != lair &&
+                c != classical &&
                 c != quality_aggregation &&
                 prm.get("nullspace.cols", 0) > 0
                 );
@@ -152,6 +159,7 @@ struct wrapper {
             AMGCL_RUNTIME_COARSENING(smoothed_aggr_emin);
             AMGCL_RUNTIME_COARSENING(quality_aggregation);
             AMGCL_RUNTIME_COARSENING(lair);
+            AMGCL_RUNTIME_COARSENING(classical);
 
 #undef AMGCL_RUNTIME_COARSENING
 
@@ -178,6 +186,7 @@ struct wrapper {
             AMGCL_RUNTIME_COARSENING(smoothed_aggr_emin);
             AMGCL_RUNTIME_COARSENING(quality_aggregation);
             AMGCL_RUNTIME_COARSENING(lair);
+            AMGCL_RUNTIME_COARSENING(classical);
 
 #undef AMGCL_RUNTIME_COARSENING
         }
@@ -204,6 +213,7 @@ struct wrapper {
             AMGCL_RUNTIME_COARSENING(smoothed_aggr_emin);
             AMGCL_RUNTIME_COARSENING(quality_aggregation);
             AMGCL_RUNTIME_COARSENING(lair);
+            AMGCL_RUNTIME_COARSENING(classical);
 
 #undef AMGCL_RUNTIME_COARSENING
 
@@ -230,6 +240,7 @@ struct wrapper {
             AMGCL_RUNTIME_COARSENING(smoothed_aggr_emin);
             AMGCL_RUNTIME_COARSENING(quality_aggregation);
             AMGCL_RUNTIME_COARSENING(lair);
+            AMGCL_RUNTIME_COARSENING(classical);
 
 #undef AMGCL_RUNTIME_COARSENING
 
@@ -258,6 +269,7 @@ struct wrapper {
             AMGCL_RUNTIME_COARSENING(smoothed_aggr_emin);
             AMGCL_RUNTIME_COARSENING(quality_aggregation);
             AMGCL_RUNTIME_COARSENING(lair);
+            AMGCL_RUNTIME_COARSENING(classical);
 
 #undef AMGCL_RUNTIME_COARSENING
 
@@ -269,7 +281,9 @@ struct wrapper {
     /// C/F splitting found by the last call to transfer_operators().
     /** Returns null if this is not provided by the coarsening. */
     const std::vector<char>* splitting() const {
-        return c == lair ? static_cast<amgcl::coarsening::lair<Backend>*>(handle)->splitting() : nullptr;
+        if (c == lair) return static_cast<amgcl::coarsening::lair<Backend>*>(handle)->splitting();
+        if (c == classical) return static_cast<amgcl::coarsening::classical<Backend>*>(handle)->splitting();
+        return nullptr;
     }
 
     template <template <class> class Coarsening>

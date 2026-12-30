@@ -26,6 +26,118 @@ An MPI implementation that synchronizes the entire device could negate
 the overlap. The packing step ran in simulation. The direct device-pointer MPI path remains unverified. No physical GPU timings,
 HIP runtime results or cross-device transfer tests are available.
 
+## Asynchronous kernels
+
+Thrust waits for the device after every algorithm and allocates device memory
+for every reduction. Define AMGCL_GPU_ASYNC_OPS (for CUDA or HIP) to launch the
+vector and matrix kernels of the solution phase without waiting, and to keep
+the scratch space of the reductions in a pool that belongs to the host thread.
+The host then only waits for the inner products and for the transfers of the
+coarsest level. The results do not change, since the kernels are still
+executed in order by the default stream. An application that reads the vectors
+from another stream or through a raw pointer has to synchronize the default
+stream first. The macro has no effect together with AMGCL_GPU_AWARE_MPI, and
+the setup phase is not affected.
+
+AMGCL_GPU_FUSED_OPS also covers the projections onto a Krylov basis and the
+linear combinations of vectors, eight vectors per kernel. These are used by the
+solvers with the classical Gram-Schmidt process (solver.cgs2=true for GMRES,
+FGMRES and LGMRES), and by IDR(s).
+
+tests/test_gpu_async.cpp is built with and without the macros, and prints the
+number of kernels, synchronizations, allocations and transfers per solution
+(see tests/gpu_counters.hpp). The counters do not see the calls made inside of
+cuSPARSE.
+
+## Sliced ELLPACK format
+
+amgcl/backend/device_sell.hpp has an adapter that keeps the matrices of the
+CUDA or HIP backend in the sliced ELLPACK format with 32 rows per slice and
+16-bit column distances. The values may be stored as 16-bit numbers:
+
+```cpp
+typedef amgcl::backend::cuda<double> SBackend;
+typedef amgcl::backend::device_sell<
+    amgcl::backend::cuda<float>, amgcl::backend::device_bfloat16> PBackend;
+```
+
+The vectors stay the same, so any solver and relaxation may be used. As with
+the builtin_sell_bf16 backend, the rounded matrix is only good for the
+preconditioner, so the system matrix is passed to the solver explicitly:
+solve(*A, rhs, x). The adapter works with device_setup<PBackend>, and then
+releases the CSR matrices unless precond.allow_rebuild is set. Bytes per nonzero
+of the matrices of smoothed aggregation, 7-point Poisson problem, 100^3:
+
+| Matrix | Rows | CSR, double | CSR, float | 16-bit values |
+|---|---:|---:|---:|---:|
+| A0 | 1000000 | 12.58 | 8.58 | 4.17 |
+| P0 | 1000000 | 13.11 | 9.11 | 4.82 |
+| R0 | 121207 | 12.13 | 8.13 | 4.31 |
+| A1 | 121207 | 12.13 | 8.13 | 4.31 |
+| P1 | 121207 | 12.90 | 8.90 | 4.85 |
+| R1 | 7907 | 12.06 | 8.06 | 4.49 |
+| A2 | 7907 | 12.06 | 8.06 | 4.36 |
+
+The rows are sorted by length within a window of 256 when that saves at least
+10%, distances over 65535 are stored in full, and a matrix with more padding
+than nonzeros stays in the CSR format.
+
+## Triangular solves without the level scheduling
+
+The ilu0 relaxation of the CUDA backend solves the triangular systems with
+cuSPARSE, which has to process the levels of the graph one after another. There
+are 3n of these in each of the factors for a grid with n^3 points. There are
+two alternatives:
+
+* amgcl::relaxation::multicolor_dilu (amgcl/relaxation/multicolor_dilu.hpp)
+  orders the unknowns by color, and takes 2 colors - 1 kernels that read each of
+  the nonzeros once. Works for scalar and block values, CUDA and HIP, with the
+  setup on the host or on the device. This is a compile-time choice.
+* precond.relax.type=iluk with precond.relax.k=0 is ILU(0) with the solves
+  replaced by precond.relax.solve.iters Jacobi iterations.
+  precond.relax.solve.damping=1 with four iterations is usually better than the
+  defaults (two iterations, 0.72), but reads each nonzero of the factors four
+  times.
+
+Iterations to 1e-8 on a 48^3 grid (convection-diffusion with recirculating
+flow and upwind differences, Pe is the cell Peclet number, smoothed
+aggregation, single precision hierarchy, CG for Pe=0 and BiCGStab otherwise):
+
+| Pe | SPAI0 | ILU(0), exact solves | 2 Jacobi | 4 Jacobi, damping=1 | Multicolor DILU |
+|---:|---:|---:|---:|---:|---:|
+| 0 | 15 | 9 | 10 | 9 | 10 |
+| 1 | 11 | 6 | 7 | 6 | 7 |
+| 10 | 25 | 7 | 11 | 8 | 10 |
+| 10000 | 44 | 9 | 15 | 12 | 22 |
+
+Dependent steps per application on the finest level: 284 with the levels, 9
+kernel pairs with four Jacobi iterations, 11 kernels with the six colors.
+
+## Coarse level on the device
+
+The default direct solver of the CUDA and HIP backends copies the coarsest
+right-hand side to the host and the solution back on every visit, and the host
+has to wait for the first of the two copies. amgcl::solver::device_dense
+(amgcl/solver/device_dense.hpp) multiplies by the explicit inverse instead, so
+that a cycle has no transfers at all:
+
+```cpp
+typedef amgcl::backend::cuda<double, amgcl::solver::device_dense<double>> Backend;
+```
+
+Works with nonsymmetric matrices, blocks, HIP, and device_setup. The memory is
+quadratic in the number of coarse unknowns, so coarse_enough is 512 by default.
+
+## Rebuild with cuSPARSE ILU(0)
+
+The factorization and the two triangular solves of the ilu0 relaxation start
+with an analysis of the sparsity pattern. With precond.relax.reuse_analysis=true
+the results are kept, and amg::rebuild() only computes the new values, so the
+three analyses per level are skipped. The patterns are compared first, and the
+relaxation is created from scratch if these differ. Needs CUDA 12.1 or later,
+and keeps the work buffer of the factorization between the rebuilds. The
+transfer operators and the patterns of the coarse matrices are reused as before.
+
 ## CUDA MPI halo regression
 
 With CUDA and MPI enabled, configure with `-DAMGCL_TEST_MPI_CUDA=ON`

@@ -53,6 +53,7 @@ THE SOFTWARE.
 #include <amgcl/relaxation/chebyshev.hpp>
 #include <amgcl/relaxation/fc_jacobi.hpp>
 #include <amgcl/relaxation/fsai.hpp>
+#include <amgcl/relaxation/detail/update.hpp>
 #include <amgcl/relaxation/detail/zero_guess.hpp>
 
 namespace amgcl {
@@ -367,6 +368,13 @@ struct wrapper {
     void set_splitting(const std::vector<char> *cf, const backend_params &bprm) {
         if (r == fc_jacobi)
             static_cast<amgcl::relaxation::fc_jacobi<Backend>*>(handle)->set_splitting(cf, bprm);
+    }
+
+    /// Only ilu0 may be updated in place, and only for some of the backends.
+    template <class Matrix>
+    bool update(const Matrix &A, const backend_params &bprm) {
+        return r == ilu0 && amgcl::relaxation::detail::update(
+                *static_cast<amgcl::relaxation::ilu0<Backend>*>(handle), A, bprm);
     }
 
     void copy_splitting(const wrapper &other, const backend_params &bprm) {

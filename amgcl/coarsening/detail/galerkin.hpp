@@ -39,12 +39,23 @@ namespace amgcl {
 namespace coarsening {
 namespace detail {
 
+// Matrices of the backends that do not provide the triple product.
 template <class Matrix>
 std::shared_ptr<Matrix> galerkin(
         const Matrix &A, const Matrix &P, const Matrix &R
         )
 {
     return product(R, *product(A, P));
+}
+
+template <class V, class C, class P>
+std::shared_ptr< backend::crs<V, C, P> > galerkin(
+        const backend::crs<V, C, P> &A,
+        const backend::crs<V, C, P> &Pr,
+        const backend::crs<V, C, P> &R
+        )
+{
+    return product(R, A, Pr);
 }
 
 /// Results of the previous Galerkin product.

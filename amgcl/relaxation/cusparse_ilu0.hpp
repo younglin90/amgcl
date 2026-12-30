@@ -37,7 +37,9 @@ THE SOFTWARE.
 #include <vector>
 #include <cmath>
 
+#include <thrust/copy.h>
 #include <thrust/device_vector.h>
+#include <thrust/equal.h>
 #include <cusparse_v2.h>
 
 #include <amgcl/backend/cuda.hpp>
@@ -74,6 +76,14 @@ struct cusparse_ilu0 {
         int damping_iters = 0;
         bool adaptive_damping = true;
 
+        /// Keep the results of the analysis for the next matrix.
+        /**
+         * When the hierarchy is rebuilt for a matrix with the same sparsity
+         * pattern, only the values of the factors are computed. This needs
+         * more memory between the rebuilds, and has no effect before CUDA 12.1.
+         */
+        bool reuse_analysis = false;
+
         params() : damping(1) {}
 
 #ifndef AMGCL_NO_BOOST
@@ -81,14 +91,16 @@ struct cusparse_ilu0 {
             : AMGCL_PARAMS_IMPORT_VALUE(p, damping)
             , AMGCL_PARAMS_IMPORT_VALUE(p, damping_iters)
             , AMGCL_PARAMS_IMPORT_VALUE(p, adaptive_damping)
+            , AMGCL_PARAMS_IMPORT_VALUE(p, reuse_analysis)
         {
-            check_params(p, {"damping","damping_iters","adaptive_damping"});
+            check_params(p, {"damping","damping_iters","adaptive_damping","reuse_analysis"});
         }
 
         void get(boost::property_tree::ptree &p, const std::string &path) const {
             AMGCL_PARAMS_EXPORT_VALUE(p, path, damping);
             AMGCL_PARAMS_EXPORT_VALUE(p, path, damping_iters);
             AMGCL_PARAMS_EXPORT_VALUE(p, path, adaptive_damping);
+            AMGCL_PARAMS_EXPORT_VALUE(p, path, reuse_analysis);
         }
 #endif
     } prm;
@@ -107,12 +119,9 @@ struct cusparse_ilu0 {
           ptr(start(A.ptr), start(A.ptr) + n+1),
           col(start(A.col), start(A.col) + nnz),
           val(start(A.val), start(A.val) + nnz),
-          y(n)
+          y(n), initial_damping(prm.damping)
     {
         // LU decomposition
-        std::shared_ptr<std::remove_pointer<cusparseMatDescr_t>::type> descr_M;
-        std::shared_ptr<std::remove_pointer<csrilu02Info_t>::type> info_M;
-
         {
             cusparseMatDescr_t descr;
             csrilu02Info_t info;
@@ -138,11 +147,10 @@ struct cusparse_ilu0 {
                         )
                     );
 
-            thrust::device_vector<char> bufLU(buf_size);
+            bufLU.resize(buf_size);
 
             // Analysis and incomplete factorization of the system matrix.
             int structural_zero;
-            int numerical_zero;
 
             AMGCL_CALL_CUDA(
                     cusparseXcsrilu02_analysis(
@@ -164,25 +172,13 @@ struct cusparse_ilu0 {
                     "Zero pivot in cuSPARSE ILU0"
                     );
 
-            AMGCL_CALL_CUDA(
-                    cusparseXcsrilu02(
-                        handle,
-                        n,
-                        nnz,
-                        descr_M.get(),
-                        thrust::raw_pointer_cast(&val[0]),
-                        thrust::raw_pointer_cast(&ptr[0]),
-                        thrust::raw_pointer_cast(&col[0]),
-                        info_M.get(),
-                        CUSPARSE_SOLVE_POLICY_USE_LEVEL,
-                        thrust::raw_pointer_cast(&bufLU[0])
-                        )
-                    );
-            precondition(
-                    CUSPARSE_STATUS_ZERO_PIVOT != cusparseXcsrilu02_zeroPivot(handle, info_M.get(), &numerical_zero),
-                    "Zero pivot in cuSPARSE ILU0"
-                    );
+            factorize();
+        }
 
+        if (!prm.reuse_analysis) {
+            info_M.reset();
+            descr_M.reset();
+            thrust::device_vector<char>().swap(bufLU);
         }
 
         // Triangular solvers
@@ -435,38 +431,41 @@ struct cusparse_ilu0 {
                     )
                 );
 #endif // CUDART_VERSION >= 11000
-        precondition(prm.damping_iters >= 0, "negative CUDA ILU power count");
-        if (prm.damping_iters && n) {
-            precondition(prm.damping > 0 && std::isfinite(prm.damping), "invalid CUDA damping");
-            cudaStream_t stream;
-            AMGCL_CALL_CUDA(cusparseGetStream(handle, &stream));
-            precondition(!stream, "CUDA ILU power iteration requires default stream");
-            thrust::device_vector<real> a(start(A.val),start(A.val)+nnz), z(n);
-            std::mt19937 gen(42);
-            std::uniform_real_distribution<real> random(-1,1);
-            std::vector<real> seed(n);
-            for(auto &v:seed) v=random(gen);
-            thrust::device_vector<real> x(seed.begin(),seed.end());
-            auto norm = [&](){return std::sqrt(thrust::inner_product(
-                        x.begin(),x.end(),x.begin(),real(0)));};
-            real rho=norm();
-            for(int k=0;k<prm.damping_iters;++k) {
-                const real old=rho;
-                ilu_power_product<<<1+(n-1)/256,256>>>(n,
-                        thrust::raw_pointer_cast(ptr.data()),thrust::raw_pointer_cast(col.data()),
-                        thrust::raw_pointer_cast(a.data()),thrust::raw_pointer_cast(x.data()),
-                        thrust::raw_pointer_cast(z.data()),real(1)/rho);
-                precondition(cudaGetLastError()==cudaSuccess,"CUDA ILU power product failed");
-                solve(z);
-                x.swap(z);
-                rho=norm();
-                precondition(rho>0 && std::isfinite(rho),"invalid CUDA ILU power estimate");
-                ++power_steps;
-                if(prm.adaptive_damping && k>=4 &&
-                        ((rho<1.4 && std::abs(rho-old)<=0.025*rho) || rho>=1.8)) break;
-            }
-            this->prm.damping=(std::min)(prm.damping,float(1.5/rho));
-        }
+        estimate_damping(A);
+    }
+
+    /// Computes the factors of a matrix with the same sparsity pattern.
+    /**
+     * Returns false, and does not change anything, if this is not possible. The
+     * factorization should then be created from scratch.
+     */
+    template <class Matrix>
+    bool update(const Matrix &A, const typename Backend::params &bprm) {
+#if CUDART_VERSION >= 12010
+        if (!info_M || bprm.cusparse_handle != handle ||
+                backend::rows(A) != static_cast<size_t>(n) ||
+                backend::nonzeros(A) != static_cast<size_t>(nnz) ||
+                !same_index(A.ptr, ptr) || !same_index(A.col, col)
+                ) return false;
+
+        thrust::copy(start(A.val), start(A.val) + nnz, val.begin());
+        factorize();
+
+        AMGCL_CALL_CUDA(
+                cusparseSpSV_updateMatrix(handle, descr_SL.get(),
+                    thrust::raw_pointer_cast(&val[0]), CUSPARSE_SPSV_UPDATE_GENERAL));
+        AMGCL_CALL_CUDA(
+                cusparseSpSV_updateMatrix(handle, descr_SU.get(),
+                    thrust::raw_pointer_cast(&val[0]), CUSPARSE_SPSV_UPDATE_GENERAL));
+
+        prm.damping = initial_damping;
+        power_steps = 0;
+        estimate_damping(A);
+        return true;
+#else
+        (void)A; (void)bprm;
+        return false;
+#endif
     }
 
     /// \copydoc amgcl::relaxation::damped_jacobi::apply_pre
@@ -517,6 +516,7 @@ struct cusparse_ilu0 {
             backend::bytes(val) +
             backend::bytes(y) +
             backend::bytes(tmp) +
+            backend::bytes(bufLU) +
 #if CUDART_VERSION >= 11000
             backend::bytes(bufL) +
             backend::bytes(bufU)
@@ -534,6 +534,12 @@ struct cusparse_ilu0 {
         thrust::device_vector<value_type> val;
         mutable thrust::device_vector<value_type> y, tmp;
 
+        // Kept after the setup when reuse_analysis is set.
+        std::shared_ptr<std::remove_pointer<cusparseMatDescr_t>::type> descr_M;
+        std::shared_ptr<std::remove_pointer<csrilu02Info_t>::type> info_M;
+        thrust::device_vector<char> bufLU;
+        float initial_damping;
+
 #if CUDART_VERSION >= 11000
         std::shared_ptr<std::remove_pointer<cusparseSpMatDescr_t>::type> descr_L, descr_U;
         std::shared_ptr<std::remove_pointer<cusparseSpSVDescr_t>::type>  descr_SL, descr_SU;
@@ -544,6 +550,76 @@ struct cusparse_ilu0 {
         std::shared_ptr<std::remove_pointer<csrsv2Info_t>::type>  info_L, info_U;
         mutable thrust::device_vector<char> buf;
 #endif
+
+        // Replaces the values of the matrix with those of the factors.
+        void factorize() {
+            int numerical_zero;
+
+            AMGCL_CALL_CUDA(
+                    cusparseXcsrilu02(
+                        handle,
+                        n,
+                        nnz,
+                        descr_M.get(),
+                        thrust::raw_pointer_cast(&val[0]),
+                        thrust::raw_pointer_cast(&ptr[0]),
+                        thrust::raw_pointer_cast(&col[0]),
+                        info_M.get(),
+                        CUSPARSE_SOLVE_POLICY_USE_LEVEL,
+                        thrust::raw_pointer_cast(&bufLU[0])
+                        )
+                    );
+            precondition(
+                    CUSPARSE_STATUS_ZERO_PIVOT != cusparseXcsrilu02_zeroPivot(handle, info_M.get(), &numerical_zero),
+                    "Zero pivot in cuSPARSE ILU0"
+                    );
+        }
+
+        template <class Matrix>
+        void estimate_damping(const Matrix &A) {
+            precondition(prm.damping_iters >= 0, "negative CUDA ILU power count");
+            if (prm.damping_iters && n) {
+                precondition(prm.damping > 0 && std::isfinite(prm.damping), "invalid CUDA damping");
+                cudaStream_t stream;
+                AMGCL_CALL_CUDA(cusparseGetStream(handle, &stream));
+                precondition(!stream, "CUDA ILU power iteration requires default stream");
+                thrust::device_vector<real> a(start(A.val),start(A.val)+nnz), z(n);
+                std::mt19937 gen(42);
+                std::uniform_real_distribution<real> random(-1,1);
+                std::vector<real> seed(n);
+                for(auto &v:seed) v=random(gen);
+                thrust::device_vector<real> x(seed.begin(),seed.end());
+                auto norm = [&](){return std::sqrt(thrust::inner_product(
+                            x.begin(),x.end(),x.begin(),real(0)));};
+                real rho=norm();
+                for(int k=0;k<prm.damping_iters;++k) {
+                    const real old=rho;
+                    ilu_power_product<<<1+(n-1)/256,256>>>(n,
+                            thrust::raw_pointer_cast(ptr.data()),thrust::raw_pointer_cast(col.data()),
+                            thrust::raw_pointer_cast(a.data()),thrust::raw_pointer_cast(x.data()),
+                            thrust::raw_pointer_cast(z.data()),real(1)/rho);
+                    precondition(cudaGetLastError()==cudaSuccess,"CUDA ILU power product failed");
+                    solve(z);
+                    x.swap(z);
+                    rho=norm();
+                    precondition(rho>0 && std::isfinite(rho),"invalid CUDA ILU power estimate");
+                    ++power_steps;
+                    if(prm.adaptive_damping && k>=4 &&
+                            ((rho<1.4 && std::abs(rho-old)<=0.025*rho) || rho>=1.8)) break;
+                }
+                this->prm.damping=(std::min)(prm.damping,float(1.5/rho));
+            }
+        }
+
+        // Compares the indices that may be in either the host or the device memory.
+        static bool same_index(const thrust::device_vector<int> &a, const thrust::device_vector<int> &b) {
+            return a.size() == b.size() && thrust::equal(a.begin(), a.end(), b.begin());
+        }
+
+        template <class T>
+        static bool same_index(const T *a, const thrust::device_vector<int> &b) {
+            return same_index(thrust::device_vector<int>(a, a + b.size()), b);
+        }
 
         // The precision of the vector differs from the precision of the matrix.
         template <typename T>
