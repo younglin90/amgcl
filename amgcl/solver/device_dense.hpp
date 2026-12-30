@@ -18,6 +18,7 @@
 #include <amgcl/backend/detail/thrust_ops.hpp>
 #include <amgcl/util.hpp>
 
+#include <thrust/copy.h>
 #include <thrust/device_vector.h>
 #include <thrust/for_each.h>
 #include <thrust/iterator/counting_iterator.h>
@@ -113,26 +114,17 @@ class device_dense {
         device_dense(std::shared_ptr<Matrix> A, const Params&)
             : n(backend::rows(*A) * block_size)
         {
-            const int B = block_size;
-            std::vector<double> a(n * n, 0.0);
-
-            for(size_t i = 0; i < A->nrows; ++i) {
-                for(auto j = A->ptr[i]; j < A->ptr[i+1]; ++j) {
-                    const scalar_type *v = reinterpret_cast<const scalar_type*>(&A->val[j]);
-                    for(int k = 0; k < B; ++k)
-                        for(int l = 0; l < B; ++l)
-                            a[(i * B + k) * n + A->col[j] * B + l] += v[k * B + l];
-                }
-            }
-
-            detail::invert_dense(n, a);
-
-            std::vector<scalar_type> t(n * n);
-            for(ptrdiff_t i = 0; i < n; ++i)
-                for(ptrdiff_t j = 0; j < n; ++j)
-                    t[j * n + i] = static_cast<scalar_type>(a[i * n + j]);
-
+            const std::vector<scalar_type> t = invert(*A);
             inverse = thrust::device_vector<scalar_type>(t.begin(), t.end());
+        }
+
+        /// Replaces the inverse with the one of another matrix of the same size.
+        template <typename V, typename C, typename P>
+        bool update(const backend::crs<V, C, P> &A) {
+            if (static_cast<ptrdiff_t>(backend::rows(A) * block_size) != n) return false;
+            const std::vector<scalar_type> t = invert(A);
+            thrust::copy(t.begin(), t.end(), inverse.begin());
+            return true;
         }
 
         /// The vectors should not overlap.
@@ -152,6 +144,30 @@ class device_dense {
     private:
         ptrdiff_t n;
         thrust::device_vector<scalar_type> inverse;
+
+        // The inverse stored by columns.
+        template <class Matrix>
+        std::vector<scalar_type> invert(const Matrix &A) const {
+            const int B = block_size;
+            std::vector<double> a(n * n, 0.0);
+
+            for(size_t i = 0; i < A.nrows; ++i) {
+                for(auto j = A.ptr[i]; j < A.ptr[i+1]; ++j) {
+                    const scalar_type *v = reinterpret_cast<const scalar_type*>(&A.val[j]);
+                    for(int k = 0; k < B; ++k)
+                        for(int l = 0; l < B; ++l)
+                            a[(i * B + k) * n + A.col[j] * B + l] += v[k * B + l];
+                }
+            }
+
+            detail::invert_dense(n, a);
+
+            std::vector<scalar_type> t(n * n);
+            for(ptrdiff_t i = 0; i < n; ++i)
+                for(ptrdiff_t j = 0; j < n; ++j)
+                    t[j * n + i] = static_cast<scalar_type>(a[i * n + j]);
+            return t;
+        }
 };
 
 } // namespace solver

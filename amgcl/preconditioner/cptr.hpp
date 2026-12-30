@@ -40,6 +40,7 @@ THE SOFTWARE.
 
 #include <amgcl/backend/builtin.hpp>
 #include <amgcl/backend/detail/mixing.hpp>
+#include <amgcl/backend/detail/update.hpp>
 #include <amgcl/detail/inverse.hpp>
 #include <amgcl/detail/rebuild.hpp>
 #include <amgcl/util.hpp>
@@ -231,7 +232,7 @@ class cptr {
             detail::rebuild_or_create(S, K, bprm, [&]() {
                     return std::make_shared<SPrecond>(K, prm.sprecond, bprm); });
 
-            R = backend_type_t::copy_matrix(w, bprm);
+            backend::detail::assign_matrix<backend_type_t>(R, w, bprm);
             AMGCL_TOC("rebuild");
 
             return true;

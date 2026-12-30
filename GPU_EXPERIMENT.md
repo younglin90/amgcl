@@ -150,6 +150,40 @@ relaxation is created from scratch if these differ. Needs CUDA 12.1 or later,
 and keeps the work buffer of the factorization between the rebuilds. The
 transfer operators and the patterns of the coarse matrices are reused as before.
 
+## Rebuild in the same memory
+
+rebuild() copies every matrix to the device again, with the memory allocated and
+the nonzero pattern sent for the second time. This can be avoided when only the
+values change from step to step:
+
+```cpp
+Backend::params bprm(handle);
+bprm.reuse_pattern = true;
+
+// A is amgcl::backend::crs<double>, and precond.allow_rebuild is set.
+Solver solve(A, prm, bprm);
+auto As = Backend::copy_matrix(std::make_shared<amgcl::backend::crs<double>>(A), bprm);
+
+// On each step:
+solve.precond().rebuild(A, bprm);
+if (!Backend::update_matrix(*As, A, bprm)) // The pattern has changed
+    As = Backend::copy_matrix(std::make_shared<amgcl::backend::crs<double>>(A), bprm);
+solve(*As, f, x);
+```
+
+* The matrices of the CUDA and HIP backends only receive the values. The sliced
+  ELLPACK matrices receive the padded array of the values, that is, about two bytes
+  per nonzero with device_bfloat16, and the conversion on the device is skipped.
+* With device_setup nothing is allocated either. A matrix that is already on the
+  device (backend::device_csr) may be passed to rebuild(), and then only the
+  matrix of the coarsest level goes through the host.
+* This works for the SPAI0 and ILU(0) relaxation (the latter with
+  relax.reuse_analysis=true), device_dense, CPR, CPR-DRS, CPTR, the Schur pressure
+  correction, and pressure_transform. The other parts are created again as before.
+* The pattern is verified: the host matrices are compared by a 64-bit hash of the
+  pattern, and those on the device element by element. The matrix is copied anew
+  if the pattern has changed, or if somebody else still refers to the old one.
+
 ## Coupled systems
 
 CPR, CPR-DRS, CPTR, the Schur pressure correction and pressure_transform work with

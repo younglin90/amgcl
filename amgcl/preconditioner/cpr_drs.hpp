@@ -40,6 +40,7 @@ THE SOFTWARE.
 
 #include <amgcl/backend/builtin.hpp>
 #include <amgcl/backend/detail/mixing.hpp>
+#include <amgcl/backend/detail/update.hpp>
 #include <amgcl/detail/rebuild.hpp>
 #include <amgcl/util.hpp>
 
@@ -265,7 +266,7 @@ class cpr_drs {
                     return std::make_shared<SPrecond>(K, prm.sprecond, bprm); });
             AMGCL_TOC("sprecond");
 
-            Fpp = backend_type_p::copy_matrix(fpp, bprm);
+            backend::detail::assign_matrix<backend_type_p>(Fpp, fpp, bprm);
             AMGCL_TOC("rebuild");
 
             return true;
@@ -418,7 +419,7 @@ class cpr_drs {
             S = std::make_shared<SPrecond>(K,   prm.sprecond, bprm);
             AMGCL_TOC("sprecond");
 
-            Fpp     = backend_type_p::copy_matrix(fpp, bprm);
+            backend::detail::assign_matrix<backend_type_p>(Fpp, fpp, bprm);
             Scatter = backend_type_p::copy_matrix(scatter_matrix(), bprm);
 
             rp = backend_type_p::create_vector(np, bprm);
@@ -534,7 +535,7 @@ class cpr_drs {
         void update_transfer(std::shared_ptr<build_matrix> K, const backend_params bprm, std::true_type)
         {
             auto fpp = std::get<0>(first_scalar_pass(K, /*get_app*/false));
-            Fpp = backend_type_p::copy_matrix(fpp, bprm);
+            backend::detail::assign_matrix<backend_type_p>(Fpp, fpp, bprm);
         }
 
         // The system matrix has block values.
@@ -679,7 +680,7 @@ class cpr_drs {
                     }
                 }
             }
-            Fpp     = backend_type_p::copy_matrix(fpp, bprm);
+            backend::detail::assign_matrix<backend_type_p>(Fpp, fpp, bprm);
         }
 
 

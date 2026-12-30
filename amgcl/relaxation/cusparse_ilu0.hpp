@@ -121,6 +121,8 @@ struct cusparse_ilu0 {
           val(start(A.val), start(A.val) + nnz),
           y(n), initial_damping(prm.damping)
     {
+        if (prm.reuse_analysis) pattern = host_pattern(A, 0);
+
         // LU decomposition
         {
             cusparseMatDescr_t descr;
@@ -445,7 +447,7 @@ struct cusparse_ilu0 {
         if (!info_M || bprm.cusparse_handle != handle ||
                 backend::rows(A) != static_cast<size_t>(n) ||
                 backend::nonzeros(A) != static_cast<size_t>(nnz) ||
-                !same_index(A.ptr, ptr) || !same_index(A.col, col)
+                !same_pattern(A, 0)
                 ) return false;
 
         thrust::copy(start(A.val), start(A.val) + nnz, val.begin());
@@ -611,14 +613,30 @@ struct cusparse_ilu0 {
             }
         }
 
-        // Compares the indices that may be in either the host or the device memory.
-        static bool same_index(const thrust::device_vector<int> &a, const thrust::device_vector<int> &b) {
-            return a.size() == b.size() && thrust::equal(a.begin(), a.end(), b.begin());
+        // Hash of the pattern, zero when the matrix is in the device memory.
+        std::uint64_t pattern = 0;
+
+        template <class Matrix>
+        static auto host_pattern(const Matrix &A, int)
+            -> decltype(static_cast<bool>(*A.ptr), std::uint64_t())
+        {
+            return backend::detail::ordered_pattern(A);
         }
 
-        template <class T>
-        static bool same_index(const T *a, const thrust::device_vector<int> &b) {
-            return same_index(thrust::device_vector<int>(a, a + b.size()), b);
+        template <class Matrix>
+        static std::uint64_t host_pattern(const Matrix&, long) { return 0; }
+
+        // The pattern of a host matrix is not sent to the device.
+        template <class Matrix>
+        auto same_pattern(const Matrix &A, int) const -> decltype(static_cast<bool>(*A.ptr)) {
+            return pattern && pattern == backend::detail::ordered_pattern(A);
+        }
+
+        template <class Matrix>
+        bool same_pattern(const Matrix &A, long) const {
+            return A.ptr.size() == ptr.size() && A.col.size() == col.size() &&
+                thrust::equal(A.ptr.begin(), A.ptr.end(), ptr.begin()) &&
+                thrust::equal(A.col.begin(), A.col.end(), col.begin());
         }
 
         // The precision of the vector differs from the precision of the matrix.

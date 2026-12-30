@@ -39,6 +39,7 @@ THE SOFTWARE.
 #include <vector>
 
 #include <amgcl/backend/builtin.hpp>
+#include <amgcl/backend/detail/update.hpp>
 #include <amgcl/detail/rebuild.hpp>
 #include <amgcl/util.hpp>
 
@@ -356,8 +357,8 @@ class pressure_transform {
                    -math::identity<value_type>(), *backend::product(L, *W),
                    /*sort = */true);
 
-            this->W = backend_type::copy_matrix(W, bprm);
-            this->K = backend_type::copy_matrix(K, bprm);
+            backend::detail::assign_matrix<backend_type>(this->W, W, bprm);
+            backend::detail::assign_matrix<backend_type>(this->K, K, bprm);
 
             return KT;
         }

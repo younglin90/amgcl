@@ -709,6 +709,7 @@ parameters with `examples/mpi/mpi_solver.cpp`.
 | Sequential triangular solves of ILU0 | `relaxation::multicolor_dilu`, a compile-time choice. Needs about twice the iterations of ILU0 with strong convection |
 | Transfers for the coarsest level | backend `cuda<double, solver::device_dense<double>>`. May add iterations |
 | Repeated analysis in `rebuild()` with ILU0 | `precond.relax.reuse_analysis=true`, CUDA 12.1 or later |
+| Transfers and allocations in `rebuild()` when only the values change | `bprm.reuse_pattern = true` in the parameters of the backend |
 
 The preconditioners of the coupled systems ([case 7](#7-coupled-systems)) also
 work with these backends. The splitting of the matrix stays on the host.

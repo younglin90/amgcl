@@ -48,6 +48,7 @@ THE SOFTWARE.
 
 #include <amgcl/backend/builtin.hpp>
 #include <amgcl/backend/detail/mixing.hpp>
+#include <amgcl/backend/detail/update.hpp>
 #include <amgcl/detail/rebuild.hpp>
 #include <amgcl/util.hpp>
 #include <amgcl/io/mm.hpp>
@@ -518,7 +519,11 @@ class schur_pressure_correction {
         std::tuple<std::shared_ptr<build_matrix>, std::shared_ptr<build_matrix>>
         split(const std::shared_ptr<build_matrix> &K, const std::vector<ptrdiff_t> &idx, const backend_params &bprm)
         {
-            this->K = backend_type::copy_matrix(K, bprm);
+            // These reuse the memory of the previous matrices if the backend is told to.
+            using backend::detail::assign_matrix;
+            using backend::detail::assign_vector;
+
+            assign_matrix<backend_type>(this->K, K, bprm);
 
             // Extract matrix subblocks.
             auto Kuu = std::make_shared<build_matrix>();
@@ -654,9 +659,9 @@ class schur_pressure_correction {
                         }
                     }
                 }
-                Ld = backend_type::copy_vector(L, bprm);
+                assign_vector<backend_type>(Ld, L, bprm);
             } else if (prm.adjust_p == 2) {
-                Lm = backend_type::copy_matrix(Kpp, bprm);
+                assign_matrix<backend_type>(Lm, Kpp, bprm);
 
                 // Use (Kpp - Kpu * dia(Kuu)^-1 * Kup)
                 // to setup the P preconditioner.
@@ -685,11 +690,11 @@ class schur_pressure_correction {
                        -math::identity<value_type>(), *backend::product(*Kpu, Kup_hat));
             }
 
-            this->Kup = backend_type::copy_matrix(Kup, bprm);
-            this->Kpu = backend_type::copy_matrix(Kpu, bprm);
+            assign_matrix<backend_type>(this->Kup, Kup, bprm);
+            assign_matrix<backend_type>(this->Kpu, Kpu, bprm);
 
             if (prm.approx_schur)
-                M = backend_type::copy_vector(Kuu_dia, bprm);
+                assign_vector<backend_type>(M, Kuu_dia, bprm);
 
             return std::make_tuple(Kuu, Kpp);
         }

@@ -35,6 +35,8 @@ THE SOFTWARE.
 #include <memory>
 #include <amgcl/backend/builtin.hpp>
 #include <amgcl/backend/detail/setup.hpp>
+#include <amgcl/backend/detail/update.hpp>
+#include <amgcl/relaxation/detail/update.hpp>
 
 namespace amgcl {
 namespace relaxation {
@@ -84,6 +86,36 @@ class as_preconditioner {
         template <class Vec1, class Vec2>
         void apply(const Vec1 &rhs, Vec2 &&x) const {
             S->apply(*A, rhs, x);
+        }
+
+        /// Updates the smoother in place for the new values of the matrix.
+        /**
+         * Returns false and changes nothing if there is nothing to reuse, so
+         * that the smoother has to be created again.
+         */
+        template <class Matrix>
+        bool try_rebuild(
+                const Matrix &M,
+                const backend_params &bprm = backend_params()
+                )
+        {
+            return try_rebuild(setup_ops::create_matrix(M), bprm);
+        }
+
+        bool try_rebuild(
+                std::shared_ptr<build_matrix> M,
+                const backend_params &bprm = backend_params()
+                )
+        {
+            if (backend::rows(*M) != backend::rows(*A)) return false;
+
+            if (S.use_count() > 1 || !detail::update(*S, *M, bprm)) {
+                if (!backend::detail::reuse_pattern(bprm)) return false;
+                S = setup_ops::template create_relaxation<smoother>(*M, prm, bprm);
+            }
+
+            backend::detail::assign_matrix<Backend>(A, M, bprm);
+            return true;
         }
 
         const matrix& system_matrix() const {

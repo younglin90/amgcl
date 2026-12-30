@@ -669,6 +669,7 @@ void setup(Solver::params &prm) {
 | ILU0의 순차적인 삼각 풀이 | `relaxation::multicolor_dilu`, 컴파일 시 선택. 강한 대류에서는 ILU0보다 반복이 약 2배 |
 | 가장 거친 레벨의 전송 | 백엔드 `cuda<double, solver::device_dense<double>>`. 반복이 늘 수 있음 |
 | ILU0의 `rebuild()`에서 반복되는 분석 | `precond.relax.reuse_analysis=true`, CUDA 12.1 이상 |
+| 값만 바뀔 때 `rebuild()`의 전송과 메모리 할당 | 백엔드 매개변수에서 `bprm.reuse_pattern = true` |
 
 결합계의 전처리기([7번](#7-결합계))도 이 백엔드에서 쓸 수 있습니다. 행렬을 나누는 일은 CPU가 합니다.
 
