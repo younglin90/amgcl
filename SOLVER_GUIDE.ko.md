@@ -163,7 +163,7 @@ precond.relax.type=spai0
 | 행렬 | 변경 |
 |---|---|
 | 강하게 늘어난 격자, 유한체적법 | 아래의 `line_aggregation`과 `line` 완화. 여섯 격자 중 다섯에서 다른 설정 중 가장 빠른 것보다 16~43% 짧았고, 나머지 하나는 비슷했음 |
-| 위와 같고 MPI 사용 | SPAI0를 쓰는 smoothed aggregation |
+| 위와 같고 MPI 사용 | 같은 설정. 백엔드도 `builtin_sell<float>`. 프로세스 네 개로 여섯 격자 중 다섯에서 다른 설정 중 가장 빠른 것보다 8~58% 짧았고, 나머지 하나는 비슷했음. 선이 끊기지 않도록 분할기에 연결의 세기를 간선 가중치로 주십시오. 선이 많이 끊기면 이득이 없음 |
 | 늘어난 격자와 계수 급변이 함께 있음 | 아래의 `line_aggregation` 또는 `classical` 조대화. 대각으로 스케일한 행렬에는 `classical` |
 | 납작한 육면체 유한요소. SPAI0가 수렴하지 않음 | Chebyshev 완화: `degree=2`, `optimal=true`, `l1=true`와 `precond.coarsening.aggr.eps_signed=0.32` |
 
@@ -770,7 +770,7 @@ void setup(Solver::params &prm) {
 | `aggr.mis2` | false | 더 큰 집합체 | MPI에서 대류 문제의 ILU0 | 확산, 탄성 |
 | `aggr.parallel` | false | 병렬 집합화. MPI 없음 | 확산 문제의 셋업 | 강하게 늘어난 격자, 작은 행렬 |
 | `distributed_lumping` | false | smoothed aggregation에서 대각의 부호 유지 | 안전장치. 결과가 바뀌는 일은 드묾 | |
-| `type=line_aggregation` | | 강한 연결의 선을 따라 조대화하는 smoothed aggregation. MPI 없음 | 강하게 늘어난 격자. `line`이나 ILU0 완화와 함께 | 균일 격자. 달라지는 것이 없음 |
+| `type=line_aggregation` | | 강한 연결의 선을 따라 조대화하는 smoothed aggregation | 강하게 늘어난 격자. `line`이나 ILU0 완화와 함께 | 균일 격자. 달라지는 것이 없음. MPI에서 대류 |
 | `type=classical` | | 거리 2 보간을 쓰는 고전 AMG. 스칼라 값 전용, MPI 없음 | 늘어난 격자와 계수 급변이 함께 있을 때 | 단순 확산 |
 | `aggressive_levels` | 0 | `classical`의 계층 크기 축소 | 메모리 절약, 일부 늘어난 격자 | |
 | `type=lair` | | 대류용 축소 기반 AMG | Pe 약 10 이상, [4번](#4-대류와-확산) 참고 | 확산 |
@@ -791,7 +791,7 @@ void setup(Solver::params &prm) {
 | 옵션 | 기본값 | 용도 | 도움이 될 때 | 도움이 안 될 때 |
 |---|---|---|---|---|
 | `optimal`, `l1` | false | 개선된 Chebyshev 다항식. `degree=2`와 함께 둘 다 사용 | 늘어난 격자, 계수 급변, 탄성(`degree=4`, `kind=4`) | 대류 |
-| `type=line` | | 강한 연결의 선을 따라 직접 풀이. MPI 없음 | 강하게 늘어난 격자. `line_aggregation`과 함께 | 대류. ILU0가 더 빠름 |
+| `type=line` | | 강한 연결의 선을 따라 직접 풀이 | 강하게 늘어난 격자. `line_aggregation`과 함께 | 대류. ILU0가 더 빠름 |
 | `block_rows` | 0(꺼짐), 1024 권장 | 행렬을 한 번만 읽는 Chebyshev | 큰 2차원 문제, 스레드 1개 | 캐시에 들어가는 행렬 |
 | `type=fsai` | | 행렬 곱만 쓰는 근사 역행렬 | 많은 프로세스, 셋업 한 번으로 여러 번 풀기 | 한 번만 풀 때. 셋업이 더 김 |
 | `solve.balanced` | false | ILU 삼각 풀이의 장벽 수 감소 | 셋업 한 번으로 여러 번 풀기 | 한 번만 풀 때 |

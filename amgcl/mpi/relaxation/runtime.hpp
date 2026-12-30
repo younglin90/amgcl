@@ -45,6 +45,7 @@ THE SOFTWARE.
 #include <amgcl/relaxation/runtime.hpp>
 #include <amgcl/mpi/relaxation/fc_jacobi.hpp>
 #include <amgcl/mpi/relaxation/fsai.hpp>
+#include <amgcl/mpi/relaxation/line.hpp>
 #include <amgcl/mpi/relaxation/spai0.hpp>
 #include <amgcl/mpi/util.hpp>
 #include <amgcl/mpi/distributed_matrix.hpp>
@@ -90,6 +91,7 @@ struct wrapper {
             AMGCL_RELAX_DISTR(spai0);
             AMGCL_RELAX_DISTR(fc_jacobi);
             AMGCL_RELAX_DISTR(fsai);
+            AMGCL_RELAX_DISTR(line);
             AMGCL_RELAX_LOCAL_DISTR(chebyshev);
             AMGCL_RELAX_LOCAL_LOCAL(damped_jacobi);
             AMGCL_RELAX_LOCAL_LOCAL(ilu0);
@@ -124,6 +126,7 @@ struct wrapper {
             AMGCL_RELAX_DISTR(spai0);
             AMGCL_RELAX_DISTR(fc_jacobi);
             AMGCL_RELAX_DISTR(fsai);
+            AMGCL_RELAX_DISTR(line);
             AMGCL_RELAX_LOCAL(damped_jacobi);
             AMGCL_RELAX_LOCAL(ilu0);
             AMGCL_RELAX_LOCAL(ilu0_chow_patel);
@@ -166,6 +169,7 @@ struct wrapper {
             AMGCL_RELAX_DISTR(spai0);
             AMGCL_RELAX_DISTR(fc_jacobi);
             AMGCL_RELAX_DISTR(fsai);
+            AMGCL_RELAX_DISTR(line);
             AMGCL_RELAX_LOCAL_DISTR(damped_jacobi);
             AMGCL_RELAX_LOCAL_DISTR(ilu0);
             AMGCL_RELAX_LOCAL_DISTR(ilu0_chow_patel);
@@ -209,6 +213,7 @@ struct wrapper {
             AMGCL_RELAX_DISTR(spai0);
             AMGCL_RELAX_DISTR(fc_jacobi);
             AMGCL_RELAX_DISTR(fsai);
+            AMGCL_RELAX_DISTR(line);
             AMGCL_RELAX_LOCAL_DISTR(damped_jacobi);
             AMGCL_RELAX_LOCAL_DISTR(ilu0);
             AMGCL_RELAX_LOCAL_DISTR(ilu0_chow_patel);
@@ -252,6 +257,7 @@ struct wrapper {
             AMGCL_RELAX_DISTR(spai0);
             AMGCL_RELAX_DISTR(fc_jacobi);
             AMGCL_RELAX_DISTR(fsai);
+            AMGCL_RELAX_DISTR(line);
             AMGCL_RELAX_LOCAL_DISTR(damped_jacobi);
             AMGCL_RELAX_LOCAL_DISTR(ilu0);
             AMGCL_RELAX_LOCAL_DISTR(ilu0_chow_patel);
@@ -293,6 +299,7 @@ struct wrapper {
             AMGCL_RELAX_DISTR(spai0);
             AMGCL_RELAX_DISTR(fc_jacobi);
             AMGCL_RELAX_DISTR(fsai);
+            AMGCL_RELAX_DISTR(line);
             AMGCL_RELAX_LOCAL_DISTR(damped_jacobi);
             AMGCL_RELAX_LOCAL_LOCAL(gauss_seidel);
             AMGCL_RELAX_LOCAL_DISTR(ilu0);

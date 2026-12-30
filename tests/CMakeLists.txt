@@ -381,7 +381,7 @@ if (TARGET mpi_target)
         "OMPI_MCA_rmaps_base_oversubscribe=1"
         "PRTE_MCA_rmaps_default_mapping_policy=:oversubscribe"
         )
-    foreach(name spmv rebuild krylov merge partitioned pipeline cycle coarsening components direct preconditioners initial_guess multi_rhs online_solver relaxation)
+    foreach(name spmv rebuild krylov merge partitioned pipeline cycle coarsening components direct preconditioners initial_guess multi_rhs online_solver relaxation line)
         add_executable(test_mpi_${name} test_mpi_${name}.cpp)
         target_link_libraries(test_mpi_${name} amgcl mpi_target)
         set(sizes 1 3)

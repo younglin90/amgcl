@@ -139,8 +139,12 @@ Coarsening along the lines of strong connections
 
    The preconditioner should not use ``builtin_sell_bf16`` with these settings:
    the values rounded to 16 bits are not accurate enough for the strongest
-   connections, and the number of iterations grows several times. There is no
-   distributed version.
+   connections, and the number of iterations grows several times.
+
+   The distributed version (``<amgcl/mpi/coarsening/line_aggregation.hpp>``) has
+   the same parameters. Each process coarsens its own part of the lines, so the
+   mesh should be partitioned along the lines when this is possible, for example
+   with the strength of the connections as the weights of the edges.
 
    .. cpp:class:: params
 

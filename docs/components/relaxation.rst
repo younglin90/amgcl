@@ -529,9 +529,10 @@ Line relaxation
 
    This is for the strongly stretched meshes, and works best together with
    :cpp:class:`amgcl::coarsening::line_aggregation`. Without lines in the matrix it
-   is the same as SPAI-0. Only for the backends that work in the host memory, and
-   there is no distributed version. Do not use it with ``builtin_sell_bf16``. For
-   dominating convection ILU0 is faster.
+   is the same as SPAI-0. Only for the backends that work in the host memory. Do
+   not use it with ``builtin_sell_bf16``. For dominating convection ILU0 is faster.
+   In the distributed version (``<amgcl/mpi/relaxation/line.hpp>``) the lines are cut
+   by the boundaries between the processes.
 
    .. cpp:class:: params
 

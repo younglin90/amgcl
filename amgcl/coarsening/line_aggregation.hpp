@@ -150,13 +150,16 @@ struct line_aggregation : public smoothed_aggregation<Backend> {
     }
 
     private:
-        // Interpolation for a variable from one or two segments. The second
-        // column is equal to -2 - i for the aggregate of the variable i.
+        // Interpolation for a variable from one or two segments. The first one is
+        // the segment of the variable. The second column is equal to -2 - i for
+        // the aggregate of the variable i.
         struct weights {
             ptrdiff_t col[2];
             float     val[2];
         };
 
+    public:
+        /// Prolongation from the segments of the lines and the aggregates of the other variables.
         template <class Matrix>
         std::shared_ptr<Matrix> prolongation(const Matrix &A, const detail::matrix_lines &lines) {
             typedef typename backend::value_type<Matrix>::type value_type;
@@ -260,6 +263,7 @@ struct line_aggregation : public smoothed_aggregation<Backend> {
             return P;
         }
 
+    private:
         // The variables that are only connected with the segments join those,
         // instead of making an aggregate each. Returns the new number of aggregates.
         template <class Matrix>

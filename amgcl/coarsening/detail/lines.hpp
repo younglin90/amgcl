@@ -92,6 +92,10 @@ struct matrix_lines {
     size_t count() const { return ptr.size() - 1; }
 
     /// Finds the lines in the matrix with sorted rows.
+    /**
+     * The matrix may have columns with numbers above the number of rows (those
+     * are the variables of the other processes). The lines never go there.
+     */
     template <class Matrix>
     matrix_lines(const Matrix &A, float strength) : ptr(1, 0) {
         const ptrdiff_t n = backend::rows(A);
@@ -112,7 +116,7 @@ struct matrix_lines {
 
             for(int k = 0, m = 0; k < node[i].strong; ++k) {
                 const ptrdiff_t j = node[i].col[k];
-                if (node[j].follows(i)) nxt[m++] = j;
+                if (j < n && node[j].follows(i)) nxt[m++] = j;
             }
 
             if (nxt[0] >= 0) ++covered;

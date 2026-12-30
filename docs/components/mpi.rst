@@ -15,7 +15,8 @@ Preconditioners    AMG, single-level relaxation, dummy, nested solver, CPR,
                    subdomain deflation
 Coarsening         ``aggregation``, ``smoothed_aggregation``,
                    ``smoothed_aggr_emin``, ``ruge_stuben``, ``lair``,
-                   ``quality_aggregation``, ``as_scalar``
+                   ``quality_aggregation``, ``line_aggregation``,
+                   ``as_scalar``
 Relaxation         All of the smoothers from :doc:`relaxation`
 Direct solvers     ``skyline_lu``, ``eigen_splu``, ``pastix`` (5 or 6),
                    ``cudss``
@@ -27,7 +28,8 @@ Repartitioning     ``merge``, ``parmetis``, ``ptscotch``
 
 The Gauss-Seidel smoother is hybrid: the unknowns of the other processes are
 exchanged once before each sweep, and the sweep itself is local. The incomplete
-factorizations and SPAI-1 only use the local (diagonal) block of the matrix. The
+factorizations and SPAI-1 only use the local (diagonal) block of the matrix, and the line relaxation
+cuts the lines at the boundaries between the processes. The
 number of iterations may thus slightly depend on the number of processes.
 
 Performance considerations

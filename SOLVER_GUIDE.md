@@ -172,7 +172,7 @@ stretching or only jumps. Change it for these matrices:
 | Matrix | Change |
 |---|---|
 | Strongly stretched cells, finite volumes | `line_aggregation` with the `line` relaxation, below. It took 16 to 43% less time than the best of the other settings on five grids, and the same time on the sixth one |
-| Same with MPI | Smoothed aggregation with SPAI0 |
+| Same with MPI | Same settings, with `builtin_sell<float>` as well. With four processes it took 8 to 58% less time than the best of the other settings on five grids, and the same time on the sixth one. Give the strength of the connections to the partitioner as the weights of the edges, so that the lines are not cut. When many of them are cut there is no gain |
 | Stretched cells together with jumps | `line_aggregation`, or `classical` coarsening, below. Prefer `classical` when the matrix is scaled by its diagonal |
 | Hexahedral finite elements on flat cells, where SPAI0 does not converge | Chebyshev relaxation: `degree=2`, `optimal=true`, `l1=true`, and `precond.coarsening.aggr.eps_signed=0.32` |
 
@@ -815,7 +815,7 @@ of `amgcl::amg` with the builtin backend.
 | `aggr.mis2` | false | Larger aggregates | ILU0 for convection with MPI | Diffusion, elasticity |
 | `aggr.parallel` | false | Parallel aggregation. No MPI | Setup for diffusion | Strongly stretched cells, small matrices |
 | `distributed_lumping` | false | Keeps the sign of the diagonal in smoothed aggregation | A safeguard, rarely changes anything | |
-| `type=line_aggregation` | | Smoothed aggregation with coarsening along the lines of strong connections. No MPI | Strongly stretched cells, with `line` or ILU0 relaxation | Uniform grids, where nothing changes |
+| `type=line_aggregation` | | Smoothed aggregation with coarsening along the lines of strong connections | Strongly stretched cells, with `line` or ILU0 relaxation | Uniform grids, where nothing changes. Convection with MPI |
 | `type=classical` | | Classical AMG with distance-two interpolation. Scalar values, no MPI | Stretching together with jumps | Plain diffusion |
 | `aggressive_levels` | 0 | Smaller hierarchy with `classical` | Memory, some of the stretched grids | |
 | `type=lair` | | Reduction-based AMG for convection | Pe of about 10 and more, see [case 4](#4-convection-and-diffusion) | Diffusion |
@@ -836,7 +836,7 @@ of `amgcl::amg` with the builtin backend.
 | Option | Default | Purpose | Helps | Does not help |
 |---|---|---|---|---|
 | `optimal`, `l1` | false | Better Chebyshev polynomials. Use both with `degree=2` | Stretched cells, jumps, elasticity (`degree=4`, `kind=4`) | Convection |
-| `type=line` | | Solves the problem along the lines of strong connections. No MPI | Strongly stretched cells, with `line_aggregation` | Convection, where ILU0 is faster |
+| `type=line` | | Solves the problem along the lines of strong connections | Strongly stretched cells, with `line_aggregation` | Convection, where ILU0 is faster |
 | `block_rows` | 0 (off), try 1024 | Chebyshev in a single pass over the matrix | Large 2D problems, one thread | Matrices that fit into the cache |
 | `type=fsai` | | Approximate inverse, only uses matrix products | Many processes, one setup for many solutions | A single solution: the setup is longer |
 | `solve.balanced` | false | Fewer barriers in the ILU triangular solution | One setup for many solutions | A single solution |
