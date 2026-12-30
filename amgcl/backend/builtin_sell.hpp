@@ -151,6 +151,12 @@ class sell_array {
  * distances to it. Chunks where those do not fit into 16 bits use 32-bit column
  * numbers. Chunks where the padding would take too much are stored by rows.
  *
+ * With a regular mesh the columns next to each other in a chunk are often
+ * consecutive. The groups are then the diagonals of the chunk, with zeros for the
+ * rows that do not have some of them. This needs one column per group, and the
+ * elements of the vector are loaded and not gathered. This is used when it takes
+ * less memory.
+ *
  * \param V Value type. Products with scalars and static matrices are vectorized.
  * \param S Type used to store the values, or the elements of the block values.
  *          May be set to amgcl::backend::bfloat16 when V has the elements of
@@ -182,7 +188,7 @@ struct sell {
     detail::sell_array<uint16_t>           col; ///< Column numbers, see detail::sell_layout.
     detail::sell_array<storage_type>       val;
 
-    /// Copies any matrix that supports iteration over the rows.
+    /// Copies any matrix that supports row_nonzeros() and iteration over the rows.
     template <class Matrix>
     explicit sell(const Matrix &A)
         : nrows(backend::rows(A)), ncols(backend::cols(A)), nnz(0),
@@ -199,11 +205,11 @@ struct sell {
         ptrdiff_t total = 0;
 #pragma omp parallel reduction(+:total)
         {
-            std::vector<col_type> cmin, cmax;
+            std::vector<col_type> cmin, cmax, diag;
 
 #pragma omp for schedule(static)
             for(ptrdiff_t c = 0; c < n; ++c)
-                total += init_chunk(A, c, cmin, cmax);
+                total += init_chunk(A, c, cmin, cmax, diag);
         }
         nnz = total;
 
@@ -222,8 +228,13 @@ struct sell {
 
         // The memory is touched here for the first time by the same threads
         // that use it in the matrix-vector products.
-#pragma omp parallel for schedule(static)
-        for(ptrdiff_t c = 0; c < n; ++c) fill_chunk(A, c);
+#pragma omp parallel
+        {
+            std::vector<col_type> diag;
+
+#pragma omp for schedule(static)
+            for(ptrdiff_t c = 0; c < n; ++c) fill_chunk(A, c, diag);
+        }
     }
 
     /// The end of the range of rows in the given chunk.
@@ -238,11 +249,26 @@ struct sell {
             // the 32-bit columns.
             row_iterator(const uint16_t *col, const uint16_t *base, const storage_type *val,
                     int32_t n, bool by_rows)
-                : m_col(col), m_base(base), m_val(val), m_left(n), m_stride(by_rows ? 1 : chunk) {}
+                : m_col(col), m_base(base), m_mask(0), m_val(val), m_left(n), m_stride(by_rows ? 1 : chunk), m_row(0) {}
+
+            // The row number r of a chunk stored by diagonals.
+            row_iterator(const uint16_t *base, const uint16_t *mask, const storage_type *val, int32_t n, int32_t r)
+                : m_col(0), m_base(base), m_mask(mask), m_val(val), m_left(n), m_stride(chunk), m_row(r)
+            {
+                if (m_left) skip();
+            }
 
             operator bool() const { return m_left > 0; }
 
             row_iterator& operator++() {
+                if (m_mask) {
+                    if (--m_left) {
+                        next();
+                        skip();
+                    }
+                    return *this;
+                }
+
                 if (m_base) {
                     m_col  += m_stride;
                     m_base += 2;
@@ -255,6 +281,7 @@ struct sell {
             }
 
             col_type col() const {
+                if (m_mask) return detail::sell_int32(m_base) + m_row;
                 return m_base ? detail::sell_int32(m_base) + *m_col : detail::sell_int32(m_col);
             }
 
@@ -263,9 +290,20 @@ struct sell {
         private:
             const uint16_t     *m_col;
             const uint16_t     *m_base;
+            const uint16_t     *m_mask;
             const storage_type *m_val;
             int32_t             m_left;
             ptrdiff_t           m_stride;
+            int32_t             m_row;
+
+            void next() {
+                ++m_mask;
+                m_base += 2;
+                m_val  += m_stride * dim * dim;
+            }
+
+            // Go to the next diagonal with a nonzero in this row.
+            void skip() { while(!(*m_mask >> m_row & 1)) next(); }
     };
 
     row_iterator row_begin(size_t row) const {
@@ -284,6 +322,10 @@ struct sell {
         }
 
         const size_t shift = row - c * chunk;
+
+        if (h.layout == detail::sell_diagonal)
+            return row_iterator(pc, pc + 2 * static_cast<ptrdiff_t>(h.width), pv + shift, w,
+                    static_cast<int32_t>(shift));
 
         if (h.layout == detail::sell_long)
             return row_iterator(pc + 2 * shift, 0, pv + shift, w, false);
@@ -319,34 +361,47 @@ struct sell {
                 pc[2 * width + j * chunk + r] = static_cast<uint16_t>(k - first(pc, j, false));
         }
 
+        // Finds the diagonals of a chunk, that is the columns they have in its
+        // first row. Returns false when these should not be used, or when there
+        // are more than the given number of those.
+        template <class Matrix>
+        bool find_diagonals(const Matrix &A, ptrdiff_t c, size_t limit, std::vector<col_type> &diag) const {
+            diag.clear();
+
+            for(ptrdiff_t i = c * chunk, e = row_end(c), r = 0; i < e; ++i, ++r) {
+                size_t j = 0;
+                for(auto a = backend::row_begin(A, i); a; ++a, ++j) {
+                    const col_type k = static_cast<col_type>(static_cast<ptrdiff_t>(a.col()) - r);
+
+                    // The order of the nonzeros in a row should not change.
+                    if (j && k < diag[j-1]) return false;
+
+                    while(j < diag.size() && diag[j] < k) ++j;
+                    if (j < diag.size() && diag[j] == k) continue;
+                    if (diag.size() == limit) return false;
+                    diag.insert(diag.begin() + j, k);
+                }
+            }
+
+            // The whole diagonal is read from the vector.
+            return !diag.empty() && diag.front() >= 0 &&
+                static_cast<size_t>(diag.back()) + chunk <= ncols;
+        }
+
         // Chooses the layout, and saves the size of the chunk instead of its
         // position. Returns the number of nonzeros.
         template <class Matrix>
         ptrdiff_t init_chunk(const Matrix &A, ptrdiff_t c,
-                std::vector<col_type> &cmin, std::vector<col_type> &cmax)
+                std::vector<col_type> &cmin, std::vector<col_type> &cmax, std::vector<col_type> &diag)
         {
             ptrdiff_t sum = 0;
             int32_t   max = 0;
 
             for(ptrdiff_t i = c * chunk, e = row_end(c); i < e; ++i) {
-                int32_t w = 0;
-                for(auto a = backend::row_begin(A, i); a; ++a, ++w) {
-                    const col_type k = static_cast<col_type>(a.col());
-
-                    if (w == max) {
-                        if (static_cast<size_t>(w) == cmin.size()) {
-                            cmin.push_back(k);
-                            cmax.push_back(k);
-                        }
-                        cmin[w] = cmax[w] = k;
-                        ++max;
-                    } else {
-                        cmin[w] = std::min(cmin[w], k);
-                        cmax[w] = std::max(cmax[w], k);
-                    }
-                }
+                const int32_t w = static_cast<int32_t>(backend::row_nonzeros(A, i));
                 len.data()[i] = w;
                 sum += w;
+                max = std::max(max, w);
             }
 
             const ptrdiff_t slots = static_cast<ptrdiff_t>(max) * chunk;
@@ -359,6 +414,30 @@ struct sell {
                 h.val    = sum * dim * dim;
                 h.col    = 2 * sum;
                 return sum;
+            }
+
+            // The most diagonals that do not take more memory than 16-bit distances.
+            const size_t values = chunk * dim * dim * sizeof(storage_type);
+            const size_t limit  = max * (4 + 2 * chunk + values) / (6 + values);
+
+            if (chunk <= 16 && find_diagonals(A, c, limit, diag)) {
+                h.layout = detail::sell_diagonal;
+                h.width  = static_cast<int32_t>(diag.size());
+                h.val    = static_cast<ptrdiff_t>(diag.size()) * chunk * dim * dim;
+                h.col    = 3 * diag.size();
+                return sum;
+            }
+
+            cmin.assign(max, std::numeric_limits<col_type>::max());
+            cmax.assign(max, 0);
+
+            for(ptrdiff_t i = c * chunk, e = row_end(c); i < e; ++i) {
+                int32_t j = 0;
+                for(auto a = backend::row_begin(A, i); a; ++a, ++j) {
+                    const col_type k = static_cast<col_type>(a.col());
+                    cmin[j] = std::min(cmin[j], k);
+                    cmax[j] = std::max(cmax[j], k);
+                }
             }
 
             h.layout = detail::sell_short;
@@ -376,7 +455,7 @@ struct sell {
         }
 
         template <class Matrix>
-        void fill_chunk(const Matrix &A, ptrdiff_t c) {
+        void fill_chunk(const Matrix &A, ptrdiff_t c, std::vector<col_type> &diag) {
             const detail::sell_chunk &h = chunks.data()[c];
 
             uint16_t     *pc = col.data() + h.col;
@@ -390,6 +469,31 @@ struct sell {
                         detail::sell_int32(pc, static_cast<int32_t>(a.col()));
                         storage::store(a.value(), pv, 1);
                     }
+                }
+                return;
+            }
+
+            if (h.layout == detail::sell_diagonal) {
+                find_diagonals(A, c, h.width, diag);
+
+                uint16_t *mask = pc + 2 * diag.size();
+                for(size_t j = 0; j < diag.size(); ++j) {
+                    detail::sell_int32(pc + 2 * j, diag[j]);
+                    mask[j] = 0;
+                }
+
+                for(ptrdiff_t r = 0; r < chunk; ++r) {
+                    size_t j = 0;
+                    if (beg + r < end) {
+                        for(auto a = backend::row_begin(A, beg + r); a; ++a, ++j) {
+                            for(; diag[j] + r != static_cast<ptrdiff_t>(a.col()); ++j)
+                                storage::store(math::zero<V>(), pv + j * chunk * dim * dim + r, chunk);
+                            storage::store(a.value(), pv + j * chunk * dim * dim + r, chunk);
+                            mask[j] |= static_cast<uint16_t>(1u << r);
+                        }
+                    }
+                    for(; j < diag.size(); ++j)
+                        storage::store(math::zero<V>(), pv + j * chunk * dim * dim + r, chunk);
                 }
                 return;
             }

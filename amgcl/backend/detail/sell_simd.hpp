@@ -101,13 +101,15 @@ namespace detail {
 enum sell_layout {
     sell_short,  ///< w first (smallest) 32-bit columns, then C * w 16-bit distances to those.
     sell_long,   ///< C * w 32-bit columns.
+    sell_diagonal, ///< The columns grow by one with the row in each of w groups: w 32-bit columns
+                   ///< of the first row, then w masks with the bits set for the nonzeros.
     sell_by_rows ///< 32-bit columns of the first row, then those of the second one, and so on.
 };
 
 struct sell_chunk {
     ptrdiff_t   val;    ///< Position of the first value.
     ptrdiff_t   col;    ///< Position of the first column.
-    int32_t     width;  ///< The length of the longest row.
+    int32_t     width;  ///< The length of the longest row, or the number of diagonals.
     sell_layout layout;
 };
 
@@ -166,6 +168,9 @@ struct sell_index_avx2_8 {
                 _mm256_cvtepu16_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(p))));
     }
     AMGCL_SELL_OP index scale(index i, int n) { return _mm256_mullo_epi32(i, _mm256_set1_epi32(n)); }
+    AMGCL_SELL_OP index sequence(int32_t base) {
+        return _mm256_add_epi32(_mm256_set1_epi32(base), _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7));
+    }
 };
 
 struct sell_index_avx2_4 {
@@ -176,12 +181,16 @@ struct sell_index_avx2_4 {
                 _mm_cvtepu16_epi32(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(p))));
     }
     AMGCL_SELL_OP index scale(index i, int n) { return _mm_mullo_epi32(i, _mm_set1_epi32(n)); }
+    AMGCL_SELL_OP index sequence(int32_t base) {
+        return _mm_add_epi32(_mm_set1_epi32(base), _mm_setr_epi32(0, 1, 2, 3));
+    }
 };
 
 struct sell_ops_avx2_float : sell_index_avx2_8 {
     static const int lanes = 8;
     typedef __m256 reg;
     AMGCL_SELL_OP reg  zero()                       { return _mm256_setzero_ps(); }
+    AMGCL_SELL_OP reg  load(const float *x)         { return _mm256_loadu_ps(x); }
     AMGCL_SELL_OP reg  gather(const float *x, index i) { return _mm256_i32gather_ps(x, i, 4); }
     AMGCL_SELL_OP reg  fmadd(reg a, reg b, reg c)   { return _mm256_fmadd_ps(a, b, c); }
     AMGCL_SELL_OP void store(float *p, reg a)       { _mm256_storeu_ps(p, a); }
@@ -202,6 +211,7 @@ struct sell_ops_avx2_double : sell_index_avx2_4 {
     static const int lanes = 4;
     typedef __m256d reg;
     AMGCL_SELL_OP reg  zero()                        { return _mm256_setzero_pd(); }
+    AMGCL_SELL_OP reg  load(const double *x)         { return _mm256_loadu_pd(x); }
     AMGCL_SELL_OP reg  gather(const double *x, index i) { return _mm256_i32gather_pd(x, i, 8); }
     AMGCL_SELL_OP reg  fmadd(reg a, reg b, reg c)    { return _mm256_fmadd_pd(a, b, c); }
     AMGCL_SELL_OP void store(double *p, reg a)       { _mm256_storeu_pd(p, a); }
@@ -238,6 +248,11 @@ struct sell_ops_avx512_float {
                 _mm512_cvtepu16_epi32(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(p))));
     }
     AMGCL_SELL_OP index scale(index i, int n)         { return _mm512_mullo_epi32(i, _mm512_set1_epi32(n)); }
+    AMGCL_SELL_OP index sequence(int32_t base) {
+        return _mm512_add_epi32(_mm512_set1_epi32(base),
+                _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15));
+    }
+    AMGCL_SELL_OP reg   load(const float *x)          { return _mm512_loadu_ps(x); }
     AMGCL_SELL_OP reg   zero()                        { return _mm512_setzero_ps(); }
     AMGCL_SELL_OP reg   gather(const float *x, index i) { return _mm512_i32gather_ps(i, x, 4); }
     AMGCL_SELL_OP reg   fmadd(reg a, reg b, reg c)    { return _mm512_fmadd_ps(a, b, c); }
@@ -265,6 +280,10 @@ struct sell_ops_avx512_double {
                 _mm256_cvtepu16_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(p))));
     }
     AMGCL_SELL_OP index scale(index i, int n)         { return _mm256_mullo_epi32(i, _mm256_set1_epi32(n)); }
+    AMGCL_SELL_OP index sequence(int32_t base) {
+        return _mm256_add_epi32(_mm256_set1_epi32(base), _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7));
+    }
+    AMGCL_SELL_OP reg   load(const double *x)         { return _mm512_loadu_pd(x); }
     AMGCL_SELL_OP reg   zero()                        { return _mm512_setzero_pd(); }
     AMGCL_SELL_OP reg   gather(const double *x, index i) { return _mm512_i32gather_pd(i, x, 8); }
     AMGCL_SELL_OP reg   fmadd(reg a, reg b, reg c)    { return _mm512_fmadd_pd(a, b, c); }
@@ -336,22 +355,37 @@ target void name(const sell_view<T> &A, ptrdiff_t nrows, const X *x,           \
             typename op::reg sum[N];                                           \
             for(int k = 0; k < N; ++k) sum[k] = op::zero();                    \
                                                                                \
-            for(ptrdiff_t j = 0; j < w; ++j, val += C * N * N) {               \
-                typename op::index i;                                          \
-                if (is_long) {                                                 \
-                    i = op::columns(col);                                      \
-                    col += 2 * C;                                              \
-                } else {                                                       \
-                    i = op::columns(sell_int32(base + 2 * j), col);            \
-                    col += C;                                                  \
+            if (h.layout == sell_diagonal) {                                   \
+                for(ptrdiff_t j = 0; j < w; ++j, val += C * N * N) {           \
+                    const ptrdiff_t first = sell_int32(base + 2 * j) + r;      \
+                    typename op::index i;                                      \
+                    if (N > 1) i = op::scale(op::sequence(first), N);          \
+                    for(int l = 0; l < N; ++l) {                               \
+                        const typename op::reg y = N == 1 ?                    \
+                            op::load(x + first) : op::gather(x + l, i);        \
+                        for(int k = 0; k < N; ++k)                             \
+                            sum[k] = op::fmadd(                                \
+                                    op::values(val + (k * N + l) * C), y, sum[k]);\
+                    }                                                          \
                 }                                                              \
-                if (N > 1) i = op::scale(i, N);                                \
+            } else {                                                           \
+                for(ptrdiff_t j = 0; j < w; ++j, val += C * N * N) {           \
+                    typename op::index i;                                      \
+                    if (is_long) {                                             \
+                        i = op::columns(col);                                  \
+                        col += 2 * C;                                          \
+                    } else {                                                   \
+                        i = op::columns(sell_int32(base + 2 * j), col);        \
+                        col += C;                                              \
+                    }                                                          \
+                    if (N > 1) i = op::scale(i, N);                            \
                                                                                \
-                for(int l = 0; l < N; ++l) {                                   \
-                    const typename op::reg y = op::gather(x + l, i);           \
-                    for(int k = 0; k < N; ++k)                                 \
-                        sum[k] = op::fmadd(                                    \
-                                op::values(val + (k * N + l) * C), y, sum[k]); \
+                    for(int l = 0; l < N; ++l) {                               \
+                        const typename op::reg y = op::gather(x + l, i);       \
+                        for(int k = 0; k < N; ++k)                             \
+                            sum[k] = op::fmadd(                                \
+                                    op::values(val + (k * N + l) * C), y, sum[k]);\
+                    }                                                          \
                 }                                                              \
             }                                                                  \
                                                                                \
