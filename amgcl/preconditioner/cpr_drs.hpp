@@ -42,6 +42,7 @@ THE SOFTWARE.
 #include <amgcl/backend/detail/mixing.hpp>
 #include <amgcl/backend/detail/update.hpp>
 #include <amgcl/detail/rebuild.hpp>
+#include <amgcl/detail/pressure_rows.hpp>
 #include <amgcl/util.hpp>
 
 namespace amgcl {
@@ -90,11 +91,22 @@ class cpr_drs {
             double eps_dd;
             double eps_ps;
 
+
+            /// Only compute the residual of the pressure equations after the first stage.
+            /**
+             * The rows of the pressure equations are combined during the setup
+             * and stored as another matrix. With the block size B it has B
+             * times fewer values than the system matrix, and replaces the
+             * product with that one on each application. The result only
+             * differs by the rounding errors.
+             */
+            bool pressure_residual;
+
             std::vector<double> weights;
 
             params()
                 : block_size(math::static_rows<value_type>::value == 1 ? 2 : math::static_rows<value_type>::value),
-                  active_rows(0), eps_dd(0.2), eps_ps(0.02) {}
+                  active_rows(0), eps_dd(0.2), eps_ps(0.02), pressure_residual(false) {}
 
 #ifndef AMGCL_NO_BOOST
             params(const boost::property_tree::ptree &p)
@@ -103,7 +115,8 @@ class cpr_drs {
                   AMGCL_PARAMS_IMPORT_VALUE(p, block_size),
                   AMGCL_PARAMS_IMPORT_VALUE(p, active_rows),
                   AMGCL_PARAMS_IMPORT_VALUE(p, eps_dd),
-                  AMGCL_PARAMS_IMPORT_VALUE(p, eps_ps)
+                  AMGCL_PARAMS_IMPORT_VALUE(p, eps_ps),
+                  AMGCL_PARAMS_IMPORT_VALUE(p, pressure_residual)
             {
                 void  *ptr = 0;
                 size_t n   = 0;
@@ -122,7 +135,7 @@ class cpr_drs {
                             static_cast<double*>(ptr) + n);
                 }
 
-                check_params(p, {"pprecond", "sprecond", "block_size", "active_rows", "eps_dd", "eps_ps", "weights", "weights_size"});
+                check_params(p, {"pprecond", "sprecond", "block_size", "active_rows", "eps_dd", "eps_ps", "weights", "weights_size", "pressure_residual"});
             }
 
             void get(boost::property_tree::ptree &p, const std::string &path = "") const
@@ -133,6 +146,7 @@ class cpr_drs {
                 AMGCL_PARAMS_EXPORT_VALUE(p, path, active_rows);
                 AMGCL_PARAMS_EXPORT_VALUE(p, path, eps_dd);
                 AMGCL_PARAMS_EXPORT_VALUE(p, path, eps_ps);
+                AMGCL_PARAMS_EXPORT_VALUE(p, path, pressure_residual);
             }
 #endif
         } prm;
@@ -164,9 +178,15 @@ class cpr_drs {
             AMGCL_TIC("sprecond");
             S->apply(rhs, x);
             AMGCL_TOC("sprecond");
-            backend::residual(rhs, S->system_matrix(), x, *rs);
 
-            backend::spmv(one, *Fpp, *rs, zero, *rp);
+            if (Kp) {
+                backend::spmv( one, *Fpp, rhs, zero, *rp);
+                backend::spmv(-one, *Kp, x, one, *rp);
+            } else {
+                backend::residual(rhs, S->system_matrix(), x, *rs);
+                backend::spmv(one, *Fpp, *rs, zero, *rp);
+            }
+
             AMGCL_TIC("pprecond");
             P->apply(*rp, *xp);
             AMGCL_TOC("pprecond");
@@ -203,6 +223,8 @@ class cpr_drs {
                   bprm,
                   std::integral_constant<bool, math::static_rows<value_type>::value == 1>()
                 );
+            } else {
+              set_pressure_rows(*K_ptr, bprm);
             }
         }
 
@@ -266,7 +288,7 @@ class cpr_drs {
                     return std::make_shared<SPrecond>(K, prm.sprecond, bprm); });
             AMGCL_TOC("sprecond");
 
-            backend::detail::assign_matrix<backend_type_p>(Fpp, fpp, bprm);
+            set_transfer(fpp, K, bprm);
             AMGCL_TOC("rebuild");
 
             return true;
@@ -284,7 +306,8 @@ class cpr_drs {
         std::shared_ptr<PPrecond> P;
         std::shared_ptr<SPrecond> S;
 
-        std::shared_ptr<matrix_p> Fpp, Scatter;
+        std::shared_ptr<matrix_p> Fpp, Scatter, Kp;
+        std::shared_ptr<build_matrix_p> bFpp; // Only used with pressure_residual.
         std::shared_ptr<vector>   rs;
         std::shared_ptr<vector_p> rp, xp;
 
@@ -419,12 +442,28 @@ class cpr_drs {
             S = std::make_shared<SPrecond>(K,   prm.sprecond, bprm);
             AMGCL_TOC("sprecond");
 
-            backend::detail::assign_matrix<backend_type_p>(Fpp, fpp, bprm);
+            set_transfer(fpp, K, bprm);
             Scatter = backend_type_p::copy_matrix(scatter_matrix(), bprm);
 
             rp = backend_type_p::create_vector(np, bprm);
             xp = backend_type_p::create_vector(np, bprm);
-            rs = backend_type::create_vector(n, bprm);
+            if (!prm.pressure_residual)
+                rs = backend_type::create_vector(n, bprm);
+        }
+
+        // Stores the pressure transfer operator on the backend.
+        void set_transfer(std::shared_ptr<build_matrix_p> fpp,
+                std::shared_ptr<build_matrix> K, const backend_params &bprm)
+        {
+            if (prm.pressure_residual) bFpp = fpp;
+            backend::detail::assign_matrix<backend_type_p>(Fpp, fpp, bprm);
+            set_pressure_rows(*K, bprm);
+        }
+
+        // Stores the rows of the pressure equations for the system matrix K.
+        void set_pressure_rows(const build_matrix &K, const backend_params &bprm) {
+            if (prm.pressure_residual)
+                backend::detail::assign_matrix<backend_type_p>(Kp, detail::pressure_rows(*bFpp, K), bprm);
         }
 
         // Adds the pressure correction to the first unknown in each cell.
@@ -535,7 +574,7 @@ class cpr_drs {
         void update_transfer(std::shared_ptr<build_matrix> K, const backend_params bprm, std::true_type)
         {
             auto fpp = std::get<0>(first_scalar_pass(K, /*get_app*/false));
-            backend::detail::assign_matrix<backend_type_p>(Fpp, fpp, bprm);
+            set_transfer(fpp, K, bprm);
         }
 
         // The system matrix has block values.
@@ -680,7 +719,7 @@ class cpr_drs {
                     }
                 }
             }
-            backend::detail::assign_matrix<backend_type_p>(Fpp, fpp, bprm);
+            set_transfer(fpp, K, bprm);
         }
 
 

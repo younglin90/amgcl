@@ -773,6 +773,7 @@ void setup(Solver::params &prm) {
 | `preconditioner::cptr` | 타원형 미지수가 둘 이상인 CPR | [7번](#7-결합계) |
 | `preconditioner::multilevel_ilu` | 대각에 0이 있는 행렬 | [7번](#7-결합계) |
 | `cpr`, `cpr_drs`, `cptr`, `schur_pressure_correction`의 `rebuild()` | 같은 구조에 새 값 적용. MPI에서는 내부 AMG에 `allow_rebuild=true` 설정 | [6번](#6-이어지는-계산) |
+| `cpr`, `cpr_drs`의 `pressure_residual=true` | 전체 행렬 곱을 압력 식만의 곱으로 대체. 셀당 미지수 3~4개에서 반복당 시간 4~16% 감소, 메모리 증가. MPI에서는 지원하지 않음 | [7번](#7-결합계) |
 
 ### 솔버
 
