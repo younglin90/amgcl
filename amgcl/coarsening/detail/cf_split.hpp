@@ -43,6 +43,18 @@ namespace amgcl {
 namespace coarsening {
 namespace detail {
 
+/// Sets the flag, which may be set by several threads at the same time.
+inline void raise_flag(char &flag) {
+#if defined(_OPENMP) && _OPENMP < 201107
+    // Atomic writes are not available, for example with MSVC.
+#  pragma omp atomic
+    flag |= 1;
+#else
+#  pragma omp atomic write
+    flag = 1;
+#endif
+}
+
 /// Adjacency lists of a directed graph.
 struct graph {
     std::vector<ptrdiff_t> ptr, col;
@@ -285,8 +297,7 @@ std::vector<char> pmis(const Graph &S, bool complete = false) {
                     const uint64_t v = weight[c];
                     const bool wins = (w > v) | ((w == v) & (i > c));
                     const ptrdiff_t loser = wins ? c : i;
-#pragma omp atomic write
-                    lost[loser] = 1;
+                    raise_flag(lost[loser]);
                 }
             }
 

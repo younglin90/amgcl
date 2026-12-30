@@ -41,6 +41,7 @@ THE SOFTWARE.
 #  include <omp.h>
 #endif
 
+#include <amgcl/coarsening/detail/cf_split.hpp>
 #include <amgcl/detail/sort_row.hpp>
 #include <amgcl/util.hpp>
 #include <amgcl/mpi/util.hpp>
@@ -539,8 +540,7 @@ std::vector<char> pmis(communicator comm, const extended_matrix<Backend> &E, con
                 const uint64_t v = weight[c];
                 const bool wins = w != v ? w > v : E.global_index(i) > E.global_index(c);
                 const ptrdiff_t loser = wins ? c : i;
-#pragma omp atomic write
-                lost[loser] = 1;
+                amgcl::coarsening::detail::raise_flag(lost[loser]);
             }
         }
 
