@@ -436,17 +436,20 @@ prm.precond.allow_rebuild = true;
 Solver solve(A, prm);
 
 amgcl::initial_guess<SBackend> guess(n);
+std::shared_ptr<SBackend::matrix> As;
 
 for(int step = 0; step < nsteps; ++step) {
     // Update the values of A and f here.
-    SBackend::matrix As(A);
+    amgcl::backend::update_matrix<SBackend>(As, A);
     if (step > 0) solve.precond().rebuild(A);
 
-    guess(As, f, x);                            // sets x
-    std::tie(iters, error) = solve(As, f, x);
+    guess(*As, f, x);                           // sets x
+    std::tie(iters, error) = solve(*As, f, x);
     guess.update(x);                            // remembers x
 }
 ```
+
+`update_matrix`는 값만 바뀐 `builtin_sell` 행렬을 새로 복사하지 않고 그 자리에서 고칩니다. 다른 백엔드에서는 새로 복사합니다.
 
 행렬이 바뀌지 않았으면 재구성하지 마십시오. 초기 단계처럼 행렬이 크게 바뀐 뒤에는 새 셋업이 반복을 줄입니다.
 
@@ -478,7 +481,7 @@ for(int step = 0; step < nsteps; ++step) {
 | 위와 같고 열전도가 강함 | `cptr`. 온도가 주로 대류로 전달되면 발산하므로 쓰지 않음 |
 | 대각에 0이 있고 압력 미지수를 구분할 수 없거나, 다른 방법이 모두 수렴하지 않음 | `multilevel_ilu` |
 
-첫째와 셋째는 MPI판이 있고, 나머지는 OpenMP에서만 쓸 수 있습니다.
+`multilevel_ilu`를 뺀 나머지는 모두 MPI판이 있습니다.
 
 **Schur 압력 보정:** `pmask`는 압력 미지수에서 0이 아닌 값이며, 순서는 상관없습니다. 나머지 미지수는 모두 속도 블록에 들어갑니다.
 
@@ -656,6 +659,8 @@ void setup(Solver::params &prm) {
 | 프로세스가 많거나, 셋업 한 번으로 여러 번 풀기 | ILU0 대신 `precond.relax.type=fsai`. 반복 횟수가 프로세스 수에 거의 영향받지 않음 |
 | 확산 | 없음. `aggr.parallel`은 쓸 수 없음 |
 | 프로세스가 아주 많아 전역 축약이 시간의 큰 부분을 차지 | `solver.type=sketched_gmres`, `solver.s_step=5`. 반복 다섯 번에 축약 한 번. 64프로세스 모사에서만 이득을 확인 |
+| `mpi::pressure_transform`과 `mpi::coarsening::unknown_based` | `precond.precond.coarsening.aggr.mis2=true`, `precond.precond.repart.min_per_proc=2000`. `pmask`와 `kind`는 각 프로세스의 미지수를 나타냄 |
+| `mpi::cptr` | 없음. 한 셀의 미지수는 모두 같은 프로세스에 있어야 함 |
 
 ### 9. GPU
 

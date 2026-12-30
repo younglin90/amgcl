@@ -34,6 +34,7 @@ THE SOFTWARE.
 #include <memory>
 #include <amgcl/backend/builtin.hpp>
 #include <amgcl/backend/detail/setup.hpp>
+#include <amgcl/detail/spgemm_replay.hpp>
 
 namespace amgcl {
 namespace coarsening {
@@ -58,10 +59,75 @@ std::shared_ptr< backend::crs<V, C, P> > galerkin(
     return product(R, A, Pr);
 }
 
+/// Saved positions of the terms of the Galerkin product.
+/** There are none for the matrices that do not reside in the host memory. */
+template <class Matrix>
+struct galerkin_replay {
+    bool ready() const { return false; }
+    bool possible() const { return false; }
+    void clear() {}
+    size_t bytes() const { return 0; }
+    size_t released() const { return 0; }
+    bool record(const Matrix&, const Matrix&, const Matrix&, Matrix&, Matrix&) { return false; }
+    bool replay(const Matrix&, const Matrix&, const Matrix&, Matrix&, Matrix&) const { return false; }
+};
+
+template <class V, class C, class P>
+struct galerkin_replay< backend::crs<V, C, P> > {
+    typedef backend::crs<V, C, P> Matrix;
+
+    backend::spgemm_replay first, second;
+    size_t col_bytes; // The memory released from AP.
+    bool   too_big;
+
+    galerkin_replay() : col_bytes(0), too_big(false) {}
+
+    bool ready() const { return first && second; }
+
+    // Do not try again for the same patterns.
+    bool possible() const { return !too_big; }
+
+    void clear() {
+        first.clear();
+        second.clear();
+        col_bytes = 0;
+        too_big   = false;
+    }
+
+    size_t bytes()    const { return first.bytes() + second.bytes(); }
+    size_t released() const { return col_bytes; }
+
+    // The positions should not take more memory than the matrices involved.
+    // When these are known, the columns of AP are not needed.
+    bool record(const Matrix &A, const Matrix &Pr, const Matrix &R, Matrix &AP, Matrix &RAP) {
+        const size_t limit = backend::bytes(A) + backend::bytes(AP) + backend::bytes(RAP);
+
+        if (first.record(A, Pr, AP, limit) &&
+            second.record(R, AP, RAP, limit - first.bytes()))
+        {
+            col_bytes = sizeof(C) * backend::nonzeros(AP);
+            delete[] AP.col;
+            AP.col = 0;
+            return true;
+        }
+
+        clear();
+        too_big = true;
+        return false;
+    }
+
+    bool replay(const Matrix &A, const Matrix &Pr, const Matrix &R, Matrix &AP, Matrix &RAP) const {
+        return first.replay(A, Pr, AP) &&
+            // The pattern of AP is known to be the same now.
+            second.replay(R, AP, RAP, /*check_b*/false);
+    }
+};
+
 /// Results of the previous Galerkin product.
 /**
  * Allows to skip the symbolic part of the product when the hierarchy is rebuilt
- * for a matrix with the same sparsity pattern.
+ * for a matrix with the same sparsity pattern. The positions of the terms are
+ * saved as well when this happens for the first time.
  */
 template <class Matrix>
 struct galerkin_workspace {
@@ -70,6 +136,8 @@ struct galerkin_workspace {
 
     // RAP without the small entries, see amgcl/coarsening/detail/drop.hpp.
     std::shared_ptr<Matrix> lumped;
+
+    galerkin_replay<Matrix> terms;
 
     galerkin_workspace() {}
 
@@ -80,7 +148,15 @@ struct galerkin_workspace {
         AP.reset();
         RAP.reset();
         lumped.reset();
+        terms.clear();
         return *this;
+    }
+
+    // Memory that is not used by the hierarchy itself.
+    size_t bytes() const {
+        size_t b = terms.bytes();
+        if (AP) b += backend::bytes(*AP) - terms.released();
+        return b;
     }
 
     // The coarse matrix may only be overwritten when it is not used by anyone
@@ -114,16 +190,20 @@ std::shared_ptr<Matrix> galerkin(
 {
     using backend::spgemm_numeric;
 
-    if (!w.reusable() ||
-            !spgemm_numeric(A, P, *w.AP) ||
-            !spgemm_numeric(R, *w.AP, *w.RAP)
-            )
-    {
-        w.RAP.reset();
-        w.AP  = product(A, P);
-        w.RAP = product(R, *w.AP);
-        sort_rows(*w.RAP);
+    if (w.reusable()) {
+        if (w.terms.ready()) {
+            if (w.terms.replay(A, P, R, *w.AP, *w.RAP)) return w.RAP;
+        } else {
+            if (w.terms.possible() && w.terms.record(A, P, R, *w.AP, *w.RAP)) return w.RAP;
+            if (spgemm_numeric(A, P, *w.AP) && spgemm_numeric(R, *w.AP, *w.RAP)) return w.RAP;
+        }
     }
+
+    w.terms.clear();
+    w.RAP.reset();
+    w.AP  = product(A, P);
+    w.RAP = product(R, *w.AP);
+    sort_rows(*w.RAP);
 
     return w.RAP;
 }
