@@ -436,17 +436,20 @@ prm.precond.allow_rebuild = true;
 Solver solve(A, prm);
 
 amgcl::initial_guess<SBackend> guess(n);
+std::shared_ptr<SBackend::matrix> As;
 
 for(int step = 0; step < nsteps; ++step) {
     // Update the values of A and f here.
-    SBackend::matrix As(A);
+    amgcl::backend::update_matrix<SBackend>(As, A);
     if (step > 0) solve.precond().rebuild(A);
 
-    guess(As, f, x);                            // sets x
-    std::tie(iters, error) = solve(As, f, x);
+    guess(*As, f, x);                           // sets x
+    std::tie(iters, error) = solve(*As, f, x);
     guess.update(x);                            // remembers x
 }
 ```
+
+`update_matrix`는 값만 바뀐 `builtin_sell` 행렬을 새로 복사하지 않고 그 자리에서 고칩니다. 다른 백엔드에서는 새로 복사합니다.
 
 행렬이 바뀌지 않았으면 재구성하지 마십시오. 초기 단계처럼 행렬이 크게 바뀐 뒤에는 새 셋업이 반복을 줄입니다.
 
