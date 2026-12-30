@@ -104,7 +104,8 @@ void compare(const char *name, size_t n, const std::vector<Matrix> &A, Configure
         BOOST_CHECK_LE(q.kernels, p.kernels);
         BOOST_CHECK_LT(q.allocs,  p.allocs);
         BOOST_CHECK_LE(q.upload_bytes,   p.upload_bytes);
-        BOOST_CHECK_LE(q.download_bytes, p.download_bytes);
+        // The kernels report a changed pattern with a single number.
+        BOOST_CHECK_LE(q.download_bytes, p.download_bytes + 4 * sizeof(int));
         if (allocs >= 0) BOOST_CHECK_LE(q.allocs, allocs);
     } else {
         BOOST_TEST_MESSAGE(name);
@@ -318,6 +319,7 @@ void check_sharing() {
     const auto A = flow();
     const size_t n = A[0].nrows;
     handle_holder h;
+    const typename B::params plain(h.h);
     typename B::params bprm(h.h);
     bprm.reuse_pattern = true;
 
@@ -352,7 +354,7 @@ void check_sharing() {
     AMG Q(A[0], prm, bprm), R(A[0], prm, bprm);
     Q.rebuild(A[1], bprm);
     Q.rebuild(Z, bprm);
-    R.rebuild(Z);
+    R.rebuild(Z, plain);
     BOOST_CHECK_SMALL(difference(apply(Q, n), apply(R, n)), 1e-12);
     Q.rebuild(A[2], bprm);
     BOOST_CHECK_SMALL(difference(apply(Q, n), apply(P, n)), 1e-12);
