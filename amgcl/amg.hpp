@@ -233,7 +233,7 @@ class amg {
             auto A = setup_ops::create_matrix(M);
             sort_rows(*A);
 
-            do_init(A, bprm);
+            do_init(std::move(A), bprm);
         }
 
         /// Builds the AMG hierarchy for the system matrix.
@@ -255,7 +255,7 @@ class amg {
                 const backend_params &bprm = backend_params()
            ) : prm(p)
         {
-            do_init(A, bprm);
+            do_init(std::move(A), bprm);
         }
 
         /// Builds the AMG hierarchy for the system matrix.
@@ -274,7 +274,7 @@ class amg {
             auto A = setup_ops::create_matrix(*M);
             sort_rows(*A);
 
-            do_init(A, bprm);
+            do_init(std::move(A), bprm);
         }
 
         /// Rebuild the hierarchy using the new system matrix.
@@ -442,16 +442,30 @@ class amg {
                     params &prm, const backend_params &bprm)
                 : m_rows(backend::rows(*A)), m_nonzeros(backend::nonzeros(*A))
             {
+                finish(A, prm, bprm);
+            }
+
+            // Only step_down() may be called until finish() is.
+            explicit level(const build_matrix &A)
+                : m_rows(backend::rows(A)), m_nonzeros(backend::nonzeros(A))
+            {}
+
+            // This goes after step_down(), so that the memory used by the
+            // coarse operator is released before the relaxation and the
+            // backend copy of the matrix are created.
+            void finish(std::shared_ptr<build_matrix> A,
+                    params &prm, const backend_params &bprm)
+            {
+                AMGCL_TIC("relaxation");
+                relax = setup_ops::template create_relaxation<relax_type>(*A, prm.relax, bprm);
+                AMGCL_TOC("relaxation");
+
                 AMGCL_TIC("move to backend");
                 f = Backend::create_vector(m_rows, bprm);
                 u = Backend::create_vector(m_rows, bprm);
                 t = Backend::create_vector(m_rows, bprm);
-                this->A = Backend::copy_matrix(A, bprm);
+                this->A = Backend::copy_matrix(std::move(A), bprm);
                 AMGCL_TOC("move to backend");
-
-                AMGCL_TIC("relaxation");
-                relax = setup_ops::template create_relaxation<relax_type>(*A, prm.relax, bprm);
-                AMGCL_TOC("relaxation");
             }
 
             std::shared_ptr<build_matrix> step_down(
@@ -478,19 +492,16 @@ class amg {
                 }
                 AMGCL_TOC("transfer operators");
 
-                AMGCL_TIC("relaxation");
-                amgcl::relaxation::detail::set_splitting(*relax, C, bprm);
-                AMGCL_TOC("relaxation");
-
-                AMGCL_TIC("move to backend");
-                this->P = Backend::copy_matrix(P, bprm);
-                this->R = Backend::copy_matrix(R, bprm);
-                AMGCL_TOC("move to backend");
-
                 AMGCL_TIC("coarse operator");
                 A = C.coarse_operator(*A, *P, *R);
                 sort_rows(*A);
                 AMGCL_TOC("coarse operator");
+
+                // The backend may need its own copies. Keep one at a time.
+                AMGCL_TIC("move to backend");
+                this->P = Backend::copy_matrix(std::move(P), bprm);
+                this->R = Backend::copy_matrix(std::move(R), bprm);
+                AMGCL_TOC("move to backend");
 
                 return A;
             }
@@ -603,11 +614,26 @@ class amg {
             coarsening_type C(prm.coarsening);
 
             while( backend::rows(*A) > prm.coarse_enough) {
-                levels.push_back( level(A, prm, bprm) );
+                levels.push_back( level(*A) );
+                level &lvl = levels.back();
 
-                if (levels.size() >= prm.max_levels) break;
+                if (levels.size() >= prm.max_levels) {
+                    lvl.finish(A, prm, bprm);
+                    break;
+                }
 
-                A = levels.back().step_down(A, C, bprm, prm.allow_rebuild);
+                std::shared_ptr<build_matrix> Ac = lvl.step_down(A, C, bprm, prm.allow_rebuild);
+
+                // The matrix is released here unless it is used by the level.
+                lvl.finish(std::move(A), prm, bprm);
+
+                if (Ac) {
+                    AMGCL_TIC("relaxation");
+                    amgcl::relaxation::detail::set_splitting(*lvl.relax, C, bprm);
+                    AMGCL_TOC("relaxation");
+                }
+
+                A = Ac;
                 if (!A) {
                     // Zero-sized coarse level. Probably the system matrix on
                     // this level is diagonal, should be easily solvable with a
