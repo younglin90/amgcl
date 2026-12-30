@@ -453,20 +453,30 @@ for(int step = 0; step < nsteps; ++step) {
 
 행렬이 바뀌지 않았으면 재구성하지 마십시오. 초기 단계처럼 행렬이 크게 바뀐 뒤에는 새 셋업이 반복을 줄입니다.
 
-**자동 선택:** 유지, 재구성, 새 셋업 중 하나를 측정한 시간으로 고릅니다.
+**자동 선택:** 유지, 재구성, 새 셋업 중 하나를 측정한 시간으로 고릅니다. 초기값도 함께 만들어 줍니다.
+시간 전진 계산에는 이 방법을 먼저 써 보십시오.
 
 ```cpp
 #include <amgcl/adaptive_solver.hpp>
 
 amgcl::adaptive_solver<Solver>::params prm;
 prm.solver.precond.allow_rebuild = true;
+prm.solver.precond.coarse_enough = 1000;
+prm.guess.M = 4;                                // number of the previous solutions to use
+prm.guess.symmetric = true;                     // only for symmetric positive definite matrices
 amgcl::adaptive_solver<Solver> solve(prm);
 
 for(int step = 0; step < nsteps; ++step) {
     // Update the values of A and f here.
-    std::tie(iters, error) = solve(A, f, x);
+    std::tie(iters, error) = solve(A, f, x);    // the initial x is only used in the first step
 }
 ```
+
+재구성을 자주 할 때는 기본값 3000 대신 `coarse_enough=1000`을 쓰십시오. 가장 거친 행렬의 직접 분해가 짧아집니다.
+40만 행 이하에서 스텝당 시간이 최대 절반으로 줄었고, 그보다 큰 문제에서는 차이가 없었습니다.
+
+재구성만 계속하면 전달 연산자가 오래되어 수렴하지 않을 수 있습니다. 대류가 강하고 `lair`를 쓸 때 그런 예가 있었습니다.
+`adaptive_solver`는 이때 새로 셋업하고 풀이를 이어 갑니다.
 
 `amgcl::online_solver`는 여러 설정 전체를 두고 고릅니다. 계산 중에 가장 좋은 설정이 바뀔 때 이득이 있고,
 한 설정이 계속 가장 좋으면 10~20% 손해입니다. [examples/online_solver.cpp](examples/online_solver.cpp)를 참고하십시오.
