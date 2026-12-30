@@ -552,6 +552,12 @@ struct device_matrix< device_sell<B, S> > : device_matrix<B> {};
 template <class B, typename S>
 struct solve_shares_csr< device_sell<B, S> > : std::false_type {};
 
+template <class B, typename S>
+struct scalar_vectors< device_sell<B, S> > : std::true_type {
+    typedef device_sell<typename scalar_vectors<B>::type, S> type;
+    static const int precision = 16 * sizeof(typename math::scalar_of<typename B::value_type>::type) + sizeof(S);
+};
+
 } // namespace detail
 
 //---------------------------------------------------------------------------

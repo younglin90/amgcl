@@ -18,6 +18,7 @@
 #include <amgcl/backend/builtin.hpp>
 #include <amgcl/backend/builtin_sell.hpp>
 #include <amgcl/coarsening/smoothed_aggregation.hpp>
+#include <amgcl/forcing_term.hpp>
 #include <amgcl/make_solver.hpp>
 #include <amgcl/preconditioner/cpr.hpp>
 #include <amgcl/preconditioner/runtime.hpp>
@@ -549,6 +550,112 @@ BOOST_AUTO_TEST_CASE( other_solvers )
         }
         BOOST_CHECK_EQUAL(std::count(actions.begin(), actions.end(), action::rebuild) > 0, true);
     }
+}
+
+BOOST_AUTO_TEST_CASE( forcing_term )
+{
+    amgcl::forcing_term eta;
+    BOOST_CHECK_EQUAL(eta(1.0), 0.1);
+    BOOST_CHECK_CLOSE(eta(0.1), 0.9 * 0.01, 1e-8);
+    BOOST_CHECK_CLOSE(eta(0.001), 0.9 * 1e-4, 1e-8);
+    BOOST_CHECK_EQUAL(eta(0.01), 0.1);                 // the residual has grown
+    BOOST_CHECK_CLOSE(eta(1e-4, 1e-6), 5e-3, 1e-8);    // the target is close
+    BOOST_CHECK_EQUAL(eta(1e-14), 1e-10);
+    BOOST_CHECK_EQUAL(eta(std::numeric_limits<double>::quiet_NaN()), 0.1);
+    BOOST_CHECK_EQUAL(eta(1.0), 0.1);
+    eta.reset();
+    BOOST_CHECK_EQUAL(eta(1e-3), 0.1);
+
+    // The tolerance does not decrease too fast while it is large.
+    boost::property_tree::ptree p;
+    p.put("max", 0.9);
+    amgcl::forcing_term slow{amgcl::forcing_term::params(p)};
+    BOOST_CHECK_EQUAL(slow(1.0), 0.9);
+    BOOST_CHECK_CLOSE(slow(0.1), 0.9 * 0.81, 1e-8);
+
+    p.put("max", 1.5);
+    BOOST_CHECK_THROW(amgcl::forcing_term{amgcl::forcing_term::params(p)}, std::runtime_error);
+}
+
+// Newton iterations for u - lap(u + u^3) = 1 in a cube.
+template <class Adaptive>
+void check_newton(typename Adaptive::params prm) {
+    std::vector<ptrdiff_t> ptr, col;
+    std::vector<double> lap;
+    const ptrdiff_t n = convection_diffusion(12, 0.0, false, ptr, col, lap);
+
+    int    steps[2];
+    size_t iters[2];
+    for(int inexact : {0, 1}) {
+        Adaptive S(prm);
+        amgcl::forcing_term eta;
+
+        std::vector<double> u(n, 0.0), F(n), dx(n), J(lap.size());
+        double target = 0;
+        steps[inexact] = iters[inexact] = 0;
+
+        for(int k = 0; k < 30; ++k) {
+            double norm = 0;
+            for(ptrdiff_t i = 0; i < n; ++i) {
+                F[i] = 1 - u[i];
+                for(ptrdiff_t j = ptr[i]; j < ptr[i+1]; ++j) {
+                    const double v = u[col[j]];
+                    F[i] -= lap[j] * (v + v * v * v);
+                    J[j] = lap[j] * (1 + 3 * v * v) + (col[j] == i);
+                }
+                norm += F[i] * F[i];
+            }
+            norm = std::sqrt(norm);
+
+            if (!k) target = 1e-9 * norm;
+            if (norm <= target) break;
+
+            if (inexact) S.tolerance(eta(norm, target));
+            std::fill(dx.begin(), dx.end(), 0.0);
+            iters[inexact] += std::get<0>(S(std::tie(n, ptr, col, J), F, dx));
+            ++steps[inexact];
+            for(ptrdiff_t i = 0; i < n; ++i) u[i] += dx[i];
+        }
+    }
+
+    BOOST_TEST_MESSAGE("Newton iterations: " << steps[0] << ", " << steps[1] << "; linear: " << iters[0] << ", " << iters[1]);
+    BOOST_CHECK_LT(steps[0], 10);
+    BOOST_CHECK_LE(steps[1], steps[0] + 2);
+    BOOST_CHECK_LT(iters[1], 0.7 * iters[0]);
+}
+
+BOOST_AUTO_TEST_CASE( inexact_newton )
+{
+    {
+        amgcl::adaptive_solver<AMGSolver>::params prm;
+        prm.solver.precond.coarse_enough = 100;
+        prm.setup_cost   = 5;
+        prm.rebuild_cost = 2;
+        check_newton<amgcl::adaptive_solver<AMGSolver>>(prm);
+        BOOST_CHECK_THROW(amgcl::adaptive_solver<AMGSolver>(prm).tolerance(0), std::runtime_error);
+    }
+
+    typedef amgcl::make_solver<
+        amgcl::runtime::preconditioner<Backend>,
+        amgcl::runtime::solver::wrapper<Backend>
+        > Solver;
+
+    for(std::string solver : {"bicgstab", "bicgstabl", "gmres", "lgmres", "fgmres", "idrs"}) {
+        for(bool verify : {false, true}) {
+            boost::property_tree::ptree prm;
+            prm.put("solver.solver.type", solver);
+            prm.put("solver.solver.verify", verify);
+            prm.put("solver.precond.class", "amg");
+            prm.put("solver.precond.coarse_enough", 100);
+            prm.put("setup_cost", 5);
+            prm.put("rebuild_cost", 2);
+            check_newton<amgcl::adaptive_solver<Solver>>(prm);
+        }
+    }
+
+    // There is nothing to change here.
+    amgcl::solver::preonly<Backend> S(1);
+    BOOST_CHECK(!amgcl::detail::set_tolerance(S, 0.1));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

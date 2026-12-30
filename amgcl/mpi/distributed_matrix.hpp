@@ -280,8 +280,8 @@ struct remote_product<Matrix,
         // Mixed scalar and block types.
         template <class Alpha, class VecX, class VecY>
         void apply(Alpha alpha, const Matrix &A, const VecX &x, VecY &y, std::false_type) const {
-            auto X = backend::reinterpret_as_rhs<value_type>(x);
-            auto Y = backend::reinterpret_as_rhs<value_type>(y);
+            auto &&X = backend::reinterpret_as_rhs<value_type>(x);
+            auto &&Y = backend::reinterpret_as_rhs<value_type>(y);
             apply(alpha, A, X, Y, std::true_type());
         }
 };
@@ -1489,29 +1489,36 @@ void assemble_parts(Matrix &L, Matrix &R, ptrdiff_t n_rem_cols, const RowWidth &
         const ptrdiff_t beg = n * t / nt;
         const ptrdiff_t end = n * (t + 1) / nt;
 
-        loc[t].marker.assign(L.ncols,    -1);
-        rem[t].marker.assign(n_rem_cols, -1);
+        // These are updated on each row, so should not share cache lines with
+        // the ones of the other threads.
+        part my_loc, my_rem;
+
+        my_loc.marker.assign(L.ncols,    -1);
+        my_rem.marker.assign(n_rem_cols, -1);
 
         for(ptrdiff_t i = beg; i < end; ++i) {
             ptrdiff_t w_loc = 0, w_rem = 0;
             width(i, w_loc, w_rem);
 
-            auto l = loc[t].row(w_loc, end - i);
-            auto r = rem[t].row(w_rem, end - i);
+            auto l = my_loc.row(w_loc, end - i);
+            auto r = my_rem.row(w_rem, end - i);
             fill(i, l, r);
 
-            L.ptr[i + 1] = static_cast<Ptr>(l.end() - loc[t].head);
-            R.ptr[i + 1] = static_cast<Ptr>(r.end() - rem[t].head);
+            L.ptr[i + 1] = static_cast<Ptr>(l.end() - my_loc.head);
+            R.ptr[i + 1] = static_cast<Ptr>(r.end() - my_rem.head);
 
-            loc[t].head = l.end();
-            rem[t].head = r.end();
+            my_loc.head = l.end();
+            my_rem.head = r.end();
         }
 
-        loc[t].close();
-        rem[t].close();
+        my_loc.close();
+        my_rem.close();
 
-        std::vector<ptrdiff_t>().swap(loc[t].marker);
-        std::vector<ptrdiff_t>().swap(rem[t].marker);
+        std::vector<ptrdiff_t>().swap(my_loc.marker);
+        std::vector<ptrdiff_t>().swap(my_rem.marker);
+
+        loc[t] = std::move(my_loc);
+        rem[t] = std::move(my_rem);
     }
 
     L.set_nonzeros(L.scan_row_sizes());

@@ -39,6 +39,7 @@ THE SOFTWARE.
 #include <cstdint>
 
 #include <amgcl/backend/builtin.hpp>
+#include <amgcl/backend/detail/mixing.hpp>
 #include <amgcl/detail/rebuild.hpp>
 #include <amgcl/util.hpp>
 
@@ -53,7 +54,7 @@ class cpr {
             );
 
     static_assert(
-            backend::backends_compatible<
+            backend::detail::composable_backends<
                 typename PPrecond::backend_type,
                 typename SPrecond::backend_type
                 >::value,
@@ -285,7 +286,7 @@ class cpr {
             std::shared_ptr<build_matrix_p> App;
 
             if (get_app) {
-                App = std::make_shared<build_matrix>();
+                App = std::make_shared<build_matrix_p>();
                 App->set_size(np, np, true);
             }
 
