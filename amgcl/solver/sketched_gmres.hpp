@@ -40,6 +40,7 @@ THE SOFTWARE.
 #include <stdexcept>
 #include <tuple>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #ifdef _OPENMP
@@ -56,6 +57,18 @@ THE SOFTWARE.
 namespace amgcl {
 namespace solver {
 namespace detail {
+
+/// The elements of the vector are in a contiguous array in the host memory.
+template <class Vector, class T, class Enable = void>
+struct is_host_vector : backend::is_builtin_vector<Vector> {};
+
+template <class Vector, class T>
+struct is_host_vector<Vector, T,
+    typename std::enable_if<
+        !backend::is_builtin_vector<Vector>::value &&
+        std::is_convertible<decltype(std::declval<const Vector&>().data()), const T*>::value
+        >::type
+    > : std::true_type {};
 
 /// Random projection of the vectors to a small space (count sketch).
 /**
@@ -85,7 +98,7 @@ struct count_sketch {
 
 template <class Vector, class rhs_type>
 struct count_sketch<Vector, rhs_type,
-    typename std::enable_if<backend::is_builtin_vector<Vector>::value>::type>
+    typename std::enable_if<is_host_vector<Vector, rhs_type>::value>::type>
 {
     static const bool supported = true;
 
@@ -293,8 +306,10 @@ class sketched_gmres {
               S(n, prm.sketch ? prm.sketch : 4 * (prm.M + 1), inner_product.rank()),
               inner_product(inner_product)
         {
-            precondition(supported, "sketched_gmres needs a backend with the vectors in the host memory, "
-                    "and an inner product that is able to sum several values");
+            if (!supported)
+                throw std::logic_error(
+                        "sketched_gmres needs a backend with the vectors in the host memory, "
+                        "and an inner product that is able to sum several values");
             precondition(prm.M > 0 && prm.k > 0 && prm.s_step > 0, "M, k, and s_step should be positive in sketched_gmres");
             precondition(S.size() > prm.M, "The sketch should have more rows than the basis has vectors");
 
