@@ -92,6 +92,49 @@ class row_accumulator {
         }
 
         ptrdiff_t end() const { return row_end; }
+
+        /// Adds a column that is not in the row yet, and will not be added again.
+        /** The marker is not used. Do not mix with the calls to add(). */
+        void append(ptrdiff_t c, const Val &v) {
+            col[row_end - base] = static_cast<Col>(c);
+            val[row_end - base] = v;
+            ++row_end;
+        }
+
+        ptrdiff_t  size() const { return row_end - row_beg; }
+        const Col* cols() const { return col + (row_beg - base); }
+        const Val* vals() const { return val + (row_beg - base); }
+
+        /// Removes the entries k with keep(k) == false.
+        /**
+         * The removed values are added to the entry number `to`, which should
+         * be kept. The order of the remaining entries is preserved.
+         */
+        template <class Keep>
+        void lump(ptrdiff_t to, const Keep &keep) {
+            Col *c = col + (row_beg - base);
+            Val *v = val + (row_beg - base);
+
+            const ptrdiff_t n = size();
+            Val removed = zero;
+            ptrdiff_t head = 0, target = 0;
+
+            for(ptrdiff_t k = 0; k < n; ++k) {
+                if (keep(k)) {
+                    if (k == to) target = head;
+                    marker[c[k]] = row_beg + head;
+                    c[head] = c[k];
+                    v[head] = v[k];
+                    ++head;
+                } else {
+                    marker[c[k]] = -1;
+                    removed += v[k];
+                }
+            }
+
+            v[target] += removed;
+            row_end = row_beg + head;
+        }
     private:
         ptrdiff_t *marker;
         Col *col;
@@ -111,9 +154,13 @@ class row_accumulator {
  * keeps its rows in a list of memory blocks, which are released as soon as they
  * are copied to the matrix. allocate() is called in between, when the row
  * pointers are already set, and should provide the memory for the nonzeros.
+ *
+ * The marker is not created when mark is not set. In that case the entries
+ * should be added with row.append(column, value).
  */
 template <class Matrix, class RowWidth, class RowFill, class Allocate>
-void assemble_rows(Matrix &C, const RowWidth &width, const RowFill &fill, bool sort, const Allocate &allocate)
+void assemble_rows(Matrix &C, const RowWidth &width, const RowFill &fill, bool sort,
+        const Allocate &allocate, bool mark = true)
 {
     typedef typename backend::value_type<Matrix>::type Val;
     typedef typename backend::col_type<Matrix>::type   Col;
@@ -145,7 +192,7 @@ void assemble_rows(Matrix &C, const RowWidth &width, const RowFill &fill, bool s
         const ptrdiff_t beg = n * t / nt;
         const ptrdiff_t end = n * (t + 1) / nt;
 
-        std::vector<ptrdiff_t> marker(m, -1);
+        std::vector<ptrdiff_t> marker(mark ? m : 0, -1);
         std::vector<block> &b = blocks[t];
 
         Col *col = 0;
@@ -204,9 +251,9 @@ void assemble_rows(Matrix &C, const RowWidth &width, const RowFill &fill, bool s
 }
 
 template <class Matrix, class RowWidth, class RowFill>
-void assemble_rows(Matrix &C, const RowWidth &width, const RowFill &fill, bool sort = false)
+void assemble_rows(Matrix &C, const RowWidth &width, const RowFill &fill, bool sort = false, bool mark = true)
 {
-    assemble_rows(C, width, fill, sort, [&C]() { C.set_nonzeros(C.ptr[C.nrows]); });
+    assemble_rows(C, width, fill, sort, [&C]() { C.set_nonzeros(C.ptr[C.nrows]); }, mark);
 }
 
 //---------------------------------------------------------------------------

@@ -33,6 +33,7 @@ THE SOFTWARE.
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 #include <amgcl/backend/interface.hpp>
@@ -48,6 +49,8 @@ struct graph {
 
     ptrdiff_t size() const { return static_cast<ptrdiff_t>(ptr.size()) - 1; }
     ptrdiff_t degree(ptrdiff_t i) const { return ptr[i+1] - ptr[i]; }
+    ptrdiff_t row_begin(ptrdiff_t i) const { return ptr[i]; }
+    ptrdiff_t row_end(ptrdiff_t i) const { return ptr[i+1]; }
 
     void scan() {
         for(size_t i = 1; i < ptr.size(); ++i) ptr[i] += ptr[i-1];
@@ -139,6 +142,57 @@ inline graph distance_two(const graph &S,
     return D;
 }
 
+/// Strong connections of a matrix, found in a single pass.
+/**
+ * The row i takes the first `count[i]` of the places its nonzeros have in the
+ * matrix, so neither the number of the strong connections has to be known in
+ * advance, nor do these have to be moved.
+ */
+template <class Index, class Ptr>
+struct strong_rows {
+    const Ptr *ptr;
+    std::unique_ptr<Index[]> col;
+    std::unique_ptr<Index[]> count;
+    ptrdiff_t n;
+
+    ptrdiff_t size() const { return n; }
+    ptrdiff_t row_begin(ptrdiff_t i) const { return ptr[i]; }
+    ptrdiff_t row_end(ptrdiff_t i) const { return ptr[i] + count[i]; }
+
+    /// amax[i] is set to the largest off-diagonal norm in the row i.
+    /**
+     * The connection is strong when its norm is positive and is not less than
+     * eps * amax[i].
+     */
+    template <class Matrix, class Norm, class Scalar>
+    strong_rows(const Matrix &A, const Norm &norm, float eps, Scalar *amax)
+        : ptr(A.ptr), col(new Index[backend::nonzeros(A)]),
+          count(new Index[backend::rows(A)]), n(backend::rows(A))
+    {
+#pragma omp parallel for schedule(static)
+        for(ptrdiff_t i = 0; i < n; ++i) {
+            const ptrdiff_t beg = A.ptr[i], end = A.ptr[i+1];
+
+            Scalar m = 0;
+            for(ptrdiff_t j = beg; j < end; ++j) {
+                const Scalar v = A.col[j] == i ? Scalar(0) : norm[j];
+                m = std::max(m, v);
+            }
+            amax[i] = m;
+
+            ptrdiff_t head = beg;
+            for(ptrdiff_t j = beg; j < end; ++j) {
+                const Scalar v = norm[j];
+                const bool strong = A.col[j] != i && v > 0 && v >= eps * m;
+                // The place is free: head never passes j.
+                col[head] = static_cast<Index>(A.col[j]);
+                head += strong;
+            }
+            count[i] = static_cast<Index>(head - beg);
+        }
+    }
+};
+
 /// Parallel modified independent set (PMIS).
 /**
  * Marks the points with either 'C' or 'F'. The result does not depend on the
@@ -156,25 +210,48 @@ inline graph distance_two(const graph &S,
  * algebraic multigrid preconditioners. SIAM J. Matrix Anal. Appl. 27 (2006),
  * 1019-1039.
  */
-inline std::vector<char> pmis(const graph &S, bool complete = false) {
+template <class Graph>
+std::vector<char> pmis(const Graph &S, bool complete = false) {
     const ptrdiff_t n = S.size();
 
     // The points that influence more of the others come first. The ties are
     // resolved with a pseudorandom number, and then with the index.
-    std::vector<uint64_t> weight(n, 0);
+    std::unique_ptr<uint64_t[]> weight(new uint64_t[n]);
     std::vector<char> cf(n), lost(n, 0);
-    std::vector<ptrdiff_t> active;
+    ptrdiff_t undecided = 0;
 
 #pragma omp parallel
     {
-#pragma omp for
-        for(ptrdiff_t j = 0; j < static_cast<ptrdiff_t>(S.col.size()); ++j) {
-#pragma omp atomic
-            weight[S.col[j]] += UINT64_C(1) << 32;
+        // The rows are divided between the threads once. Most of the neighbors
+        // belong to the same thread, so only the rest need the atomic updates.
+        std::vector<ptrdiff_t> remote, active;
+        ptrdiff_t beg = n, end = 0;
+
+#pragma omp for schedule(static)
+        for(ptrdiff_t i = 0; i < n; ++i) {
+            beg = std::min(beg, i);
+            end = std::max(end, i + 1);
+            weight[i] = 0;
         }
 
-#pragma omp for
-        for(ptrdiff_t i = 0; i < n; ++i) {
+        for(ptrdiff_t i = beg; i < end; ++i) {
+            for(ptrdiff_t j = S.row_begin(i), e = S.row_end(i); j < e; ++j) {
+                const ptrdiff_t c = S.col[j];
+                if (c >= beg && c < end)
+                    weight[c] += UINT64_C(1) << 32;
+                else
+                    remote.push_back(c);
+            }
+        }
+
+#pragma omp barrier
+        for(ptrdiff_t c : remote) {
+#pragma omp atomic
+            weight[c] += UINT64_C(1) << 32;
+        }
+#pragma omp barrier
+
+        for(ptrdiff_t i = beg; i < end; ++i) {
             uint64_t h = i;
             h = (h ^ (h >> 30)) * UINT64_C(0xbf58476d1ce4e5b9);
             h = (h ^ (h >> 27)) * UINT64_C(0x94d049bb133111eb);
@@ -182,57 +259,57 @@ inline std::vector<char> pmis(const graph &S, bool complete = false) {
 
             cf[i] = complete || weight[i] ? 'U' : 'F';
             weight[i] |= h & UINT64_C(0xffffffff);
+            if (cf[i] == 'U') active.push_back(i);
         }
-    }
 
-    for(ptrdiff_t i = 0; i < n; ++i)
-        if (cf[i] == 'U') active.push_back(i);
+        while(true) {
+#pragma omp barrier
+#pragma omp single
+            undecided = 0;
 
-    while(!active.empty()) {
-        const ptrdiff_t m = active.size();
+#pragma omp atomic
+            undecided += static_cast<ptrdiff_t>(active.size());
+#pragma omp barrier
+            if (!undecided) break;
 
-#pragma omp parallel
-        {
             // The point is coarse when its weight is the largest one among the
             // undecided neighbors in both directions. Each edge is seen by its
             // source, which marks the loser.
-#pragma omp for
-            for(ptrdiff_t k = 0; k < m; ++k) {
-                const ptrdiff_t i = active[k];
-                for(ptrdiff_t j = S.ptr[i], e = S.ptr[i+1]; j < e; ++j) {
+            for(ptrdiff_t i : active) {
+                const uint64_t w = weight[i];
+                for(ptrdiff_t j = S.row_begin(i), e = S.row_end(i); j < e; ++j) {
                     const ptrdiff_t c = S.col[j];
                     if (cf[c] != 'U' || c == i) continue;
 
-                    const bool wins = weight[i] != weight[c] ? weight[i] > weight[c] : i > c;
-                    char &loser = lost[wins ? c : i];
-#pragma omp atomic
-                    loser |= 1;
+                    // The outcome is not predictable, so there is no branch.
+                    const uint64_t v = weight[c];
+                    const bool wins = (w > v) | ((w == v) & (i > c));
+                    const ptrdiff_t loser = wins ? c : i;
+#pragma omp atomic write
+                    lost[loser] = 1;
                 }
             }
 
-#pragma omp for
-            for(ptrdiff_t k = 0; k < m; ++k) {
-                const ptrdiff_t i = active[k];
+#pragma omp barrier
+            for(ptrdiff_t i : active)
                 if (lost[i]) lost[i] = 0; else cf[i] = 'C';
-            }
 
             // The points that depend on the new coarse points become fine.
-#pragma omp for
-            for(ptrdiff_t k = 0; k < m; ++k) {
-                const ptrdiff_t i = active[k];
+#pragma omp barrier
+            for(ptrdiff_t i : active) {
                 if (cf[i] == 'C') continue;
-                for(ptrdiff_t j = S.ptr[i], e = S.ptr[i+1]; j < e; ++j)
+                for(ptrdiff_t j = S.row_begin(i), e = S.row_end(i); j < e; ++j)
                     if (cf[S.col[j]] == 'C') { lost[i] = 1; break; }
             }
-        }
 
-        ptrdiff_t left = 0;
-        for(ptrdiff_t k = 0; k < m; ++k) {
-            const ptrdiff_t i = active[k];
-            if (cf[i] == 'C') continue;
-            if (lost[i]) { cf[i] = 'F'; lost[i] = 0; } else active[left++] = i;
+#pragma omp barrier
+            size_t left = 0;
+            for(ptrdiff_t i : active) {
+                if (cf[i] == 'C') continue;
+                if (lost[i]) { cf[i] = 'F'; lost[i] = 0; } else active[left++] = i;
+            }
+            active.resize(left);
         }
-        active.resize(left);
     }
 
     return cf;
@@ -259,10 +336,12 @@ inline std::vector<char> pmis(const graph &S, bool complete = false) {
  * and parallelism with reduction multigrids for hyperbolic Boltzmann transport.
  * arXiv:2408.08262 (2024).
  */
-template <class Matrix, class Scalar, class Max, class Sum>
-void improve_dominance(const Matrix &A, const std::vector<Scalar> &norm, ptrdiff_t n,
+template <class Matrix, class Norm, class Max, class Sum>
+void improve_dominance(const Matrix &A, const Norm &norm, ptrdiff_t n,
         std::vector<char> &cf, float fraction, const Max &max, const Sum &sum)
 {
+    typedef typename math::scalar_of<typename backend::value_type<Matrix>::type>::type Scalar;
+
     const int bins = 1000;
 
     std::vector<Scalar> ratio(n, 0);
