@@ -24,6 +24,10 @@ code.
 
 See AMGCL documentation at http://amgcl.readthedocs.io/
 
+To choose the settings for your problem, see the
+[solver guide](SOLVER_GUIDE.md) ([한국어](SOLVER_GUIDE.ko.md)). It also lists the
+options added in this fork, and the cautions for each of those.
+
 ## Referencing
 
 Demidov, Denis. AMGCL: An efficient, flexible, and extensible algebraic multigrid
