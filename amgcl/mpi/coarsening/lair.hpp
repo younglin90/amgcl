@@ -105,6 +105,17 @@ struct lair {
             S.pmis(cf);
         }
 
+        if (prm.dominance > 0) {
+            cf.resize(E.size());
+            E.exchange(cf);
+            amgcl::coarsening::detail::improve_dominance(A, nrm, n, cf, prm.dominance,
+                    [&comm](scalar_type &v) { v = comm.reduce(MPI_MAX, v); },
+                    [&comm](std::vector<ptrdiff_t> &v) {
+                        MPI_Allreduce(MPI_IN_PLACE, v.data(), v.size(), datatype<ptrdiff_t>(), MPI_SUM, comm);
+                    });
+            cf.resize(n);
+        }
+
         // The flags of the ghosts are appended to the local ones here.
         detail::coarse_numbering N(comm, E, cf);
         AMGCL_TOC("C/F split");

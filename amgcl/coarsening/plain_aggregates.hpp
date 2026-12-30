@@ -45,6 +45,7 @@ THE SOFTWARE.
 #include <amgcl/util.hpp>
 #include <amgcl/backend/builtin.hpp>
 #include <amgcl/coarsening/detail/strength.hpp>
+#include <amgcl/coarsening/detail/mis2_priority.hpp>
 
 namespace amgcl {
 namespace coarsening {
@@ -414,28 +415,6 @@ struct plain_aggregates {
             return m;
         }
 
-        // Priority of a variable in the search for the independent set: its
-        // state, 22 pseudorandom bits (splitmix64), and the variable index.
-        /*
-         * The index makes the priorities unique. Variables that are out of the
-         * game have zero priority. The priorities are the same as in
-         * backend::device_aggregates, and so are the aggregates.
-         */
-        static const int      mis2_index_bits = 40;
-        static const uint64_t mis2_undecided  = UINT64_C(1) << 62;
-        static const uint64_t mis2_selected   = UINT64_C(2) << 62;
-
-        static uint64_t mis2_priority(ptrdiff_t i) {
-            uint64_t h = static_cast<uint64_t>(i) + UINT64_C(0x9E3779B97F4A7C15);
-            h = (h ^ (h >> 30)) * UINT64_C(0xBF58476D1CE4E5B9);
-            h = (h ^ (h >> 27)) * UINT64_C(0x94D049BB133111EB);
-            h = (h ^ (h >> 31));
-
-            return mis2_undecided
-                | (h >> (64 - 62 + mis2_index_bits) << mis2_index_bits)
-                | static_cast<uint64_t>(i);
-        }
-
         // Builds the aggregates around a maximal independent set of distance two.
         /*
          * The strong connections do not have to be symmetric. In this case only
@@ -443,8 +422,10 @@ struct plain_aggregates {
          */
         template <class Matrix>
         void aggregate_mis2(const Matrix &A) {
+            typedef detail::mis2_priority priority;
+
             const ptrdiff_t n = backend::rows(A);
-            precondition(static_cast<uint64_t>(n) < (UINT64_C(1) << mis2_index_bits),
+            precondition(static_cast<uint64_t>(n) < (UINT64_C(1) << priority::index_bits),
                     "The matrix is too big");
 
             {
@@ -454,7 +435,7 @@ struct plain_aggregates {
 
 #pragma omp parallel for
                 for(ptrdiff_t i = 0; i < n; ++i)
-                    key[i] = top[i] = (id[i] == removed) ? 0 : mis2_priority(i);
+                    key[i] = top[i] = (id[i] == removed) ? 0 : priority::get(i);
 
                 // At least the undecided variable with the highest priority is
                 // decided on each iteration, so the loop always ends.
@@ -463,20 +444,20 @@ struct plain_aggregates {
                     // undecided ones, the value does not change anymore.
 #pragma omp parallel for schedule(dynamic,4096)
                     for(ptrdiff_t i = 0; i < n; ++i)
-                        if (top[i] & mis2_undecided)
+                        if (top[i] & priority::undecided)
                             top[i] = mis2_highest(A, i, key[i], key);
 
                     left = 0;
 
 #pragma omp parallel for schedule(dynamic,4096) reduction(+:left)
                     for(ptrdiff_t i = 0; i < n; ++i) {
-                        if (!(key[i] & mis2_undecided)) continue;
+                        if (!(key[i] & priority::undecided)) continue;
 
                         const uint64_t max = mis2_highest(A, i, top[i], top);
 
                         if (max == key[i])
-                            key[i] = mis2_selected;
-                        else if (max & mis2_selected)
+                            key[i] = priority::selected;
+                        else if (max & priority::selected)
                             key[i] = 0;
                         else
                             ++left;
@@ -484,7 +465,7 @@ struct plain_aggregates {
                 }
 
                 for(ptrdiff_t i = 0; i < n; ++i)
-                    if (key[i] & mis2_selected) id[i] = count++;
+                    if (key[i] & priority::selected) id[i] = count++;
             }
 
             if (!count) throw error::empty_level();

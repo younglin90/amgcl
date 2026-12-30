@@ -90,10 +90,12 @@ Classical coarsening with distance-two interpolation
          Remove the interpolation weights that are less than the largest one in
          the row by this factor.
 
-   Smoothed aggregation is usually faster on uniform grids. This coarsening may
-   be faster for convection-dominated problems on unstructured grids, for
-   stretched grids with jumps in the coefficients, and for matrices with many
-   nonzeros per row. It works well with a cheap relaxation::
+   Smoothed aggregation is usually faster. This coarsening may be faster for
+   stretched grids with jumps in the coefficients, and may have a shorter
+   solution phase for matrices with many nonzeros per row. For
+   convection-dominated problems on unstructured grids it is faster than smoothed
+   aggregation, but :cpp:class:`amgcl::coarsening::lair` with the drop tolerances
+   set is faster still. It works well with a cheap relaxation::
 
        precond.coarsening.type=classical
        precond.relax.type=spai0
@@ -158,6 +160,16 @@ Local approximate ideal restriction (lAIR)
          :math:`|a_{ij}| < \varepsilon_A \max_k|a_{ik}|`. ``rebuild()`` keeps the
          set of the removed entries selected during its first call, unless one of
          them exceeds ten times the tolerance.
+
+      .. cpp:member:: float dominance = 0
+
+         Share of the fine points, for example 0.1, that are moved to the coarse
+         set after the splitting. These are the points with the largest ratio of
+         the off-diagonal entries to the diagonal one in :math:`A_{FF}`
+         (Dargaville et al., arXiv:2408.08262, 2024). This reduces the number of
+         iterations for convection-dominated problems on unstructured grids. The
+         setup becomes more expensive, so it pays off when the hierarchy is used
+         for several solutions. Not useful for uniform grids.
 
    The method converges best when combined with the F-F-C Jacobi relaxation
    (:cpp:class:`amgcl::relaxation::fc_jacobi`) after the coarse correction, and
@@ -274,8 +286,9 @@ parameters:
          elasticity) problems. The aggregates do not depend on the number of
          OpenMP threads, and are the same as the ones found during the setup on
          a GPU. The algorithm is always parallel, so the ``parallel`` parameter
-         has no effect when this one is set. The distributed (MPI) coarsening
-         does not support the parameter.
+         has no effect when this one is set. The distributed (MPI) version of
+         the algorithm finds the same aggregates no matter how the matrix is
+         split between the processes, see :doc:`mpi`.
 
       .. cpp:member:: int block_size = 1
 

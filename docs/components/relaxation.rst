@@ -175,6 +175,15 @@ Chebyshev
          reductions during the setup. ``degree=1`` gives the
          :math:`\ell_1`-Jacobi method.
 
+      .. cpp:member:: int block_rows = 0
+
+         Compute the whole polynomial in a single pass over the matrix, with
+         this number of rows at once (1024 is a good value). The result has the
+         same bits. Only used for matrices with a small bandwidth, and not with
+         MPI, on a GPU, or with ``optimal`` for the fourth kind. Makes the
+         solution faster when the matrix does not fit into the cache, and slower
+         when it does. See ``examples/chebyshev_blocking.md``.
+
    Together the two parameters make the smoother robust for matrices with the
    values of the diagonal that differ a lot, as on meshes stretched towards the
    walls or with jumping coefficients, where the default parameters need many
@@ -302,7 +311,11 @@ ILU0
 
       .. cpp:member:: typename amgcl::relaxation::detail::ilu_solve<Backend>::params solve
 
-         The parameters for the triangular factor solver
+         The parameters for the triangular factor solver. With the
+         :cpp:class:`amgcl::backend::builtin` backend and several threads,
+         ``solve.balanced = true`` reduces the number of synchronizations
+         on the levels where the rows of the matrix do not form blocks. The
+         results are the same, the solution is faster, and the setup is longer.
 
 
 ILUK
