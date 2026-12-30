@@ -538,6 +538,8 @@ solver.type=bicgstab
 [examples/schur_pressure_correction.cpp](examples/schur_pressure_correction.cpp)로 실제 행렬에 이 설정을 시험할 수 있습니다.
 옵션 `-m '%0:4'`는 첫 미지수부터 네 개마다 하나를 압력으로 지정합니다.
 
+두 내부 풀이의 백엔드를 단정밀도 `amgcl::backend::builtin<float>`로 바꾸면 풀이 시간이 약 10% 줄어듭니다. 바깥 풀이는 `builtin<double>`을 그대로 쓰고, `solve(A, rhs, x)`처럼 원래 행렬을 넘겨야 합니다. 넘기지 않으면 반올림된 전처리기 행렬로 풉니다.
+
 **속도와 압력을 하나의 AMG로 풀기:** `kind`로 속도 성분과 압력을 구분해, 거친 레벨에서 서로 섞이지 않게 합니다.
 
 ```cpp
@@ -658,6 +660,7 @@ void setup(Solver::params &prm) {
 | 강한 대류의 `lair` | 없음 |
 | 프로세스가 많거나, 셋업 한 번으로 여러 번 풀기 | ILU0 대신 `precond.relax.type=fsai`. 반복 횟수가 프로세스 수에 거의 영향받지 않음 |
 | 확산 | 없음. `aggr.parallel`은 쓸 수 없음 |
+| `mpi::schur_pressure_correction` | 없음. [7번](#7-결합계)의 설정을 그대로 씀. `pmask`는 각 프로세스의 미지수를 나타냄 |
 | `mpi::pressure_transform`과 `mpi::coarsening::unknown_based` | `precond.precond.coarsening.aggr.mis2=true`, `precond.precond.repart.min_per_proc=2000`. `pmask`와 `kind`는 각 프로세스의 미지수를 나타냄 |
 | `mpi::cptr` | 없음. 한 셀의 미지수는 모두 같은 프로세스에 있어야 함 |
 
