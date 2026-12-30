@@ -59,7 +59,7 @@ namespace preconditioner {
 template <class USolver, class PSolver>
 class schur_pressure_correction {
     static_assert(
-            backend::backends_compatible<
+            backend::detail::composable_backends<
                 typename USolver::backend_type,
                 typename PSolver::backend_type
                 >::value,

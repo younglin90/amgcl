@@ -82,9 +82,9 @@ struct as_block {
                     VectorTMP &tmp
                     ) const
             {
-                auto F = backend::reinterpret_as_rhs<BlockType>(rhs);
-                auto X = backend::reinterpret_as_rhs<BlockType>(x);
-                auto T = backend::reinterpret_as_rhs<BlockType>(tmp);
+                auto &&F = backend::reinterpret_as_rhs<BlockType>(rhs);
+                auto &&X = backend::reinterpret_as_rhs<BlockType>(x);
+                auto &&T = backend::reinterpret_as_rhs<BlockType>(tmp);
                 base.apply_pre(A, F, X, T);
             }
 
@@ -96,9 +96,9 @@ struct as_block {
                     VectorTMP &tmp
                     ) const
             {
-                auto F = backend::reinterpret_as_rhs<BlockType>(rhs);
-                auto X = backend::reinterpret_as_rhs<BlockType>(x);
-                auto T = backend::reinterpret_as_rhs<BlockType>(tmp);
+                auto &&F = backend::reinterpret_as_rhs<BlockType>(rhs);
+                auto &&X = backend::reinterpret_as_rhs<BlockType>(x);
+                auto &&T = backend::reinterpret_as_rhs<BlockType>(tmp);
                 detail::apply_pre_zero(base, A, F, X, T);
             }
 
@@ -110,16 +110,16 @@ struct as_block {
                     VectorTMP &tmp
                     ) const
             {
-                auto F = backend::reinterpret_as_rhs<BlockType>(rhs);
-                auto X = backend::reinterpret_as_rhs<BlockType>(x);
-                auto T = backend::reinterpret_as_rhs<BlockType>(tmp);
+                auto &&F = backend::reinterpret_as_rhs<BlockType>(rhs);
+                auto &&X = backend::reinterpret_as_rhs<BlockType>(x);
+                auto &&T = backend::reinterpret_as_rhs<BlockType>(tmp);
                 base.apply_post(A, F, X, T);
             }
 
             template <class Matrix, class Vec1, class Vec2>
             void apply(const Matrix &A, const Vec1 &rhs, Vec2 &&x) const {
-                auto F = backend::reinterpret_as_rhs<BlockType>(rhs);
-                auto X = backend::reinterpret_as_rhs<BlockType>(x);
+                auto &&F = backend::reinterpret_as_rhs<BlockType>(rhs);
+                auto &&X = backend::reinterpret_as_rhs<BlockType>(x);
                 base.apply(A, F, X);
             }
 

@@ -55,6 +55,9 @@ class preonly {
     public:
         typedef Backend backend_type;
 
+        /// The matrix may differ from the original one, see backend::approximate_matrix.
+        static const bool uses_matrix = false;
+
         typedef typename Backend::vector     vector;
         typedef typename Backend::value_type value_type;
         typedef typename Backend::params     backend_params;
