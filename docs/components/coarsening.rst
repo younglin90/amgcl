@@ -49,6 +49,62 @@ Ruge-Stuben
 
          Truncation parameter :math:`\varepsilon_{tr}`.
 
+Classical coarsening with distance-two interpolation
+----------------------------------------------------
+
+.. cpp:class:: template <class Backend> \
+               amgcl::coarsening::classical
+
+   .. rubric:: Include ``<amgcl/coarsening/classical.hpp>``
+
+   The coarse points are selected with a parallel independent set algorithm
+   (PMIS), and the fine points are interpolated from the coarse ones at the
+   distance of up to two (the matrix-matrix based extended interpolation, MM-ext;
+   Li, Sjogreen, Yang, *A new class of AMG interpolation methods based on
+   matrix-matrix multiplications*, SIAM J. Sci. Comput. 43, 2021). The setup is
+   completely parallel, in contrast to
+   :cpp:class:`amgcl::coarsening::ruge_stuben`, and gives the same operators for
+   any number of threads. Supports real scalar values. There is no distributed
+   version.
+
+   .. cpp:class:: params
+
+      .. cpp:member:: float eps_strong = 0.25
+
+         Strength threshold. The connection is strong when :math:`-a_{ij} \geq
+         \varepsilon_{str} \max_{k \neq i}(-a_{ik})`, for a positive diagonal.
+
+      .. cpp:member:: unsigned aggressive_levels = 0
+
+         Number of the levels, starting from the finest one, where the splitting
+         is applied twice. This leaves several times less coarse points, and
+         makes the hierarchy smaller, at the cost of more iterations.
+
+      .. cpp:member:: unsigned max_elements = 3
+
+         Largest number of nonzeros in a row of the interpolation. The largest
+         weights are kept and rescaled. No limit when zero.
+
+      .. cpp:member:: float eps_trunc = 0
+
+         Remove the interpolation weights that are less than the largest one in
+         the row by this factor.
+
+   Smoothed aggregation is usually faster. This coarsening may be faster for
+   stretched grids with jumps in the coefficients, and may have a shorter
+   solution phase for matrices with many nonzeros per row. For
+   convection-dominated problems on unstructured grids it is faster than smoothed
+   aggregation, but :cpp:class:`amgcl::coarsening::lair` with the drop tolerances
+   set is faster still. It works well with a cheap relaxation::
+
+       precond.coarsening.type=classical
+       precond.relax.type=spai0
+
+   ``max_elements=2`` makes the setup cheaper still, and suits matrices with many
+   nonzeros per row. The number of iterations then grows with the size of the
+   problem. A large value of ``aggressive_levels`` (all levels) needs the least
+   memory.
+
 Local approximate ideal restriction (lAIR)
 ------------------------------------------
 
@@ -104,6 +160,16 @@ Local approximate ideal restriction (lAIR)
          :math:`|a_{ij}| < \varepsilon_A \max_k|a_{ik}|`. ``rebuild()`` keeps the
          set of the removed entries selected during its first call, unless one of
          them exceeds ten times the tolerance.
+
+      .. cpp:member:: float dominance = 0
+
+         Share of the fine points, for example 0.1, that are moved to the coarse
+         set after the splitting. These are the points with the largest ratio of
+         the off-diagonal entries to the diagonal one in :math:`A_{FF}`
+         (Dargaville et al., arXiv:2408.08262, 2024). This reduces the number of
+         iterations for convection-dominated problems on unstructured grids. The
+         setup becomes more expensive, so it pays off when the hierarchy is used
+         for several solutions. Not useful for uniform grids.
 
    The method converges best when combined with the F-F-C Jacobi relaxation
    (:cpp:class:`amgcl::relaxation::fc_jacobi`) after the coarse correction, and
@@ -220,8 +286,9 @@ parameters:
          elasticity) problems. The aggregates do not depend on the number of
          OpenMP threads, and are the same as the ones found during the setup on
          a GPU. The algorithm is always parallel, so the ``parallel`` parameter
-         has no effect when this one is set. The distributed (MPI) coarsening
-         does not support the parameter.
+         has no effect when this one is set. The distributed (MPI) version of
+         the algorithm finds the same aggregates no matter how the matrix is
+         split between the processes, see :doc:`mpi`.
 
       .. cpp:member:: int block_size = 1
 

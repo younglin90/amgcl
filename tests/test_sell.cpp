@@ -61,7 +61,7 @@ std::vector<V> copy(const backend::numa_vector<V> &x) {
     return std::vector<V>(x.data(), x.data() + x.size());
 }
 
-enum pattern { regular, uneven, dense_row, sparse_rows, empty };
+enum pattern { regular, uneven, dense_row, sparse_rows, empty, diagonals };
 
 template <class V>
 backend::crs<V> random_matrix(size_t n, size_t m, pattern p) {
@@ -76,8 +76,16 @@ backend::crs<V> random_matrix(size_t n, size_t m, pattern p) {
             case dense_row:   w = i % 40 == 7 ? m : rng() % 4; break;
             case sparse_rows: w = i % 9 == 0; break;
             case empty:       w = 0; break;
+            case diagonals:   w = 0; break;
         }
         std::vector<char> used(m, 0);
+        if (p == diagonals) {
+            // Some of the nonzeros are missing.
+            for(ptrdiff_t d : {-20, -4, -1, 0, 1, 3, 20}) {
+                const ptrdiff_t j = static_cast<ptrdiff_t>(i) + d;
+                if (0 <= j && j < static_cast<ptrdiff_t>(m) && rng() % 10) used[j] = 1;
+            }
+        }
         for(w = std::min(w, m); w; --w) used[rng() % m] = 1;
         for(size_t j = 0; j < m; ++j) {
             if (!used[j]) continue;
@@ -189,7 +197,7 @@ void for_each_isa(F f) {
 
 template <class V, class X, class Y, class Storage = typename backend::sell<V>::storage_type>
 void test_sizes() {
-    for(pattern p : {regular, uneven, dense_row, sparse_rows, empty})
+    for(pattern p : {regular, uneven, dense_row, sparse_rows, empty, diagonals})
         for(size_t n : {1, 3, 16, 17, 1000})
             for(size_t m : {1, 40, 500})
                 BOOST_TEST_CONTEXT("Pattern " << p << ", " << n << " x " << m)
@@ -315,6 +323,100 @@ BOOST_AUTO_TEST_CASE(storage)
             }
         }
     }
+}
+
+// Chunks stored by diagonals.
+template <class V, class S, class X>
+void test_diagonals(ptrdiff_t n) {
+    typedef backend::sell<V, S> Matrix;
+
+    // Poisson problem in 3D.
+    const ptrdiff_t n3 = n * n * n;
+    std::vector<ptrdiff_t> ptr(1, 0), col;
+    std::vector<V> val;
+    for(ptrdiff_t i = 0; i < n3; ++i) {
+        const ptrdiff_t x = i % n, y = i / n % n, z = i / n / n;
+        auto add = [&](bool use, ptrdiff_t j) {
+            if (!use) return;
+            V v; fill(v); round_to<S>(v);
+            col.push_back(j);
+            val.push_back(v);
+        };
+        add(z > 0, i - n * n);
+        add(y > 0, i - n);
+        add(x > 0, i - 1);
+        add(true, i);
+        add(x + 1 < n, i + 1);
+        add(y + 1 < n, i + n);
+        add(z + 1 < n, i + n * n);
+        ptr.push_back(col.size());
+    }
+
+    const backend::crs<V> A(n3, n3, ptr, col, val);
+    const Matrix B(A);
+
+    // This is most of the matrix.
+    BOOST_CHECK_GT(count(B, backend::detail::sell_diagonal), B.nchunks / 2);
+
+    // The diagonals should not go outside of the vector.
+    for(size_t c = 0; c < B.nchunks; ++c) {
+        const auto &h = B.chunks.data()[c];
+        if (h.layout != backend::detail::sell_diagonal) continue;
+        for(int32_t j = 0; j < h.width; ++j) {
+            const int32_t k = backend::detail::sell_int32(B.col.data() + h.col + 2 * j);
+            BOOST_REQUIRE(0 <= k && k + B.chunk <= n3);
+        }
+    }
+
+    // Same matrix with the opposite order of the nonzeros in each row.
+    for(ptrdiff_t i = 0; i < n3; ++i) {
+        std::reverse(col.begin() + ptr[i], col.begin() + ptr[i+1]);
+        std::reverse(val.begin() + ptr[i], val.begin() + ptr[i+1]);
+    }
+    const backend::crs<V> C(n3, n3, ptr, col, val);
+    const Matrix D(C);
+    BOOST_CHECK_EQUAL(count(D, backend::detail::sell_diagonal), 0u);
+    BOOST_CHECK_LT(B.bytes(), D.bytes());
+
+    const auto x = random_vector<X>(n3);
+    backend::numa_vector<X> y1(n3), y2(n3);
+    for(auto p : {std::make_pair(&A, &B), std::make_pair(&C, &D)}) {
+        backend::spmv(1, *p.first,  x, 0, y1);
+        backend::spmv(1, *p.second, x, 0, y2);
+        check_close(y1, y2, 1e-4);
+
+        size_t different = 0;
+        for(ptrdiff_t i = 0; i < n3; ++i) {
+            auto b = backend::row_begin(*p.second, i);
+            for(auto a = backend::row_begin(*p.first, i); a; ++a, ++b)
+                if (!b || a.col() != b.col() || amgcl::math::norm(a.value() - b.value()) != 0) ++different;
+            if (b) ++different;
+        }
+        BOOST_CHECK_EQUAL(different, 0u);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(diagonal_chunks)
+{
+    typedef amgcl::static_matrix<double, 3, 3> block;
+    typedef amgcl::static_matrix<double, 3, 1> rhs;
+
+    for_each_isa([]{
+        for(ptrdiff_t n : {15, 16, 25}) {
+            test_diagonals<double, double, double>(n);
+            test_diagonals<float,  float,  float >(n);
+            test_diagonals<float,  float,  double>(n);
+            test_diagonals<float,  backend::bfloat16, float>(n);
+            test_diagonals<double, backend::bfloat16, double>(n);
+        }
+        test_diagonals<block, float, rhs>(15);
+    });
+
+    // Fewer columns than rows in a chunk.
+    std::vector<ptrdiff_t> ptr = {0, 1, 2, 3}, col = {0, 1, 2};
+    std::vector<float> val = {1, 2, 3};
+    const backend::sell<float> A(backend::crs<float>(3, 3, ptr, col, val));
+    BOOST_CHECK_EQUAL(count(A, backend::detail::sell_diagonal), 0u);
 }
 
 // The distance between the columns may need more than 16 bits.

@@ -30,12 +30,15 @@ THE SOFTWARE.
  * \brief  Kinds of the multigrid cycle shared by amgcl::amg and mpi::amg.
  */
 
+#include <cctype>
 #include <complex>
+#include <initializer_list>
 #include <iostream>
 #include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include <amgcl/backend/interface.hpp>
 #include <amgcl/backend/fused.hpp>
@@ -85,6 +88,54 @@ inline std::istream& operator>>(std::istream &in, type &c) {
 }
 
 } // namespace cycle_kind
+
+/// Number of relaxation sweeps on each of the levels.
+/**
+ * The value `i` is used on the level `i` (zero is the finest one), and the last
+ * value is used on the rest of the levels. So a single number means the same
+ * number of sweeps everywhere, and {1, 2} means a single sweep on the finest
+ * level and two sweeps on the coarser ones. The text form is a list of numbers
+ * separated with commas: npre=1,2.
+ */
+class level_sweeps {
+    public:
+        level_sweeps(unsigned n = 1) : n(1, n) {}
+
+        level_sweeps(std::initializer_list<unsigned> list) : n(list) {
+            precondition(!n.empty(), "The number of sweeps is not set");
+        }
+
+        /// The number of sweeps on the given level.
+        unsigned operator[](size_t level) const {
+            return level < n.size() ? n[level] : n.back();
+        }
+
+        bool operator==(const level_sweeps &other) const { return n == other.n; }
+        bool operator!=(const level_sweeps &other) const { return n != other.n; }
+
+        friend std::ostream& operator<<(std::ostream &os, const level_sweeps &s) {
+            for(size_t i = 0; i < s.n.size(); ++i) os << (i ? "," : "") << s.n[i];
+            return os;
+        }
+
+        friend std::istream& operator>>(std::istream &in, level_sweeps &s) {
+            std::vector<unsigned> n;
+            do {
+                // Negative numbers are silently converted by the stream.
+                unsigned v;
+                if (!std::isdigit((in >> std::ws).peek()) || !(in >> v)) {
+                    in.setstate(std::ios::failbit);
+                    return in;
+                }
+                n.push_back(v);
+            } while(!in.eof() && in.peek() == ',' && in.get());
+            s.n.swap(n);
+            return in;
+        }
+
+    private:
+        std::vector<unsigned> n;
+};
 
 /// Parameters of the multigrid cycle.
 struct cycle_params {

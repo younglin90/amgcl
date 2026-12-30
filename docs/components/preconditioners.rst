@@ -100,13 +100,28 @@ AMG
          hierarchy construction is stopped. The coarsest level will not be
          solved directly, but will use a smoother.
 
-      .. cpp:member:: unsigned npre = 1
+      .. cpp:member:: amgcl::level_sweeps npre = 1
 
-         The number of pre-relaxations.
+         The number of pre-relaxations. This is either a single number, or a
+         list with the values for the first levels, starting from the finest one.
+         The last value is used on the rest of the levels.
 
-      .. cpp:member:: unsigned npost = 1
+         The coarse levels take only a part of the work, so the additional sweeps
+         there are relatively cheap. With SPAI-0 this reduces the number of
+         iterations of the pressure or diffusion problems, and on stretched meshes
+         also the solution time::
 
-         The number of post-relaxations.
+             precond.npre=1,2 precond.npost=1,2
+
+         or ``prm.precond.npre = prm.precond.npost = {1, 2}`` in the code. The two
+         values should be the same when the solver needs a symmetric
+         preconditioner (such as the conjugate gradients method). Problems with
+         dominating convection may stop converging with additional sweeps of a
+         diagonal relaxation.
+
+      .. cpp:member:: amgcl::level_sweeps npost = 1
+
+         The number of post-relaxations, set in the same way as ``npre``.
 
       .. cpp:member:: unsigned ncycle = 1
 

@@ -220,10 +220,11 @@ static void same_as_serial(const amgcl::mpi::communicator &comm, const problem<V
     }
 
     // Same without the small entries.
-    {
+    for(float dominance : {0.0f, 0.1f}) {
         typename amgcl::coarsening::lair<B>::params prm;
         prm.drop_r = 0.05f;
         prm.drop_a = 0.01f;
+        prm.dominance = dominance;
 
         amgcl::coarsening::lair<B> CS(prm);
         amgcl::mpi::coarsening::lair<B> CT(prm);
@@ -351,6 +352,58 @@ static void same_strength(const amgcl::mpi::communicator &comm, const problem<V>
         else
             check(comm, plain != s.strong_connection, name + ": the option makes no difference");
         plain = s.strong_connection;
+    }
+}
+
+// The aggregates built around the independent set of distance two should not
+// depend on the partitioning.
+template <class V>
+static void same_mis2(const amgcl::mpi::communicator &comm, const problem<V> &p,
+        unsigned block_size, const std::string &name)
+{
+    typedef amgcl::backend::builtin<V> B;
+    typedef amgcl::mpi::distributed_matrix<B> DM;
+
+    amgcl::backend::crs<V> G(p.rows(0, p.n));
+
+    amgcl::coarsening::pointwise_aggregates::params sprm;
+    sprm.mis2 = true;
+    sprm.block_size = block_size;
+    amgcl::coarsening::pointwise_aggregates s(G, sprm, 1);
+
+    const ptrdiff_t nb = p.n / block_size;
+
+    for(bool uneven : {false, true}) {
+        // The first process is empty in the uneven case.
+        std::vector<ptrdiff_t> dom(1, 0);
+        for(int i = 0; i < comm.size; ++i) {
+            const ptrdiff_t q = uneven ? i * i : i + 1;
+            const ptrdiff_t w = uneven ? comm.size * comm.size : comm.size;
+            dom.push_back((i + 1 == comm.size ? nb : nb * q / w) * block_size);
+        }
+
+        const ptrdiff_t beg = dom[comm.rank], end = dom[comm.rank + 1];
+        DM D(comm, p.rows(beg, end), end - beg);
+
+        typename amgcl::mpi::coarsening::pmis<B>::params dprm;
+        dprm.mis2 = true;
+        dprm.block_size = block_size;
+        amgcl::mpi::coarsening::pmis<B> d(D, dprm);
+
+        const auto &L = *d.p_tent->local();
+        const auto &R = *d.p_tent->remote();
+
+        size_t wrong = 0;
+        for(ptrdiff_t i = 0; i < end - beg; ++i) {
+            const bool loc = L.ptr[i+1] > L.ptr[i], rem = R.ptr[i+1] > R.ptr[i];
+            const ptrdiff_t id =
+                loc ? L.col[L.ptr[i]] + d.p_tent->loc_col_shift() :
+                rem ? static_cast<ptrdiff_t>(R.col[R.ptr[i]]) : -1;
+            if ((loc && rem) || id != std::max<ptrdiff_t>(s.id[beg + i], -1)) ++wrong;
+        }
+
+        check(comm, wrong == 0 && d.p_tent->glob_cols() == static_cast<ptrdiff_t>(s.count),
+                name + ", mis2" + (uneven ? ", uneven partitioning" : ""));
     }
 }
 
@@ -489,6 +542,7 @@ int main(int argc, char *argv[]) {
 
         auto p = convection(24, eps);
         same_strength(comm, p, 1, name, eps == 0);
+        same_mis2(comm, p, 1, name);
 
         problem<Block2> b;
         b.n = p.n; b.ptr = p.ptr; b.col = p.col;
@@ -497,6 +551,7 @@ int main(int argc, char *argv[]) {
             b.val.back()(0,1) = 0.1 * v;
         }
         same_strength(comm, b, 1, name + ", block values", eps == 0);
+        same_mis2(comm, b, 1, name + ", block values");
 
         problem<double> q;
         q.n = 2 * p.n; q.ptr.push_back(0);
@@ -510,6 +565,7 @@ int main(int argc, char *argv[]) {
             }
         }
         same_strength(comm, q, 2, name + ", pointwise", eps == 0);
+        same_mis2(comm, q, 2, name + ", pointwise");
     }
 
     {
@@ -526,6 +582,7 @@ int main(int argc, char *argv[]) {
             q.ptr.push_back(q.col.size());
         }
         same_strength(comm, q, 1, "missing elements");
+        same_mis2(comm, q, 1, "missing elements");
     }
 
     {
@@ -540,19 +597,20 @@ int main(int argc, char *argv[]) {
         p.n = convection_diffusion(24, peclet, true, p.ptr, p.col, p.val);
         auto A = p.rows(strip(p.n, comm.rank), strip(p.n, comm.rank + 1));
 
-        size_t iters[4];
-        for(int type : {0, 1, 2, 3}) {
+        size_t iters[5];
+        for(int type : {0, 1, 2, 3, 4}) {
             ptree prm;
             prm.put("precond.coarse_enough", 50);
             prm.put("precond.allow_rebuild", true);
             prm.put("precond.coarsening.type", "smoothed_aggregation");
             // The symmetrized strength is the default.
             if (type == 0) prm.put("precond.coarsening.aggr.symmetrize", false);
-            if (type >= 2) prm.put("precond.coarsening.aggr.eps_signed", 0.32);
+            if (type == 2 || type == 3) prm.put("precond.coarsening.aggr.eps_signed", 0.32);
             if (type == 3) prm.put("precond.coarsening.distributed_lumping", true);
+            if (type == 4) prm.put("precond.coarsening.aggr.mis2", true);
             prm.put("precond.relax.type", "ilu0");
             prm.put("solver.type", "bicgstab");
-            const char *name[] = {", not symmetrized", ", symmetrized strength", ", signed strength", ", signed strength, distributed lumping"};
+            const char *name[] = {", not symmetrized", ", symmetrized strength", ", signed strength", ", signed strength, distributed lumping", ", mis2"};
             iters[type] = solve<Backend>(comm, A, scaled(A, 2), prm, "Pe = " + std::to_string(peclet) + name[type], 40);
         }
         check(comm, iters[1] < iters[0], "symmetrized strength should help");
