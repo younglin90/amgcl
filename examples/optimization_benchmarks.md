@@ -1347,3 +1347,32 @@ layout and the two proposed costs in equivalent nonzeros.
 Both paths rejected all three merges. Thus the differing total times
 cannot be credited to better distribution. No leader-search change
 was adopted. Calibration of the communication charge remains open.
+
+### Follow-up on a fixed worker
+
+The slowdown does not reproduce, and the code does not do more work.
+Commit 3ec8770 is not the cause. Measured on 2026-12-30 with one pinned
+thread of a shared virtual machine, GCC 13 -O2, and the duct grid
+generated in the process. The builds alternate. Setup includes the
+transpose. Medians of per-solve times, first solve of each run excluded.
+
+| Build | Solves | Total ms | Setup ms | Transpose ms | Solve ms | Instructions, one solve with input |
+|---|---:|---:|---:|---:|---:|---:|
+| 9d99c9f, before the change | 40 | 385.5 | 188.3 | 4.12 | 184.4 | 3005.52M |
+| byte-identical copy of 9d99c9f | 40 | 381.1 | 187.3 | 4.05 | 183.0 | 3005.52M |
+| 3ec8770, after the change | 40 | 385.2 | 189.2 | 3.78 | 184.4 | 3005.56M |
+| 7c4255a, reference of the hosted runs | 50 | 390.5 | 191.8 | 4.16 | 186.0 | 3009.39M |
+| cd0efe1, master | 50 | 387.9 | 191.1 | 3.81 | 186.3 | 3005.56M |
+
+* The transpose takes 1% of the total, and became 8% faster, so the
+  shorter lifetime of the temporaries cannot explain 2.4%.
+* Page faults per solve are equal within 2%. Simulated L1 and last-level
+  misses and branch mispredictions of 7c4255a and cd0efe1 differ by less
+  than 0.2% (valgrind --tool=callgrind).
+* An identical binary differed by 1.2%, and changing only the alignment of
+  the functions moved the paired change between -0.6% and +1.3%.
+
+The hosted runs have other processors, and their times could not be split
+into phases from here. The remaining 2 to 3% there is within what the
+placement of the code and of the memory may cause, but this was not
+observed directly.

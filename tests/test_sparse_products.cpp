@@ -198,6 +198,76 @@ void test_operations(double tol) {
     }
 }
 
+// Same as above, but the columns are close to the diagonal.
+template <class V, class C, class P>
+std::shared_ptr< amgcl::backend::crs<V, C, P> >
+banded_matrix(ptrdiff_t n, ptrdiff_t m, ptrdiff_t band, int width, int seed) {
+    std::mt19937 rng(seed);
+    std::vector<P> ptr(1, 0);
+    std::vector<C> col;
+    std::vector<V> val;
+
+    std::vector<ptrdiff_t> last(m, -1);
+    for(ptrdiff_t i = 0; i < n; ++i) {
+        for(ptrdiff_t j = 0, w = rng() % (width + 1); j < w; ++j) {
+            const ptrdiff_t c = i * m / n + static_cast<ptrdiff_t>(rng() % (2 * band + 1)) - band;
+            if (c < 0 || c >= m || last[c] == i) continue;
+            last[c] = i;
+            col.push_back(static_cast<C>(c));
+            val.push_back(random_value<V>::get(rng));
+        }
+        ptr.push_back(static_cast<P>(col.size()));
+    }
+
+    return std::make_shared< amgcl::backend::crs<V, C, P> >(n, m, ptr, col, val);
+}
+
+template <class V, class C, class P>
+void test_triple_product() {
+    typedef amgcl::backend::crs<V, C, P> matrix;
+
+    // The rows of the first operator refer to the rows far from each other in
+    // the last two cases.
+    struct { ptrdiff_t nc, n, band; int width; bool window; } cases[] = {
+        {   10,   100,    1,  3, true },
+        { 1000, 10000,   40, 12, true },
+        { 1000, 10000,  200, 40, true },
+        { 9000,  9000,    3,  1, true },
+        { 1000, 10000, 9000, 12, false},
+        { 1000,     0,    1,  3, false}
+    };
+
+    int seed = 100;
+    for(auto c : cases) {
+        auto R  = banded_matrix<V, C, P>(c.nc, c.n, c.band, c.width, ++seed);
+        auto A  = banded_matrix<V, C, P>(c.n, c.n, c.band, 7, ++seed);
+        auto Pr = banded_matrix<V, C, P>(c.n, c.nc, 2, 4, ++seed);
+
+        for(int nt : thread_counts) {
+            threads scope(nt);
+
+            // The results should have the same bits.
+            auto S = amgcl::backend::product(*R, *amgcl::backend::product(*A, *Pr));
+            check_equal(*amgcl::backend::product(*R, *A, *Pr), *S);
+
+            if (nt > 4) continue;
+
+            matrix D;
+            BOOST_CHECK_EQUAL(amgcl::backend::triple_product(*R, *A, *Pr, D), c.window);
+            if (c.window) check_equal(D, *S);
+
+#ifdef _OPENMP
+            // The team has a single thread in a nested region.
+            std::shared_ptr<matrix> N;
+#pragma omp parallel num_threads(2)
+#pragma omp single
+            N = amgcl::backend::product(*R, *A, *Pr);
+            check_equal(*N, *S);
+#endif
+        }
+    }
+}
+
 // P = (I - w D^-1 A_f) P_tent
 void test_smoothing(float relax, int nullspace) {
     typedef amgcl::backend::builtin<double> Backend;
@@ -287,6 +357,14 @@ BOOST_AUTO_TEST_CASE(block_values)
 {
     test_operations<amgcl::static_matrix<double, 2, 2>, ptrdiff_t, ptrdiff_t>(1e-13);
     test_operations<amgcl::static_matrix<double, 3, 3>, int, int>(1e-13);
+}
+
+BOOST_AUTO_TEST_CASE(triple_product)
+{
+    test_triple_product<double, ptrdiff_t, ptrdiff_t>();
+    test_triple_product<float, int, ptrdiff_t>();
+    test_triple_product<std::complex<double>, int, int>();
+    test_triple_product<amgcl::static_matrix<double, 3, 3>, ptrdiff_t, ptrdiff_t>();
 }
 
 BOOST_AUTO_TEST_CASE(prolongation_smoothing)
