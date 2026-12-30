@@ -734,7 +734,8 @@ Pressure transform
    ILU(0) is the best relaxation for the finite volume and the staggered
    discretizations. Unsmoothed aggregation (:cpp:class:`coarsening::aggregation`)
    needs more iterations, but takes less memory and a shorter setup. Try SPAI-0
-   when ILU(0) fails, as it happened with Taylor-Hood finite elements.
+   when ILU(0) fails, as it happened with Taylor-Hood finite elements, and with
+   the staggered grid when the convection was strong.
 
    The class is not available for MPI.
 
@@ -755,6 +756,69 @@ Pressure transform
 
       Rebuild the preconditioner using the new values of the system matrix. See
       :ref:`rebuild-composite`.
+
+Multilevel ILU
+--------------
+
+.. cpp:class:: template <class Backend> \
+               amgcl::preconditioner::multilevel_ilu
+
+   .. rubric:: Include ``<amgcl/preconditioner/multilevel_ilu.hpp>``
+
+   A multilevel incomplete LU factorization for general matrices, such as saddle
+   point problems and matrices with zeros on the diagonal, where the single-level
+   factorizations and AMG fail. Nothing has to be known about the unknowns. The
+   matrix is scaled and reordered, and the unknowns with bad pivots are deferred
+   to the next level. The method follows the ideas of [ChGJ21]_:
+
+   .. code-block:: cpp
+
+      typedef amgcl::backend::builtin<double> Backend;
+
+      typedef amgcl::make_solver<
+          amgcl::preconditioner::multilevel_ilu<Backend>,
+          amgcl::solver::fgmres<Backend>
+          > Solver;
+
+      Solver::params prm;
+      prm.solver.M = 60;
+
+      Solver solve(A, prm);
+
+   **When to use it.** This is a fallback for hard problems. The setup takes much
+   longer than that of ILU(0) or AMG, and both the setup and the solution are
+   serial for the most part, so use the other preconditioners as long as those
+   converge. A direct solver may be faster for small and two-dimensional problems;
+   the memory of the multilevel ILU is limited by ``fill``, and it is much cheaper
+   in three dimensions. Increase ``fill`` when the convergence is slow.
+
+   Only the ``builtin`` backends with scalar values are supported. The class is
+   not available for MPI.
+
+   .. cpp:class:: params
+
+      .. cpp:member:: double tau = 1e-2
+
+         Drop tolerance
+
+      .. cpp:member:: double fill = 5
+
+         Limit for the number of nonzeros in a row of U or a column of L, relative to
+         that of the system matrix
+
+      .. cpp:member:: double cond = 5
+
+         Limit for the inverses of the scaled pivots, and for the estimated norms of
+         the inverse factors. The unknowns above the limit are deferred.
+
+      .. cpp:member:: unsigned dense_enough = 500
+
+         The Schur complement of this size is factorized as a dense matrix
+
+      .. cpp:member:: unsigned sym_levels = 2
+
+         The number of levels where a matrix with a symmetric nonzero pattern is reordered
+         symmetrically. Otherwise the rows are permuted to get large values on the diagonal.
 
 .. _rebuild-composite:
 
