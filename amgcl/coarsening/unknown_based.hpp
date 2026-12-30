@@ -43,6 +43,56 @@ THE SOFTWARE.
 namespace amgcl {
 namespace coarsening {
 
+namespace detail {
+
+#ifndef AMGCL_NO_BOOST
+/// Reads the kinds of the unknowns for unknown_based.
+inline std::vector<int> read_kinds(const boost::property_tree::ptree &p) {
+    std::vector<int> kind;
+    const size_t n = p.get("kind_size", static_cast<size_t>(0));
+    if (!n) return kind;
+
+    if (p.count("kind_pattern")) {
+        const std::string s = p.get("kind_pattern", std::string());
+        kind.resize(n);
+        if (s[0] == '%') {
+            const int m = std::atoi(s.c_str() + 1);
+            precondition(m > 0, "Wrong value of kind_pattern");
+            for(size_t i = 0; i < n; ++i) kind[i] = static_cast<int>(i % m);
+        } else if (s[0] == '<') {
+            const char *c = s.c_str();
+            int k = 0;
+            size_t i = 0;
+            do {
+                const size_t end = std::strtoull(c + 1, const_cast<char**>(&c), 10);
+                for(; i < end && i < n; ++i) kind[i] = k;
+                ++k;
+            } while(*c == ',');
+            for(; i < n; ++i) kind[i] = k;
+        } else {
+            precondition(false, "Unknown pattern in kind_pattern");
+        }
+    } else {
+        void *k = 0;
+        k = p.get("kind", k);
+        precondition(k, "Neither kind_pattern, nor kind is set");
+        kind.assign(static_cast<int*>(k), static_cast<int*>(k) + n);
+    }
+
+    return kind;
+}
+
+/// Removes the parameters that are not known to the base coarsening.
+inline boost::property_tree::ptree without_kinds(boost::property_tree::ptree p) {
+    p.erase("kind");
+    p.erase("kind_size");
+    p.erase("kind_pattern");
+    return p;
+}
+#endif
+
+} // namespace detail
+
 /// Unknown-based coarsening for systems of equations.
 /**
  * The base coarsening gets the part of the matrix that couples the unknowns of
@@ -83,50 +133,13 @@ struct unknown_based {
             params() {}
 
 #ifndef AMGCL_NO_BOOST
-            params(const boost::property_tree::ptree &p) : Base::params(base_params(p)) {
-                const size_t n = p.get("kind_size", static_cast<size_t>(0));
-                if (!n) return;
-
-                if (p.count("kind_pattern")) {
-                    const std::string s = p.get("kind_pattern", std::string());
-                    kind.resize(n);
-                    if (s[0] == '%') {
-                        const int m = std::atoi(s.c_str() + 1);
-                        precondition(m > 0, "Wrong value of kind_pattern");
-                        for(size_t i = 0; i < n; ++i) kind[i] = static_cast<int>(i % m);
-                    } else if (s[0] == '<') {
-                        const char *c = s.c_str();
-                        int k = 0;
-                        size_t i = 0;
-                        do {
-                            const size_t end = std::strtoull(c + 1, const_cast<char**>(&c), 10);
-                            for(; i < end && i < n; ++i) kind[i] = k;
-                            ++k;
-                        } while(*c == ',');
-                        for(; i < n; ++i) kind[i] = k;
-                    } else {
-                        precondition(false, "Unknown pattern in kind_pattern");
-                    }
-                } else {
-                    void *k = 0;
-                    k = p.get("kind", k);
-                    precondition(k, "Neither kind_pattern, nor kind is set");
-                    kind.assign(static_cast<int*>(k), static_cast<int*>(k) + n);
-                }
-            }
+            params(const boost::property_tree::ptree &p)
+                : Base::params(detail::without_kinds(p)), kind(detail::read_kinds(p))
+            {}
 
             void get(boost::property_tree::ptree &p, const std::string &path) const {
                 Base::params::get(p, path);
             }
-
-            private:
-                // Without the parameters that are not known to the base class.
-                static boost::property_tree::ptree base_params(boost::property_tree::ptree p) {
-                    p.erase("kind");
-                    p.erase("kind_size");
-                    p.erase("kind_pattern");
-                    return p;
-                }
 #endif
         };
 
