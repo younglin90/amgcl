@@ -33,8 +33,13 @@ THE SOFTWARE.
 #include <algorithm>
 #include <cstdint>
 #include <memory>
+#include <numeric>
 #include <tuple>
 #include <vector>
+
+#ifdef _OPENMP
+#  include <omp.h>
+#endif
 
 #include <amgcl/backend/builtin.hpp>
 #include <amgcl/detail/sort_row.hpp>
@@ -300,14 +305,17 @@ class strength_graph {
 
             C = std::make_shared< comm_pattern<bool_backend> >(comm, n, ghost.size(), ghost.data());
 
-            ptr.resize(2 * n + 1, 0);
+            ptr.resize(2 * n + 1, false);
+            ptr[0] = 0;
+#pragma omp parallel for
             for(ptrdiff_t i = 0; i < n; ++i)
                 for(int k = 0; k < 2; ++k)
-                    ptr[2 * i + k + 1] = ptr[2 * i + k]
-                        + loc[k]->ptr[i+1] - loc[k]->ptr[i]
+                    ptr[2 * i + k + 1] =
+                          loc[k]->ptr[i+1] - loc[k]->ptr[i]
                         + rem[k]->ptr[i+1] - rem[k]->ptr[i];
+            std::partial_sum(ptr.data(), ptr.data() + ptr.size(), ptr.data());
 
-            col.resize(ptr.back());
+            col.resize(ptr[2 * n], false);
             interior.resize(n);
 
 #pragma omp parallel for
@@ -346,11 +354,14 @@ class strength_graph {
         void pmis(std::vector<char> &cf) const {
             const size_t g = ghost.size();
 
-            std::vector<ptrdiff_t> weight(inf);
-            weight.resize(n + g);
+            backend::numa_vector<ptrdiff_t> weight(n + g, false);
+#pragma omp parallel for
+            for(ptrdiff_t i = 0; i < n; ++i)
+                weight[i] = inf[i];
             exchange(weight);
 
-            std::vector<uint32_t> key(n + g);
+            backend::numa_vector<uint32_t> key(n + g, false);
+#pragma omp parallel for
             for(ptrdiff_t i = 0; i < static_cast<ptrdiff_t>(n + g); ++i)
                 key[i] = hash(global_index(i));
 
@@ -363,12 +374,24 @@ class strength_graph {
             std::vector<char> state(cf.begin(), cf.begin() + n), next;
             state.resize(n + g);
 
-            std::vector<ptrdiff_t> active;
+            // The first m entries are the points that are still undefined.
+            backend::numa_vector<ptrdiff_t> active(n, false);
+#pragma omp parallel for
             for(ptrdiff_t i = 0; i < n; ++i)
-                if (state[i] == 'U') active.push_back(i);
+                active[i] = i;
+            ptrdiff_t m = filter(active.data(), n,
+                    [&](ptrdiff_t, ptrdiff_t i) { return state[i] == 'U'; });
+
+            // Sets the state of the marked points, and removes those from the list.
+            auto decide = [&](char mark) {
+                m = filter(active.data(), m, [&](ptrdiff_t k, ptrdiff_t i) {
+                            if (next[k] != mark) return true;
+                            state[i] = mark;
+                            return false;
+                        });
+            };
 
             while(true) {
-                ptrdiff_t m = active.size();
                 next.assign(m, 'U');
                 exchange(state);
 
@@ -384,14 +407,7 @@ class strength_graph {
                     }
                 }
 
-                ptrdiff_t left = 0;
-                for(ptrdiff_t k = 0; k < m; ++k) {
-                    if (next[k] == 'F')
-                        state[active[k]] = 'F';
-                    else
-                        active[left++] = active[k];
-                }
-                active.resize(m = left);
+                decide('F');
 
                 if (comm.reduce(MPI_SUM, m) == 0) break;
 
@@ -407,14 +423,7 @@ class strength_graph {
                     if (best) next[k] = 'C';
                 }
 
-                left = 0;
-                for(ptrdiff_t k = 0; k < m; ++k) {
-                    if (next[k] == 'C')
-                        state[active[k]] = 'C';
-                    else
-                        active[left++] = active[k];
-                }
-                active.resize(left);
+                decide('C');
             }
 
             std::copy(state.begin(), state.begin() + n, cf.begin());
@@ -430,18 +439,46 @@ class strength_graph {
 
         // The points that influence the point i are followed by the points
         // that depend on it.
-        std::vector<ptrdiff_t> ptr, col;
+        backend::numa_vector<ptrdiff_t> ptr, col;
         std::shared_ptr< comm_pattern<bool_backend> > C;
 
         ptrdiff_t global_index(ptrdiff_t i) const {
             return i < n ? beg + i : ghost[i - n];
         }
 
-        template <class T>
-        void exchange(std::vector<T> &x) const {
-            std::vector<T> send(C->send.count());
+        template <class Vector>
+        void exchange(Vector &x) const {
+            std::vector<typename Vector::value_type> send(C->send.count());
             for(size_t i = 0; i < send.size(); ++i) send[i] = x[C->send.col[i]];
             C->exchange(send.data(), x.data() + n);
+        }
+
+        // Keeps the entries of the list with keep(position, entry), in the same
+        // order. Returns the number of those.
+        template <class Keep>
+        static ptrdiff_t filter(ptrdiff_t *list, ptrdiff_t m, const Keep &keep) {
+#ifdef _OPENMP
+            const int nt = m < 4096 ? 1 : omp_get_max_threads();
+#else
+            const int nt = 1;
+#endif
+            std::vector<ptrdiff_t> end(nt);
+
+#pragma omp parallel for schedule(static,1) num_threads(nt)
+            for(int t = 0; t < nt; ++t) {
+                ptrdiff_t head = m * t / nt;
+                for(ptrdiff_t k = head, e = m * (t + 1) / nt; k < e; ++k) {
+                    const ptrdiff_t i = list[k];
+                    if (keep(k, i)) list[head++] = i;
+                }
+                end[t] = head;
+            }
+
+            ptrdiff_t left = end[0];
+            for(int t = 1; t < nt; ++t)
+                left = std::copy(list + m * t / nt, list + end[t], list + left) - list;
+
+            return left;
         }
 
         // Pseudorandom weight, the same as in the shared memory version.

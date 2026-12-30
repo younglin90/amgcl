@@ -736,6 +736,18 @@ parameters with `examples/mpi/mpi_solver.cpp`.
 | `mpi::pressure_transform` with `mpi::coarsening::unknown_based` | `precond.precond.coarsening.aggr.mis2=true`, `precond.precond.repart.min_per_proc=2000`. `pmask` and `kind` describe the local unknowns |
 | `mpi::cptr` | none. All of the unknowns of a cell should be in the same process |
 
+Check how the processes are bound to the cores when those also use OpenMP threads.
+Open MPI may bind each process to a single core by default, and all threads of the
+process then share that core. With one process and four threads on four cores the total
+time was 3.1 s with the default binding, and 0.86 s when started as below (96^3,
+convection).
+
+```
+OMP_NUM_THREADS=4 OMP_PLACES=cores OMP_PROC_BIND=close mpirun --map-by slot:PE=4 --bind-to core -np 2 ./solver
+```
+
+`PE` is the number of cores per process, the same as `OMP_NUM_THREADS`.
+
 ### 9. GPU
 
 > These options were only checked on a simulated GPU. Their speed on a real one
