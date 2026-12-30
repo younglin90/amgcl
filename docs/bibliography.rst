@@ -39,6 +39,7 @@ Bibliography
 .. [HWDL26] He, X., Wang, R., Ding, Y., Li, R. P., & Xi, Y. (2026). `Online Autotuning of Algebraic Multigrid via Contextual Bandits and Reinforcement Learning <https://arxiv.org/abs/2611.01193>`_. arXiv preprint arXiv:2611.01193.
 .. [KJWC25] Khodak, M., Jung, M. K., Wynne, B., Chow, E., & Kolemen, E. (2025). `One-shot acceleration of transient PDE solvers via online-learned preconditioners <https://arxiv.org/abs/2509.08765>`_. arXiv preprint arXiv:2509.08765.
 .. [Lott23] Lottes, James. `Optimal polynomial smoothers for multigrid V-cycles <https://arxiv.org/abs/2202.08830>`_. Numerical Linear Algebra with Applications 30.6 (2023): e2518.
+.. [MePT21] Meurant, Gérard, Jan Papež, and Petr Tichý. `Accurate error estimation in CG <https://arxiv.org/abs/2101.03931>`_. Numerical Algorithms 88 (2021): 1337-1359.
 .. [Meye05] S. Meyers, Effective C++: 55 specific ways to improve your programs and designs, Pearson Education, 2005.
 .. [MiKu03] Mittal, R. C., and A. H. Al-Kurdi. `An efficient method for constructing an ILU preconditioner for solving large sparse nonsymmetric linear systems by the GMRES method <https://doi.org/10.1016/S0898-1221(03)00154-8>`_. Computers & Mathematics with applications 45.10-11 (2003): 1757-1772.
 .. [NaNo12] Napov, Artem, and Yvan Notay. `An algebraic multigrid method with guaranteed convergence rate <https://doi.org/10.1137/100818509>`_. SIAM Journal on Scientific Computing 34.2 (2012): A1079-A1109.

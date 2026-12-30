@@ -36,6 +36,7 @@ THE SOFTWARE.
 
 #include <amgcl/backend/interface.hpp>
 #include <amgcl/solver/detail/default_inner_product.hpp>
+#include <amgcl/solver/detail/energy_error.hpp>
 #include <amgcl/solver/detail/inner_products.hpp>
 #include <amgcl/util.hpp>
 
@@ -102,13 +103,36 @@ class cg {
              */
             bool single_reduction;
 
+            /// Make the new search direction conjugate to the last one explicitly.
+            /** The usual formula relies on the preconditioner being a fixed
+             * symmetric operator. This one (known as the Polak-Ribiere formula
+             * when it is written in terms of the residuals) does not, so that it
+             * may be used with the K-cycle, with relaxation that is not
+             * symmetric, or with inexact inner solvers. Costs one more inner
+             * product, which does not need a separate global reduction. The
+             * single_reduction option has no effect with this one.
+             */
+            bool flexible;
+
+            /// Stop by the energy norm of the error instead of the residual.
+            /** tol is then the target for the estimate of ||x - x*||_A / ||x*||_A,
+             * and the estimate is returned as the error. abstol still refers to
+             * the residual norm. The estimate is found from the coefficients of
+             * the method, and becomes available with a delay of a few
+             * iterations. The single_reduction option has no effect with this
+             * one. The matrix and the preconditioner should be symmetric and
+             * positive definite.
+             */
+            bool energy_norm;
+
             /// Verbose output (show iterations and error)
             bool verbose;
 
             params()
                 : maxiter(100), tol(1e-8),
                   abstol(std::numeric_limits<scalar_type>::min()),
-                  ns_search(false), single_reduction(detail::prefer_fewer_reductions<InnerProduct>::value), verbose(false)
+                  ns_search(false), single_reduction(detail::prefer_fewer_reductions<InnerProduct>::value),
+                  flexible(false), energy_norm(false), verbose(false)
             {}
 
 #ifndef AMGCL_NO_BOOST
@@ -118,10 +142,12 @@ class cg {
                   AMGCL_PARAMS_IMPORT_VALUE(p, abstol),
                   AMGCL_PARAMS_IMPORT_VALUE(p, ns_search),
                   AMGCL_PARAMS_IMPORT_VALUE(p, single_reduction),
+                  AMGCL_PARAMS_IMPORT_VALUE(p, flexible),
+                  AMGCL_PARAMS_IMPORT_VALUE(p, energy_norm),
                   AMGCL_PARAMS_IMPORT_VALUE(p, verbose)
             {
                 check_params(p, {"maxiter", "tol", "abstol", "ns_search",
-                        "single_reduction", "verbose"});
+                        "single_reduction", "flexible", "energy_norm", "verbose"});
             }
 
             void get(boost::property_tree::ptree &p, const std::string &path) const {
@@ -130,6 +156,8 @@ class cg {
                 AMGCL_PARAMS_EXPORT_VALUE(p, path, abstol);
                 AMGCL_PARAMS_EXPORT_VALUE(p, path, ns_search);
                 AMGCL_PARAMS_EXPORT_VALUE(p, path, single_reduction);
+                AMGCL_PARAMS_EXPORT_VALUE(p, path, flexible);
+                AMGCL_PARAMS_EXPORT_VALUE(p, path, energy_norm);
                 AMGCL_PARAMS_EXPORT_VALUE(p, path, verbose);
             }
 #endif
@@ -148,7 +176,7 @@ class cg {
               q(Backend::create_vector(n, backend_prm)),
               inner_product(inner_product)
         {
-            if (prm.single_reduction)
+            if (use_single_reduction())
                 w = Backend::create_vector(n, backend_prm);
         }
 
@@ -187,28 +215,49 @@ class cg {
 
             scalar_type eps = std::max(prm.tol * norm_rhs, prm.abstol);
 
-            if (prm.single_reduction)
+            if (use_single_reduction())
                 return solve_single_reduction(A, P, rhs, x, norm_rhs, eps);
 
             coef_type rho1 = 2 * eps * one;
             coef_type rho2 = zero;
+            coef_type qp   = one;
 
             backend::residual(rhs, A, x, *r);
             scalar_type res_norm = norm(*r);
+
+            // Squared energy norm of the solution without the part that comes
+            // from the iterations: (x*, A x*) = |x* - x|_A^2 + (x, f) + (x, r).
+            detail::energy_error<scalar_type> energy;
+            scalar_type x_norm = 0, error = std::numeric_limits<scalar_type>::max();
+            if (prm.energy_norm) {
+                coef_type dot[2];
+                detail::inner_products(inner_product, dot, rhs, x, *r, x);
+                x_norm = std::real(dot[0]) + std::real(dot[1]);
+                eps = prm.abstol;
+            }
 
             size_t iter = 0;
             for(; iter < prm.maxiter && math::norm(res_norm) > eps; ++iter) {
                 P.apply(*r, *s);
 
                 rho2 = rho1;
-                rho1 = inner_product(*r, *s);
 
-                if (iter)
-                    backend::axpby(one, *s, rho1 / rho2, *p);
-                else
-                    backend::copy(*s, *p);
+                if (prm.flexible && iter) {
+                    // (s + beta p, A p) = 0
+                    coef_type dot[2];
+                    detail::inner_products(inner_product, dot, *r, *s, *s, *q);
+                    rho1 = dot[0];
+                    backend::axpby(one, *s, -dot[1] / qp, *p);
+                } else {
+                    rho1 = inner_product(*r, *s);
 
-                coef_type qp, rr;
+                    if (iter)
+                        backend::axpby(one, *s, rho1 / rho2, *p);
+                    else
+                        backend::copy(*s, *p);
+                }
+
+                coef_type rr;
 
                 detail::fuse<coef_type>(inner_product,
                         fused::spmv(one, A, *p, zero, *q),
@@ -222,9 +271,25 @@ class cg {
                         fused::dot(rr, *r, *r));
 
                 res_norm = sqrt(math::norm(rr));
+
+                if (prm.energy_norm) {
+                    // The decrease of the squared energy norm of the error.
+                    energy.add(std::real(alpha * math::adjoint(rho1)));
+                    error = energy.relative(x_norm);
+                }
+
                 if (prm.verbose && iter % 5 == 0)
-                    std::cout << iter << "\t" << std::scientific << res_norm / norm_rhs << std::endl;
+                    std::cout << iter << "\t" << std::scientific
+                        << (prm.energy_norm ? error : res_norm / norm_rhs) << std::endl;
+
+                if (prm.energy_norm && error <= prm.tol) {
+                    ++iter;
+                    break;
+                }
             }
+
+            // The estimate is not available when the solution was found at once.
+            if (prm.energy_norm && res_norm > eps) return std::make_tuple(iter, error);
 
             return std::make_tuple(iter, res_norm / norm_rhs);
         }
@@ -272,6 +337,10 @@ class cg {
         std::shared_ptr<vector> w;
 
         InnerProduct inner_product;
+
+        bool use_single_reduction() const {
+            return prm.single_reduction && !prm.flexible && !prm.energy_norm;
+        }
 
         // A. Chronopoulos, C. W. Gear. s-step iterative methods for symmetric
         // linear systems. J. Comput. Appl. Math. 25 (1989), 153-168.

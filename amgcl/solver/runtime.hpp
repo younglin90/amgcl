@@ -32,6 +32,8 @@ THE SOFTWARE.
  */
 
 #include <iostream>
+#include <limits>
+#include <memory>
 #include <stdexcept>
 #include <type_traits>
 
@@ -44,6 +46,7 @@ THE SOFTWARE.
 #include <amgcl/util.hpp>
 #include <amgcl/solver/cg.hpp>
 #include <amgcl/solver/verified.hpp>
+#include <amgcl/solver/verified_solver.hpp>
 #include <amgcl/solver/bicgstab.hpp>
 #include <amgcl/solver/bicgstabl.hpp>
 #include <amgcl/solver/gmres.hpp>
@@ -146,6 +149,11 @@ struct wrapper {
     type s;
     void *handle;
 
+    // Checks the true residual when prm.verify is set, see verified_solver.
+    typedef amgcl::solver::detail::residual_check<Backend, InnerProduct> residual_check;
+    std::shared_ptr<residual_check> check;
+    scalar_type tol, abstol;
+
     wrapper(size_t n, params prm = params(),
             const backend_params &bprm = backend_params(),
             const InnerProduct &inner_product = InnerProduct()
@@ -153,6 +161,13 @@ struct wrapper {
         : s(prm.get("type", runtime::solver::bicgstab)), handle(0)
     {
         if (!prm.erase("type")) AMGCL_PARAM_MISSING("type");
+
+        if (prm.get("verify", false)) {
+            check  = std::make_shared<residual_check>(n, bprm, inner_product);
+            tol    = prm.get("tol", static_cast<scalar_type>(1e-8));
+            abstol = prm.get("abstol", std::numeric_limits<scalar_type>::min());
+        }
+        prm.erase("verify");
 
         switch(s) {
 
@@ -217,6 +232,17 @@ struct wrapper {
     std::tuple<size_t, scalar_type> operator()(
             const Matrix &A, const Precond &P, const Vec1 &rhs, Vec2 &&x) const
     {
+        if (!check) return solve(A, P, rhs, x);
+
+        return (*check)(
+                [&](const Vec1 &f, typename std::decay<Vec2>::type &u) { return solve(A, P, f, u); },
+                A, rhs, x, tol, abstol);
+    }
+
+    template <class Matrix, class Precond, class Vec1, class Vec2>
+    std::tuple<size_t, scalar_type> solve(
+            const Matrix &A, const Precond &P, const Vec1 &rhs, Vec2 &&x) const
+    {
         switch(s) {
 
 #define AMGCL_RUNTIME_SOLVER(type) \
@@ -274,6 +300,10 @@ struct wrapper {
     }
 
     size_t bytes() const {
+        return solver_bytes() + (check ? check->bytes() : 0);
+    }
+
+    size_t solver_bytes() const {
         switch(s) {
 
 #define AMGCL_RUNTIME_SOLVER(type) \

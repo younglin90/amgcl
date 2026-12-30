@@ -154,6 +154,7 @@ add_amgcl_test(test_preconditioners   test_preconditioners.cpp)
 add_amgcl_test(test_sparse_products   test_sparse_products.cpp)
 add_amgcl_test(test_smoothed_aggr_emin test_smoothed_aggr_emin.cpp)
 add_amgcl_test(test_initial_guess     test_initial_guess.cpp)
+add_amgcl_test(test_verified_solver   test_verified_solver.cpp)
 add_amgcl_test(test_coupled_rebuild   test_coupled_rebuild.cpp)
 add_amgcl_test(test_adaptive_solver   test_adaptive_solver.cpp)
 

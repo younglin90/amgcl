@@ -99,6 +99,31 @@ CG
          iteration with a single global reduction (Chronopoulos and Gear)
          instead of three. Enabled by default in the distributed solvers.
 
+      .. cpp:member:: bool flexible = false
+
+         Make the new search direction conjugate to the last one explicitly:
+         :math:`\beta = -(s_{k+1}, A p_k) / (p_k, A p_k)` instead of
+         :math:`\beta = (r_{k+1}, s_{k+1}) / (r_k, s_k)`. The former does not
+         rely on the preconditioner being a fixed symmetric operator, so it may
+         be used with the K-cycle, or with relaxation that is not symmetric
+         (such as a single sweep of Gauss-Seidel per level), where the usual
+         formula may need several times more iterations or fail. Costs one more
+         inner product, but no global reductions. ``single_reduction`` has no
+         effect together with this one.
+
+      .. cpp:member:: bool energy_norm = false
+
+         Stop by the energy norm of the error. ``tol`` is then the target for
+         :math:`||x - x^*||_A / ||x^*||_A`, and the estimate of this value is
+         returned instead of the relative residual. The residual may be a poor
+         measure of the error for the problems with jumps of the coefficients or
+         stretched grids. The estimate is found from the coefficients of the
+         method [MePT21]_, and takes one or two more iterations to become
+         available. It is usually somewhat larger than the actual error, but this
+         is not guaranteed. The matrix and the preconditioner should be symmetric
+         positive definite. ``single_reduction`` has no effect together with this
+         one.
+
       .. cpp:member:: bool ns_search = false
 
          Ignore the trivial solution ``x=0`` when the RHS is zero.
@@ -665,3 +690,37 @@ PreOnly
    .. cpp:class:: params
 
       The solver parameters.
+
+Checking the true residual
+--------------------------
+
+Most of the iterative solvers find the residual by recurrence. It drifts away from
+the true one when the convergence is irregular, or when the tolerance is close to
+the precision of the computations. With a preconditioner that is not a fixed linear
+operator, some of the solvers report convergence when the solution is completely
+wrong.
+
+.. cpp:class:: template <class Solver> \
+               amgcl::solver::verified_solver
+
+   .. rubric:: Include ``<amgcl/solver/verified_solver.hpp>``
+
+   Computes the residual after ``Solver`` has converged, and starts it again from
+   the current approximation when the residual is larger than required. This goes
+   on as long as the residual is reduced at least twice each time. The returned
+   error is the true relative residual, so a value above the tolerance does mean
+   that the solution is not accurate enough. The number of iterations is the total
+   one.
+
+   Costs one matrix-vector product and one vector (two when the solver is started
+   again). The parameters are the same as for ``Solver``:
+
+   .. code-block:: cpp
+
+      typedef amgcl::make_solver<
+          AMG,
+          amgcl::solver::verified_solver< amgcl::solver::bicgstabl<Backend> >
+          > Solver;
+
+   With the runtime interface (including the distributed one), set
+   ``solver.verify = true`` for any of the solvers.
