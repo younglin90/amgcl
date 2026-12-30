@@ -741,7 +741,31 @@ Pressure transform
    when ILU(0) fails, as it happened with Taylor-Hood finite elements, and with
    the staggered grid when the convection was strong.
 
-   The class is not available for MPI.
+   **MPI.** ``amgcl::mpi::pressure_transform``
+   (``<amgcl/mpi/pressure_transform.hpp>``) and
+   ``amgcl::mpi::coarsening::unknown_based``
+   (``<amgcl/mpi/coarsening/unknown_based.hpp>``) have the same parameters, where
+   ``pmask`` and ``kind`` describe the local unknowns. ILU(0) only works with the
+   local part of the matrix, and suffers from small domains on the coarse levels
+   more than usual. The following settings keep the number of iterations close to
+   that of a single process:
+
+   .. code-block:: cpp
+
+      typedef amgcl::mpi::make_solver<
+          amgcl::mpi::pressure_transform<
+              amgcl::mpi::amg<
+                  Backend,
+                  amgcl::mpi::coarsening::unknown_based<
+                      amgcl::mpi::coarsening::smoothed_aggregation>::type<Backend>,
+                  amgcl::mpi::relaxation::ilu0<Backend>
+                  >
+              >,
+          amgcl::mpi::solver::fgmres<Backend>
+          > Solver;
+
+      prm.precond.precond.coarsening.aggr.mis2 = true;
+      prm.precond.precond.repart.min_per_proc = 2000;
 
    .. cpp:class:: params
 
