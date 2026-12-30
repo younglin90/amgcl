@@ -57,6 +57,7 @@ THE SOFTWARE.
 #include <amgcl/solver/richardson.hpp>
 #include <amgcl/solver/preonly.hpp>
 #include <amgcl/solver/detail/default_inner_product.hpp>
+#include <amgcl/solver/detail/tolerance.hpp>
 
 namespace amgcl {
 namespace runtime {
@@ -214,6 +215,35 @@ struct wrapper {
             AMGCL_RUNTIME_SOLVER(minres);
 
 #undef AMGCL_RUNTIME_SOLVER
+        }
+    }
+
+    /// Changes the relative tolerance.
+    /** Returns false if the solver does not have one. */
+    bool tolerance(double t) {
+        if (check) tol = static_cast<scalar_type>(t);
+
+        switch(s) {
+
+#define AMGCL_RUNTIME_SOLVER(type) \
+            case type: \
+                return amgcl::detail::set_tolerance(*static_cast<amgcl::solver::type<Backend, InnerProduct>*>(handle), t)
+
+            AMGCL_RUNTIME_SOLVER(cg);
+            AMGCL_RUNTIME_SOLVER(bicgstab);
+            AMGCL_RUNTIME_SOLVER(bicgstabl);
+            AMGCL_RUNTIME_SOLVER(gmres);
+            AMGCL_RUNTIME_SOLVER(lgmres);
+            AMGCL_RUNTIME_SOLVER(fgmres);
+            AMGCL_RUNTIME_SOLVER(idrs);
+            AMGCL_RUNTIME_SOLVER(richardson);
+            AMGCL_RUNTIME_SOLVER(preonly);
+            AMGCL_RUNTIME_SOLVER(minres);
+
+#undef AMGCL_RUNTIME_SOLVER
+
+            default:
+                throw std::invalid_argument("Unsupported solver type");
         }
     }
 

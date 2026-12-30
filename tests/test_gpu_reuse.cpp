@@ -120,6 +120,15 @@ struct plain_params {
     }
 };
 
+// The bound is active in most of the rows.
+struct limited_params {
+    template <class P>
+    void operator()(P &prm) const {
+        plain_params()(prm);
+        prm.relax.l1_limit = 0.5;
+    }
+};
+
 struct air_params {
     template <class P>
     void operator()(P &prm) const {
@@ -235,6 +244,7 @@ BOOST_AUTO_TEST_CASE(setup_on_host)
     compare<smoothed<D1>>("double", n, A, plain_params(), 0);
     compare<smoothed<F1>>("float",  n, A, plain_params(), 0);
     compare<smoothed<sell<F1>>>("SELL", n, A, plain_params(), 0);
+    compare<smoothed<F1>>("l1_limit", n, A, limited_params(), 0);
     compare<air<sell16<F1>>>("lAIR, SELL, 16 bits", n, A, air_params(), 0);
     compare<smoothed<FD>>("dense coarse level", n, A, plain_params(), 0);
     compare<amg<F1, coarsening::smoothed_aggregation, runtime::relaxation::wrapper>>("runtime", n, A,
@@ -248,6 +258,7 @@ BOOST_AUTO_TEST_CASE(setup_on_device)
     const size_t n = A[0].nrows;
 
     compare<smoothed<device_setup<F1>>>("float", n, A, plain_params(), 0);
+    compare<smoothed<device_setup<F1>>>("l1_limit", n, A, limited_params(), 0);
     compare<air<device_setup<sell16<F1>>>>("lAIR, SELL, 16 bits", n, A, air_params(), 0);
 
     // The new values are computed on the device.

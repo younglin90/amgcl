@@ -28,6 +28,7 @@ Bibliography
 .. [Demi20] Demidov, Denis. `AMGCL -- A C++ library for efficient solution of large sparse linear systems <https://doi.org/10.1016/j.simpa.2020.100037>`_. Software Impacts 6 (2020): 100037.
 .. [Demi21] Demidov, D. E. `Partial Reuse AMG Setup Cost Amortization Strategy for the Solution of Non-Steady State Problems <https://doi.org/10.1134/S1995080221110093>`_. Lobachevskii Journal of Mathematics 42.11 (2021): 2530-2536.
 .. [Demi22] Demidov, Denis. `Efficient solution of 3D elasticity problems with smoothed aggregation algebraic multigrid and block arithmetics <https://arxiv.org/abs/2202.09056>`_. arXiv preprint arXiv:2202:09056 (2022).
+.. [EiWa96] Eisenstat, Stanley C., and Homer F. Walker. `Choosing the forcing terms in an inexact Newton method <https://doi.org/10.1137/0917003>`_. SIAM Journal on Scientific Computing 17.1 (1996): 16-32.
 .. [ElHS08] Elman, Howard, et al. `A taxonomy and comparison of parallel block multi-level preconditioners for the incompressible Navier–Stokes equations <https://doi.org/10.1016/j.jcp.2007.09.026>`_. Journal of Computational Physics 227.3 (2008): 1790-1808.
 .. [Fisc98] Fischer, Paul F. `Projection techniques for iterative solution of Ax = b with successive right-hand sides <https://ntrs.nasa.gov/citations/19940020363>`_. Computer Methods in Applied Mechanics and Engineering 163.1-4 (1998): 193-204.
 .. [Fokk96] Fokkema, Diederik R. "Enhanced implementation of BiCGstab (l) for solving linear systems of equations." Universiteit Utrecht. Mathematisch Instituut, 1996.
