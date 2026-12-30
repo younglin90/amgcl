@@ -691,6 +691,7 @@ void setup(Solver::params &prm) {
 | 대류 문제의 ILU0, 프로세스 2개 이상 | `precond.coarsening.aggr.mis2=true` |
 | 강한 대류의 `lair` | 없음 |
 | 프로세스가 많거나, 셋업 한 번으로 여러 번 풀기 | ILU0 대신 `precond.relax.type=fsai`. 반복 횟수가 프로세스 수에 거의 영향받지 않음 |
+| 프로세스가 아주 많아 전역 축약이 시간의 큰 부분을 차지 | `solver.type=sketched_gmres`, `solver.s_step=5`. 반복 다섯 번에 축약 한 번. 64프로세스 모사에서만 이득을 확인 |
 | 확산 | 없음. `aggr.parallel`은 쓸 수 없음 |
 | `mpi::schur_pressure_correction` | 없음. [7번](#7-결합계)의 설정을 그대로 씀. `pmask`는 각 프로세스의 미지수를 나타냄 |
 | `mpi::pressure_transform`과 `mpi::coarsening::unknown_based` | `precond.precond.coarsening.aggr.mis2=true`, `precond.precond.repart.min_per_proc=2000`. `pmask`와 `kind`는 각 프로세스의 미지수를 나타냄 |
@@ -755,7 +756,7 @@ OMP_NUM_THREADS=4 OMP_PLACES=cores OMP_PROC_BIND=close mpirun --map-by slot:PE=4
    크기가 아주 천천히 줄면 조대화가 행렬에 맞지 않는 것입니다.
 2. SPAI0를 ILU0로, `builtin_sell_bf16`을 `builtin_sell<float>`로 바꾸십시오.
 3. 전처리기 백엔드를 `builtin<double>`로 바꾸십시오.
-4. BiCGStab을 FGMRES, `solver.M=60`으로 바꾸십시오.
+4. BiCGStab을 `sketched_gmres`, `solver.M=100`으로 바꾸십시오. GPU에서는 `fgmres`, `solver.M=60`을 쓰십시오.
 5. `solver.verify=true`로 참 잔차를 확인하십시오.
 6. [7번](#7-결합계)의 `multilevel_ilu`나 직접 해법을 시험하십시오.
 
@@ -830,6 +831,7 @@ OMP_NUM_THREADS=4 OMP_PLACES=cores OMP_PROC_BIND=close mpirun --map-by slot:PE=4
 | 옵션 | 기본값 | 용도 | 도움이 될 때 | 도움이 안 될 때 |
 |---|---|---|---|---|
 | `solver.verify` | false | 참 잔차를 돌려주고, 너무 크면 이어서 풀이. 실행 시 설정 또는 `solver::verified_solver<Solver>` | 결과가 의심스러울 때 | |
+| `solver.type=sketched_gmres` | | FGMRES와 반복 횟수가 거의 같으면서 직교화 비용과 메모리가 적은 해법. 반복당 전역 축약 1회 | `fgmres`나 `gmres`를 쓰던 곳. OpenMP와 MPI | GPU 백엔드(예외 발생). BiCGStab이 잘 수렴하면 시간은 비슷하고 메모리는 더 씀 |
 | `solver.flexible` | false | 전처리기가 바뀌거나 비대칭인 CG | K-cycle, 한쪽만 하는 완화 | 대칭 전처리기 |
 | `solver.energy_norm` | false | 에너지 노름 오차의 추정치로 CG 종료 | 유한요소 | |
 | `amgcl::initial_guess` | | 이전 해들로 초기값 계산 | 매끄러운 시간 전진 | 불규칙한 변화 |

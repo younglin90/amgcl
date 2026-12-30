@@ -52,6 +52,7 @@ THE SOFTWARE.
 #include <amgcl/solver/gmres.hpp>
 #include <amgcl/solver/lgmres.hpp>
 #include <amgcl/solver/fgmres.hpp>
+#include <amgcl/solver/sketched_gmres.hpp>
 #include <amgcl/solver/idrs.hpp>
 #include <amgcl/solver/minres.hpp>
 #include <amgcl/solver/richardson.hpp>
@@ -73,7 +74,8 @@ enum type {
     idrs,       ///< IDR(s)
     richardson, ///< Richardson iteration
     preonly,    ///< Only apply preconditioner once
-    minres      ///< MINRES
+    minres,     ///< MINRES
+    sketched_gmres ///< Sketched GMRES
 };
 
 inline std::ostream& operator<<(std::ostream &os, type s)
@@ -99,6 +101,8 @@ inline std::ostream& operator<<(std::ostream &os, type s)
             return os << "preonly";
         case minres:
             return os << "minres";
+        case sketched_gmres:
+            return os << "sketched_gmres";
         default:
             return os << "???";
     }
@@ -129,9 +133,11 @@ inline std::istream& operator>>(std::istream &in, type &s)
         s = preonly;
     else if (val == "minres")
         s = minres;
+    else if (val == "sketched_gmres")
+        s = sketched_gmres;
     else
         throw std::invalid_argument("Invalid solver value. Valid choices are: "
-                "cg, bicgstab, bicgstabl, gmres, lgmres, fgmres, idrs, richardson, preonly, minres.");
+                "cg, bicgstab, bicgstabl, gmres, lgmres, fgmres, idrs, richardson, preonly, minres, sketched_gmres.");
 
     return in;
 }
@@ -187,6 +193,7 @@ struct wrapper {
             AMGCL_RUNTIME_SOLVER(richardson);
             AMGCL_RUNTIME_SOLVER(preonly);
             AMGCL_RUNTIME_SOLVER(minres);
+            AMGCL_RUNTIME_SOLVER(sketched_gmres);
 
 #undef AMGCL_RUNTIME_SOLVER
 
@@ -213,6 +220,7 @@ struct wrapper {
             AMGCL_RUNTIME_SOLVER(richardson);
             AMGCL_RUNTIME_SOLVER(preonly);
             AMGCL_RUNTIME_SOLVER(minres);
+            AMGCL_RUNTIME_SOLVER(sketched_gmres);
 
 #undef AMGCL_RUNTIME_SOLVER
         }
@@ -289,6 +297,7 @@ struct wrapper {
             AMGCL_RUNTIME_SOLVER(richardson);
             AMGCL_RUNTIME_SOLVER(preonly);
             AMGCL_RUNTIME_SOLVER(minres);
+            AMGCL_RUNTIME_SOLVER(sketched_gmres);
 
 #undef AMGCL_RUNTIME_SOLVER
 
@@ -321,6 +330,7 @@ struct wrapper {
             AMGCL_RUNTIME_SOLVER(richardson);
             AMGCL_RUNTIME_SOLVER(preonly);
             AMGCL_RUNTIME_SOLVER(minres);
+            AMGCL_RUNTIME_SOLVER(sketched_gmres);
 
 #undef AMGCL_RUNTIME_SOLVER
 
@@ -350,6 +360,7 @@ struct wrapper {
             AMGCL_RUNTIME_SOLVER(richardson);
             AMGCL_RUNTIME_SOLVER(preonly);
             AMGCL_RUNTIME_SOLVER(minres);
+            AMGCL_RUNTIME_SOLVER(sketched_gmres);
 
 #undef AMGCL_RUNTIME_SOLVER
 

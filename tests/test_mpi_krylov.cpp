@@ -58,6 +58,7 @@ void test(amgcl::mpi::communicator world, double tol) {
 
     int r0, r1;
     std::string side;
+    int sketch_step = 0;
 
     auto run = [&](const std::string &type, const std::string &opt, double conv, int &nred, bool enable = true) {
         std::vector<ptrdiff_t> ptr(1, 0), col;
@@ -79,6 +80,7 @@ void test(amgcl::mpi::communicator world, double tol) {
         if (!opt.empty()) prm.put("solver." + opt, enable);
 
         if (type == "bicgstab") prm.put("solver.pside", side);
+        if (sketch_step) prm.put("solver.s_step", sketch_step);
 
         ptrdiff_t m = end - beg;
         Solver solve(world, std::tie(m, ptr, col, val), prm);
@@ -141,6 +143,22 @@ void test(amgcl::mpi::communicator world, double tol) {
         CHECK(std::abs(i0 - i1) <= 1);
         CHECK(r1 <= 2 * i1 + 6);
         CHECK(r1 < r0);
+    }
+
+    {
+        // A single reduction per iteration. The estimate of the residual has a
+        // margin, and each restart needs another reduction.
+        int i0 = run("fgmres", "", 0.5, r0);
+        int i1 = run("sketched_gmres", "", 0.5, r1);
+        CHECK(i1 <= i0 + 4);
+        CHECK(r1 <= i1 + 5);
+
+        // Five iterations per reduction, shorter blocks close to the end.
+        sketch_step = 5;
+        int i2 = run("sketched_gmres", "", 0.5, r1);
+        sketch_step = 0;
+        CHECK(i2 <= i0 + 10);
+        CHECK(r1 <= i2 / 5 + 12);
     }
 
     for(std::string s : {"left", "right"}) {

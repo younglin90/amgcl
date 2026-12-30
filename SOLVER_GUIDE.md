@@ -739,6 +739,7 @@ parameters with `examples/mpi/mpi_solver.cpp`.
 | ILU0 for convection, two or more processes | `precond.coarsening.aggr.mis2=true` |
 | `lair` for strong convection | none |
 | Many processes, or one setup for many solutions | `precond.relax.type=fsai` instead of ILU0: the iterations hardly depend on the number of processes |
+| Global reductions take a large part of the time on many processes | `solver.type=sketched_gmres`, `solver.s_step=5`: one reduction per five iterations. The gain was only seen in a simulation of 64 processes |
 | Diffusion | none. `aggr.parallel` is not available |
 | `mpi::schur_pressure_correction` | none, the parameters of [case 7](#7-coupled-systems) hold. `pmask` describes the local unknowns |
 | `mpi::pressure_transform` with `mpi::coarsening::unknown_based` | `precond.precond.coarsening.aggr.mis2=true`, `precond.precond.repart.min_per_proc=2000`. `pmask` and `kind` describe the local unknowns |
@@ -809,7 +810,7 @@ triangular solution works with all of them.
    not suit the matrix.
 2. Replace SPAI0 with ILU0, and `builtin_sell_bf16` with `builtin_sell<float>`.
 3. Replace the backend of the preconditioner with `builtin<double>`.
-4. Replace BiCGStab with FGMRES, `solver.M=60`.
+4. Replace BiCGStab with `sketched_gmres`, `solver.M=100`. On a GPU use `fgmres`, `solver.M=60`.
 5. Set `solver.verify=true` to see the true residual.
 6. Try `multilevel_ilu` from [case 7](#7-coupled-systems), or a direct solver.
 
@@ -885,6 +886,7 @@ of `amgcl::amg` with the builtin backend.
 | Option | Default | Purpose | Helps | Does not help |
 |---|---|---|---|---|
 | `solver.verify` | false | Returns the true residual, and continues if it is too large. Runtime interface, or `solver::verified_solver<Solver>` | Any doubt in the result | |
+| `solver.type=sketched_gmres` | | About the same iterations as FGMRES with less orthogonalization and memory, and one global reduction per iteration | Wherever `fgmres` or `gmres` was used, OpenMP and MPI | GPU backends (throws). When BiCGStab converges well, the time is about the same and it needs less memory |
 | `solver.flexible` | false | CG with a changing or a not symmetric preconditioner | K-cycle, one-sided sweeps | Symmetric preconditioners |
 | `solver.energy_norm` | false | CG stops by an estimate of the error in the energy norm | Finite elements | |
 | `amgcl::initial_guess` | | Initial approximation from the previous solutions | Smooth time steps | Random changes |

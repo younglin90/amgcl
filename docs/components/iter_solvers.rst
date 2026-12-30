@@ -485,6 +485,87 @@ Flexible GMRES (FGMRES)
          Output the current iteration number and relative residual during
          solution.
 
+Sketched GMRES
+--------------
+
+.. cpp:class:: template <class Backend, class InnerProduct = amgcl::detail::default_inner_product> \
+               amgcl::solver::sketched_gmres
+
+   .. rubric:: Include ``<amgcl/solver/sketched_gmres.hpp>``
+
+   A variant of the flexible GMRES that does not orthogonalize the basis
+   completely. A new basis vector is only made orthogonal to the ``k`` previous
+   ones, and the coefficients of the solution are found from a small least
+   squares problem for the random sketches of the vectors [NaTr24]_, [GuPe25]_.
+   The number of iterations is close to the one of
+   :cpp:class:`amgcl::solver::fgmres` with the same ``M``, and the
+   preconditioner may change between the iterations as well, but
+
+   - the cost of the vector operations does not grow with the size of the basis,
+   - an iteration needs a single global reduction (of ``sketch`` numbers),
+   - the memory for the basis is about a half of what FGMRES needs.
+
+   The solver returns the true residual. It should be preferred to GMRES and
+   FGMRES with the backends that keep the vectors in the host memory
+   (``builtin``, ``builtin_sell``), including the distributed ones. The time is
+   usually close to the one of :cpp:class:`amgcl::solver::bicgstab`, which needs
+   less memory, but does not allow the preconditioner to change. With other
+   backends the constructor throws an exception.
+
+   .. cpp:class:: params
+
+      The solver parameters.
+
+      .. cpp:member:: int M = 50
+
+         The number of iterations before restart. The memory for the basis is
+         allocated when it is needed for the first time.
+
+      .. cpp:member:: int k = 2
+
+         The number of the previous basis vectors to orthogonalize against
+
+      .. cpp:member:: int sketch = 0
+
+         The number of rows in the sketch. Should be several times larger than
+         ``M``. ``4 * (M + 1)`` is used when the parameter is zero.
+
+      .. cpp:member:: int s_step = 1
+
+         The number of iterations that share a global reduction. The convergence
+         is only checked after the reductions, and the basis is not as good, so
+         this may add a few iterations. It is worth trying when the reductions
+         take a large part of the time, that is, with cheap preconditioners on
+         many processes.
+
+      .. cpp:member:: scalar_type shift = 1
+
+         With ``s_step > 1``, the shift of the preconditioned matrix that is used
+         to generate the basis. Should be close to the center of its spectrum,
+         which is one for the usual preconditioners.
+
+      .. cpp:member:: size_t maxiter = 100
+
+         The maximum number of iterations
+
+      .. cpp:member:: scalar_type tol = 1e-8
+
+         Target relative residual error :math:`\varepsilon = \frac{||f - Ax||}{|| f ||}`
+
+      .. cpp:member:: scalar_type abstol = std::numeric_limits<scalar_type>::min()
+
+         Target absolute residual error :math:`\varepsilon = ||f - Ax||`
+
+      .. cpp:member:: bool ns_search = false
+
+         Ignore the trivial solution ``x=0`` when the RHS is zero.
+         Useful when searching for the null-space vectors of the system.
+
+      .. cpp:member:: bool verbose = false
+
+         Output the current iteration number and relative residual during
+         solution.
+
 IDR(s)
 ------
 
