@@ -95,8 +95,9 @@ struct problem {
 
 // Returns the number of iterations.
 template <class Solver, class Vector, int B, class Matrix, class BackendParams>
-size_t check(const problem<B> &p, const Matrix &A, const BackendParams &bprm) {
-    typename Solver::params prm;
+size_t check(const problem<B> &p, const Matrix &A, const BackendParams &bprm,
+        typename Solver::params prm = typename Solver::params())
+{
     prm.solver.tol = 1e-8;
     prm.precond.coarse_enough = 100;
 

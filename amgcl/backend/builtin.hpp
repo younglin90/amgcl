@@ -49,6 +49,7 @@ THE SOFTWARE.
 #include <amgcl/detail/inverse.hpp>
 #include <amgcl/detail/sort_row.hpp>
 #include <amgcl/detail/spgemm.hpp>
+#include <amgcl/detail/triple_product.hpp>
 #include <amgcl/backend/detail/matrix_ops.hpp>
 
 namespace amgcl {
@@ -463,6 +464,23 @@ product(const crs<Val,Col,Ptr> &A, const crs<Val,Col,Ptr> &B, bool sort = false)
 #endif
 
     return C;
+}
+
+/// Product of three matrices, R * A * P.
+/**
+ * The intermediate product is not saved when possible, see
+ * amgcl/detail/triple_product.hpp.
+ * The result is the same as product(R, *product(A, P)).
+ */
+template <class Val, class Col, class Ptr>
+std::shared_ptr< crs<Val, Col, Ptr> >
+product(const crs<Val,Col,Ptr> &R, const crs<Val,Col,Ptr> &A, const crs<Val,Col,Ptr> &P) {
+#if defined(_OPENMP) && !defined(AMGCL_DETERMINISTIC_REDUCTIONS)
+    // Products of two matrices use another algorithm in this case.
+    if (omp_get_max_threads() > 16) return product(R, *product(A, P));
+#endif
+    auto C = std::make_shared< crs<Val,Col,Ptr> >();
+    return triple_product(R, A, P, *C) ? C : product(R, *product(A, P));
 }
 
 /// Sum of two matrices

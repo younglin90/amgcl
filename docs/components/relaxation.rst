@@ -157,6 +157,39 @@ Chebyshev
          polynomial smoothers for multigrid V-cycles
          <https://arxiv.org/abs/2202.08830>`_.
 
+      .. cpp:member:: bool optimal = false
+
+         Use the coefficients that minimize the bound for the convergence rate
+         of the V-cycle for a symmetric positive definite matrix [Lott23]_
+         [DDFM25]_. For the first kind the ``lower`` parameter is replaced with
+         the value that only depends on the degree. For the fourth kind the
+         corrections get additional weights, and the degree should not exceed 8.
+
+      .. cpp:member:: bool l1 = false
+
+         Scale the system matrix with the sums of the absolute values in its rows,
+         as in the :math:`\ell_1`-Jacobi method [BFKY11]_. The spectrum of a
+         scaled symmetric positive definite matrix is bounded by one, so the
+         spectral radius is not estimated, and ``scale`` and ``power_iters``
+         are ignored. With MPI this also means that there are no global
+         reductions during the setup. ``degree=1`` gives the
+         :math:`\ell_1`-Jacobi method.
+
+   Together the two parameters make the smoother robust for matrices with the
+   values of the diagonal that differ a lot, as on meshes stretched towards the
+   walls or with jumping coefficients, where the default parameters need many
+   iterations or fail::
+
+       precond.relax.type=chebyshev precond.relax.degree=2
+       precond.relax.optimal=true precond.relax.l1=true
+
+   On strongly stretched meshes, and for the matrices with positive off-diagonal
+   values where SPAI-0 is not convergent (such as elasticity), this may also be
+   faster than SPAI-0. The latter remains the better choice for the rest of the
+   problems, since a polynomial of degree two takes twice as many matrix-vector
+   products per cycle.
+   The method is not suitable for matrices with dominating convection.
+
 
 Incomplete LU relaxation
 ------------------------

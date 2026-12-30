@@ -84,6 +84,36 @@ ptrdiff_t find_element(const Matrix &A, ptrdiff_t row, ptrdiff_t col) {
     return -1;
 }
 
+// Looks for the elements a_ji of a matrix with sorted rows while its rows i are
+// visited in the ascending order.
+/*
+ * The position in each of the rows j only moves forward, so the search takes a
+ * constant time per element on average. Each thread should have its own instance.
+ */
+template <class Matrix>
+class transposed_elements {
+    public:
+        transposed_elements(const Matrix &A, size_t rows) : A(A), pos(rows, -1) {}
+
+        // Position of the element in the row, or -1 when it is not stored. The
+        // values of col should not decrease between the calls.
+        ptrdiff_t find(ptrdiff_t row, ptrdiff_t col) {
+            const ptrdiff_t end = A.ptr[row + 1];
+
+            ptrdiff_t k = pos[row];
+            if (k < 0)
+                k = std::lower_bound(A.col + A.ptr[row], A.col + end, col) - A.col;
+            else
+                while(k < end && static_cast<ptrdiff_t>(A.col[k]) < col) ++k;
+            pos[row] = k;
+
+            return k < end && static_cast<ptrdiff_t>(A.col[k]) == col ? k : -1;
+        }
+    private:
+        const Matrix &A;
+        std::vector<ptrdiff_t> pos;
+};
+
 // Squared magnitude of an element of the matrix, or the given value when it is
 // not stored.
 template <class Matrix>
