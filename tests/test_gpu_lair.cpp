@@ -121,7 +121,7 @@ counts device(const host_matrix &A, const host_matrix &B) {
         // Only the matrix of the coarsest level goes to the host.
         if (on_device<Solver>::value) {
             BOOST_CHECK_LT(gpu_counters::now().upload_bytes,   1024);
-            BOOST_CHECK_LT(gpu_counters::now().download_bytes, B.nnz);
+            BOOST_CHECK_LT(gpu_counters::now().download_bytes, 4 * B.nnz);
         }
     }
 

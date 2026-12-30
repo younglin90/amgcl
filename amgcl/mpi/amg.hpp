@@ -389,6 +389,17 @@ class amg {
             template <class C>
             static void move_nullspace(C&, const matrix&, long) {}
 
+            // The other data that a coarsening keeps for each of the rows. The
+            // coarsening provides move_rows(c, I) when it has any.
+            template <class C>
+            static auto move_row_data(C &c, const matrix &I, int) -> decltype(move_rows(c, I), void())
+            {
+                move_rows(c, I);
+            }
+
+            template <class C>
+            static void move_row_data(C&, const matrix&, long) {}
+
             std::shared_ptr<matrix> step_down(Coarsening &C, const Repartition &repart,
                     const params &prm, const backend_params &bprm)
             {
@@ -435,6 +446,7 @@ class amg {
                     rap = coarsening::detail::galerkin_workspace<Backend>();
 
                     move_nullspace(C, *I, 0);
+                    move_row_data(C, *I, 0);
                     AMGCL_TOC("partition");
                 }
 
