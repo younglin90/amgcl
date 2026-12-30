@@ -383,7 +383,11 @@ if (TARGET mpi_target)
     foreach(name spmv rebuild krylov merge partitioned pipeline cycle coarsening components direct preconditioners initial_guess multi_rhs online_solver relaxation)
         add_executable(test_mpi_${name} test_mpi_${name}.cpp)
         target_link_libraries(test_mpi_${name} amgcl mpi_target)
-        foreach(np 1 3)
+        set(sizes 1 3)
+        if (name STREQUAL "coarsening")
+            set(sizes 1 2 3 4)
+        endif()
+        foreach(np ${sizes})
             add_test(NAME test_mpi_${name}_np${np}
                 COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
                     ${MPIEXEC_PREFLAGS} $<TARGET_FILE:test_mpi_${name}> ${MPIEXEC_POSTFLAGS}
