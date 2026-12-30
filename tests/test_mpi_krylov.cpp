@@ -114,6 +114,27 @@ void test(amgcl::mpi::communicator world, double tol) {
         CHECK(r0 >= 3 * i0);
     }
 
+    {
+        // Conjugates the search directions explicitly, and stops by the
+        // estimate of the error. Both need the original version of the method.
+        int i0 = run("cg", "", 0, r0);
+        int i1 = run("cg", "flexible", 0, r1);
+        CHECK(std::abs(i0 - i1) <= 1);
+        CHECK(r1 <= 3 * i1 + 4);
+        i1 = run("cg", "energy_norm", 0, r1);
+        CHECK(std::abs(i0 - i1) <= 4);
+        CHECK(r1 <= 3 * i1 + 4);
+    }
+
+    {
+        // Computes the true residual in the end.
+        side = "right";
+        int i0 = run("bicgstab", "", 0.5, r0);
+        int i1 = run("bicgstab", "verify", 0.5, r1);
+        CHECK(i0 <= i1);
+        if (i0 == i1) CHECK(r1 == r0 + 2);
+    }
+
     for(std::string s : {"gmres", "fgmres", "lgmres"}) {
         int i0 = run(s, "cgs2", 0.5, r0, false);
         int i1 = run(s, "", 0.5, r1);

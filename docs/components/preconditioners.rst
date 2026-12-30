@@ -214,10 +214,14 @@ preconditioning (the default), :cpp:class:`amgcl::solver::idrs` and
 in the tests. Other solvers should be avoided:
 
 - :cpp:class:`amgcl::solver::bicgstabl` reports convergence, but the solution is
-  wrong;
+  wrong. :cpp:class:`amgcl::solver::verified_solver` (``solver.verify = true``)
+  finds this out and restores the accuracy, but takes several times more
+  iterations;
 - :cpp:class:`amgcl::solver::gmres` and :cpp:class:`amgcl::solver::lgmres` need
   about twice as many iterations;
-- :cpp:class:`amgcl::solver::cg` converges slower than ``fgmres``.
+- :cpp:class:`amgcl::solver::cg` converges slower than ``fgmres``, unless
+  ``solver.flexible = true`` is set. With that, it is the best choice for the
+  symmetric positive definite problems, as it does not need to store the basis.
 
 Example (runtime parameters)::
 
