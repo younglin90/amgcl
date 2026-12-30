@@ -508,7 +508,7 @@ configurations. It pays off when the best one changes during the run, and costs
 | Same, with strong heat conduction | `cptr`. Do not use it when the temperature is mostly advected: it diverges |
 | Zeros on the diagonal and the pressure unknowns are not known, or nothing else converges | `multilevel_ilu` |
 
-The first three have versions for MPI, and the rest is only available for OpenMP.
+All of them except for `multilevel_ilu` have versions for MPI.
 
 **Schur pressure correction.** `pmask` is not zero for the pressure unknowns, in any
 order. All of the other unknowns go to the velocity block.
@@ -695,6 +695,7 @@ parameters with `examples/mpi/mpi_solver.cpp`.
 | Many processes, or one setup for many solutions | `precond.relax.type=fsai` instead of ILU0: the iterations hardly depend on the number of processes |
 | Diffusion | none. `aggr.parallel` is not available |
 | `mpi::pressure_transform` with `mpi::coarsening::unknown_based` | `precond.precond.coarsening.aggr.mis2=true`, `precond.precond.repart.min_per_proc=2000`. `pmask` and `kind` describe the local unknowns |
+| `mpi::cptr` | none. All of the unknowns of a cell should be in the same process |
 
 ### 9. GPU
 
