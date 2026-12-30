@@ -266,6 +266,74 @@ BOOST_AUTO_TEST_CASE(inner_product_functors)
     BOOST_CHECK_EQUAL(calls, 1);
 }
 
+// Does not let the library use the products of its own.
+struct plain_inner_product {
+    template <class Vec>
+    double operator()(const Vec &x, const Vec &y) const { return amgcl::backend::inner_product(x, y); }
+};
+
+template <class S, int N>
+void check_block_orthogonalization(ptrdiff_t n) {
+    typedef amgcl::static_matrix<S, N, 1> block;
+    typedef amgcl::backend::numa_vector<block> vector;
+
+    const S eps = 100 * std::numeric_limits<S>::epsilon();
+    const unsigned m = 7;
+
+    std::mt19937 rng(42);
+    std::uniform_real_distribution<S> rnd(-1, 1);
+
+    auto random = [&]() {
+        std::vector<block> v(n);
+        for(auto &b : v) for(int i = 0; i < N; ++i) b(i) = rnd(rng);
+        return std::make_shared<vector>(v);
+    };
+
+    std::vector< std::shared_ptr<vector> > V;
+    std::vector<S> h(m + 1), c(m + 1), hp(m + 1);
+
+    // Orthonormal basis; the last vector is almost a combination of the others,
+    // so that it needs the second pass.
+    for(unsigned k = 0; k < m; ++k) {
+        auto a = random();
+        if (k + 1 == m)
+            amgcl::backend::axpbypcz(S(1), *V[0], S(-2), *V[1], S(1e-2) / static_cast<S>(std::sqrt(S(n))), *a);
+
+        auto b = std::make_shared<vector>(n);
+        amgcl::backend::copy(*a, *b);
+
+        S norm = std::sqrt(amgcl::backend::inner_product(*a, *a));
+        if (k) {
+            norm = amgcl::solver::detail::cgs2(
+                    amgcl::solver::detail::default_inner_product(), *a, k, V, h, c);
+            const S other = amgcl::solver::detail::cgs2(plain_inner_product(), *b, k, V, hp, c);
+
+            BOOST_CHECK_SMALL(norm - other, eps * std::max<S>(1, other));
+            for(unsigned i = 0; i < k; ++i)
+                BOOST_CHECK_SMALL(h[i] - hp[i], eps * std::max<S>(1, std::sqrt(S(n))));
+            for(ptrdiff_t i = 0; i < n; ++i)
+                for(int j = 0; j < N; ++j)
+                    BOOST_REQUIRE_SMALL((*a)[i](j) - (*b)[i](j), eps);
+        }
+
+        amgcl::backend::axpby(1 / norm, *a, S(0), *a);
+        V.push_back(a);
+
+        for(unsigned i = 0; i <= k; ++i)
+            BOOST_CHECK_SMALL(static_cast<S>(amgcl::backend::inner_product(*V[i], *V[k])) - S(i == k), eps);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(block_orthogonalization)
+{
+    // Smaller than a chunk, and not a multiple of it.
+    for(ptrdiff_t n : {20, 341, 5000}) {
+        check_block_orthogonalization<double, 2>(n);
+        check_block_orthogonalization<double, 3>(n);
+        check_block_orthogonalization<float,  4>(n);
+    }
+}
+
 // Pre-relaxation should ignore the input when the initial guess is zero.
 BOOST_AUTO_TEST_CASE(relaxation_with_zero_guess)
 {
