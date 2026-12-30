@@ -316,7 +316,8 @@ Without the coordinates use Chebyshev relaxation:
 Do not use SPAI0 here, which is the default of the runtime interface, with or
 without the coordinates. The preconditioner may not be positive definite then, as
 CG needs. The same holds for `damped_jacobi` with its default damping of 0.72. With
-`precond.relax.damping=0.5` it converges.
+`precond.relax.damping=0.5` it converges, as SPAI0 does with
+`precond.relax.l1_limit=1.9`, but in more iterations than with ILU0.
 
 ### 4. Convection and diffusion
 
@@ -513,20 +514,33 @@ Do not rebuild when the matrix has not changed. After a large change, such as in
 the first steps, a new setup gives fewer iterations.
 
 **An automatic choice** between keeping, rebuilding, and setting up again, from the
-measured times:
+measured times. The initial approximation is included. Try this first for time
+stepping:
 
 ```cpp
 #include <amgcl/adaptive_solver.hpp>
 
 amgcl::adaptive_solver<Solver>::params prm;
 prm.solver.precond.allow_rebuild = true;
+prm.solver.precond.coarse_enough = 1000;
+prm.guess.M = 4;                                // number of the previous solutions to use
+prm.guess.symmetric = true;                     // only for symmetric positive definite matrices
 amgcl::adaptive_solver<Solver> solve(prm);
 
 for(int step = 0; step < nsteps; ++step) {
     // Update the values of A and f here.
-    std::tie(iters, error) = solve(A, f, x);
+    std::tie(iters, error) = solve(A, f, x);    // the initial x is only used in the first step
 }
 ```
+
+Use `coarse_enough=1000` instead of the default 3000 when the hierarchy is rebuilt
+often: the direct factorization of the coarsest matrix gets shorter. The time per step
+was up to two times shorter with less than 400 thousand rows, and the same in larger
+problems.
+
+After many rebuilds the old transfer operators may be too bad for the solver to
+converge. This happened with `lair` and strong convection. `adaptive_solver` then
+makes a new setup and continues the solution.
 
 `amgcl::online_solver` goes further and chooses between several complete
 configurations. It pays off when the best one changes during the run, and costs
@@ -757,7 +771,9 @@ parameters with `examples/mpi/mpi_solver.cpp`.
 | The values of the matrix are changed in place | The relaxation has its own copy, and keeps using the old values | Call `solve.precond().rebuild(A)` |
 | `rebuild()` with the `builtin_sell` backends or MPI | An exception: `allow_rebuild is not set` | Set `precond.allow_rebuild=true` before the setup |
 | `solve(f, x)` with `builtin_sell_bf16` | Does not compile, as the preconditioner has a rounded matrix | Pass the matrix: `solve(As, f, x)` |
-| SPAI0, or `damped_jacobi` with its default damping, for elasticity with `cg` | Hundreds of iterations, or no convergence | Use ILU0 or Chebyshev as in [case 3](#3-linear-elasticity), or set `precond.relax.damping=0.5` for `damped_jacobi` |
+| SPAI0, or `damped_jacobi` with its default damping, for elasticity with `cg` | Hundreds of iterations, or no convergence | Use ILU0 or Chebyshev as in [case 3](#3-linear-elasticity). Otherwise set `precond.relax.l1_limit=1.9` for SPAI0, or `precond.relax.damping=0.5` for `damped_jacobi` |
+| SPAI0 for hexahedral finite elements on flat cells | No convergence | Use Chebyshev as in [case 2](#2-stretched-cells-and-jumps-in-the-coefficients), or set `precond.relax.l1_limit=1.9` |
+| Unstructured grid with cells numbered in no particular order | Matrix products and ILU0 are slower than they could be | Renumber the cells once per grid, with `amgcl::adapter::reorder` or in the mesh generator. In the tests with tetrahedra it took about 20% less time |
 | `lair` for diffusion | Slow, or no convergence | Use smoothed aggregation |
 | `lair` with `one_point=false` for finite elements with SUPG | Slow, or no convergence | Set `one_point=true`, or use ILU0 as in [case 4](#4-convection-and-diffusion) |
 | The preconditioner is kept for many time steps without `rebuild()` | No convergence when the coefficients change a lot | Call `rebuild()`, or use `adaptive_solver` |
@@ -835,6 +851,7 @@ of `amgcl::amg` with the builtin backend.
 
 | Option | Default | Purpose | Helps | Does not help |
 |---|---|---|---|---|
+| `l1_limit` | 0 (off), try 1.9 | Keeps SPAI0 convergent for any symmetric positive definite matrix. Changes only the rows that need it | Hexahedral elements on flat cells, elasticity | Finite volumes: same iterations. Chebyshev or ILU0 may still be faster |
 | `optimal`, `l1` | false | Better Chebyshev polynomials. Use both with `degree=2` | Stretched cells, jumps, elasticity (`degree=4`, `kind=4`) | Convection |
 | `type=line` | | Solves the problem along the lines of strong connections | Strongly stretched cells, with `line_aggregation` | Convection, where ILU0 is faster |
 | `block_rows` | 0 (off), try 1024 | Chebyshev in a single pass over the matrix | Large 2D problems, one thread | Matrices that fit into the cache |

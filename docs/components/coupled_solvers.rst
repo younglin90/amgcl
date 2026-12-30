@@ -423,6 +423,12 @@ adaptive_solver
    times have some noise, and an unnecessary setup from time to time is the price
    of that.
 
+   **Initial approximation.** Set ``guess.M`` to start each solution from the best
+   combination of that many previous solutions, see
+   :cpp:class:`amgcl::initial_guess`. The given ``x`` is then only used for the
+   first system. A few vectors (``guess.M=4``) are usually enough when the matrix
+   changes, since the product of the matrix with each of them is needed.
+
    The decisions depend on the measured time, and so may be different in each
    run of the program. The solutions then differ within the tolerance of the
    iterative solver. Set ``setup_cost`` for the runs that have to be repeated
@@ -462,6 +468,13 @@ adaptive_solver
          when the solver breaks down or reaches the maximum number of
          iterations. Zero disables the limit.
 
+      .. cpp:member:: guess_params guess
+
+         The parameters of :cpp:class:`amgcl::initial_guess`. The number of the
+         solutions to keep, ``guess.M``, is zero by default, and the solution
+         starts from the given ``x``. Set ``guess.symmetric`` for symmetric
+         positive definite matrices.
+
    .. cpp:function:: adaptive_solver(const params &prm = params(), const backend_params &bprm = backend_params())
 
    .. cpp:function:: template <class Matrix, class VectorRHS, class VectorX> \
@@ -475,12 +488,14 @@ adaptive_solver
    .. cpp:function:: const report& last() const
 
       What was done for the last solution: ``action`` (``setup_action::reuse``,
-      ``rebuild``, or ``setup``), the times ``setup`` and ``solve`` in seconds, and
-      ``repeated``, which is set if the old preconditioner has failed.
+      ``rebuild``, or ``setup``), the times ``setup`` and ``solve`` in seconds,
+      ``repeated``, which is set if the old preconditioner has failed, and
+      ``guess``, the number of the vectors in the initial approximation.
 
    .. cpp:function:: void reset()
 
-      Requests a complete setup before the next solution.
+      Requests a complete setup before the next solution, and forgets the
+      previous solutions.
 
 setup_schedule
 --------------

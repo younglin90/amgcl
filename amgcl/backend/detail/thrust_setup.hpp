@@ -484,14 +484,21 @@ struct spai0_kernel {
     const C *col;
     const V *val;
     V       *dia;
+    T        l1_limit;
 
     __host__ __device__ void operator()(ptrdiff_t i) const {
         V num = V::zero();
         T den = T();
+        T sum = T();
         for(P j = ptr[i]; j < ptr[i+1]; ++j) {
             const T norm = val[j].norm();
             den += norm * norm;
+            sum += norm;
             if (col[j] == i) num += val[j];
+        }
+        if (l1_limit > 0) {
+            const T lim = num.norm() * sum / l1_limit;
+            if (den < lim) den = lim;
         }
         dia[i] = (1 / den) * num;
     }
@@ -836,6 +843,113 @@ struct tentative_prolongation_kernel {
 };
 
 //---------------------------------------------------------------------------
+// Removal of the small entries, see amgcl/coarsening/detail/drop.hpp
+//---------------------------------------------------------------------------
+
+// The entries smaller than this are lumped to the diagonal of the row.
+template <typename P, typename V, typename T>
+__host__ __device__ T lump_threshold(const P *ptr, const V *val, ptrdiff_t i, T tol) {
+    T m = T();
+    for(P j = ptr[i], e = ptr[i+1]; j < e; ++j) {
+        const T v = val[j].norm();
+        if (v > m) m = v;
+    }
+    return tol * m;
+}
+
+// Rows without the diagonal are copied as is.
+template <typename C, typename P, typename V, typename T>
+struct lump_size_kernel {
+    const P *ptr;
+    const C *col;
+    const V *val;
+    size_t  *size;
+    T       tol;
+
+    __host__ __device__ void operator()(ptrdiff_t i) const {
+        const P beg = ptr[i], end = ptr[i+1];
+        if (find_diagonal(ptr, col, i) == end) { size[i] = end - beg; return; }
+
+        const T eps = lump_threshold(ptr, val, i, tol);
+        size_t w = 0;
+        for(P j = beg; j < end; ++j)
+            if (col[j] == i || !(val[j].norm() < eps)) ++w;
+        size[i] = w;
+    }
+};
+
+template <typename C, typename P, typename V, typename T>
+struct lump_fill_kernel {
+    const P *ptr;
+    const C *col;
+    const V *val;
+    const P *b_ptr;
+    C       *b_col;
+    V       *b_val;
+    T       tol;
+
+    __host__ __device__ void operator()(ptrdiff_t i) const {
+        const P beg = ptr[i], end = ptr[i+1];
+        const bool lump = find_diagonal(ptr, col, i) != end;
+        const T eps = lump ? lump_threshold(ptr, val, i, tol) : T();
+
+        P head = b_ptr[i], dia = head;
+        V removed = V::zero();
+        for(P j = beg; j < end; ++j) {
+            if (col[j] == i || !(val[j].norm() < eps)) {
+                if (col[j] == i) dia = head;
+                b_col[head] = col[j];
+                b_val[head] = val[j];
+                ++head;
+            } else {
+                removed += val[j];
+            }
+        }
+        if (lump) b_val[dia] += removed;
+    }
+};
+
+// Keeps the pattern of the matrix B. The flag is set if this is not possible.
+template <typename C, typename P, typename V, typename T>
+struct lump_to_pattern_kernel {
+    const P *ptr;
+    const C *col;
+    const V *val;
+    const P *b_ptr;
+    const C *b_col;
+    V       *b_val;
+    int     *mismatch;
+    T       tol;
+
+    __host__ __device__ void operator()(ptrdiff_t i) const {
+        const P beg = ptr[i], end = ptr[i+1], b_end = b_ptr[i+1];
+        const T eps = lump_threshold(ptr, val, i, tol);
+
+        P head = b_ptr[i], dia = b_end;
+        V removed = V::zero();
+        bool bad = false;
+        for(P j = beg; j < end; ++j) {
+            if (head < b_end && b_col[head] == col[j]) {
+                if (col[j] == i) dia = head;
+                b_val[head++] = val[j];
+            } else {
+                if (!(val[j].norm() <= eps)) bad = true;
+                removed += val[j];
+            }
+        }
+
+        if (head != b_end) bad = true;
+
+        if (dia != b_end)
+            b_val[dia] += removed;
+        else if (end - beg != b_end - b_ptr[i])
+            bad = true;
+
+        if (bad) *mismatch = 1;
+    }
+};
+
+//---------------------------------------------------------------------------
 // Prolongation smoother
 //---------------------------------------------------------------------------
 template <typename C, typename P>
@@ -1150,7 +1264,7 @@ diagonal(const device_csr<V, C, P> &A, bool invert = false) {
 /// Diagonal approximation to the matrix inverse, see relaxation::spai0.
 template <typename V, typename C, typename P>
 std::shared_ptr<typename detail::device_diagonal<V>::type>
-spai0_diagonal(const device_csr<V, C, P> &A) {
+spai0_diagonal(const device_csr<V, C, P> &A, typename math::scalar_of<V>::type l1_limit = 0) {
     typedef typename detail::csr_view<V, C, P>::value  value;
     typedef typename detail::csr_view<V, C, P>::scalar scalar;
     typedef detail::device_diagonal<V> diag;
@@ -1159,7 +1273,7 @@ spai0_diagonal(const device_csr<V, C, P> &A) {
     auto dia = diag::create(A.nrows);
 
     detail::spai0_kernel<C, P, value, scalar> k = {
-        a.ptr, a.col, a.val, reinterpret_cast<value*>(diag::data(*dia))
+        a.ptr, a.col, a.val, reinterpret_cast<value*>(diag::data(*dia)), scalar(l1_limit)
     };
     detail::for_each_index(A.nrows, k);
 
@@ -1378,6 +1492,62 @@ struct device_aggregates {
         return T;
     }
 };
+
+/// Lumps the small entries of the square matrix to its diagonal.
+/** See coarsening::detail::lump_small() for the version that works on the host. */
+template <typename V, typename C, typename P>
+std::shared_ptr< device_csr<V, C, P> > lump_small(const device_csr<V, C, P> &A, float tol) {
+    typedef typename detail::csr_view<V, C, P>::value  value;
+    typedef typename detail::csr_view<V, C, P>::scalar scalar;
+    static const int N = device_csr<V, C, P>::block_size;
+
+    detail::csr_view<V, C, P> a(A);
+
+    thrust::device_vector<size_t> size(A.nrows + 1, 0);
+    {
+        detail::lump_size_kernel<C, P, value, scalar> k = {
+            a.ptr, a.col, a.val, detail::raw_data(size), static_cast<scalar>(tol)
+        };
+        detail::for_each_index(A.nrows, k);
+    }
+
+    auto B = std::make_shared< device_csr<V, C, P> >();
+    B->nrows = A.nrows;
+    B->ncols = A.ncols;
+    B->nnz   = detail::sizes_to_pointers(size, B->ptr);
+    B->col.resize(B->nnz);
+    B->val.resize(B->nnz * N * N);
+
+    detail::lump_fill_kernel<C, P, value, scalar> k = {
+        a.ptr, a.col, a.val,
+        detail::raw_data(B->ptr), detail::raw_data(B->col), detail::mutable_values(*B),
+        static_cast<scalar>(tol)
+    };
+    detail::for_each_index(A.nrows, k);
+
+    return B;
+}
+
+/// Lumps the entries of A missing in B to the diagonal of B.
+/** See coarsening::detail::lump_to_pattern() for the version that works on the host. */
+template <typename V, typename C, typename P>
+bool lump_to_pattern(const device_csr<V, C, P> &A, float tol, device_csr<V, C, P> &B) {
+    typedef typename detail::csr_view<V, C, P>::value  value;
+    typedef typename detail::csr_view<V, C, P>::scalar scalar;
+
+    if (A.nrows != B.nrows || A.ncols != B.ncols) return false;
+
+    detail::csr_view<V, C, P> a(A), b(B);
+    thrust::device_vector<int> mismatch(1, 0);
+
+    detail::lump_to_pattern_kernel<C, P, value, scalar> k = {
+        a.ptr, a.col, a.val, b.ptr, b.col, detail::mutable_values(B),
+        detail::raw_data(mismatch), static_cast<scalar>(tol)
+    };
+    detail::for_each_index(A.nrows, k);
+
+    return mismatch[0] == 0;
+}
 
 /// Matrix S = I - omega * D^-1 * A^F, see coarsening::smoothed_aggregation.
 template <typename V, typename C, typename P>

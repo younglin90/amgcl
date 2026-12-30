@@ -219,6 +219,34 @@ static void test_as_preconditioner(const mpi::communicator &comm) {
     check(comm, std::get<1>(solve(f, x)) < 1e-8, "as_preconditioner");
 }
 
+// The smoother should not depend on the partitioning, with and without the limit
+// for the l1 norm of the rows.
+static void test_spai0(const mpi::communicator &comm) {
+    std::vector<ptrdiff_t> ptr, col;
+    std::vector<double> val, rhs;
+    ptrdiff_t n = sample_problem(8, val, col, ptr, rhs);
+    amgcl::backend::crs<double> G(std::tie(n, ptr, col, val));
+
+    problem p(comm, 8);
+    matrix A(comm, p.get());
+    std::vector<double> f(p.n, 1.0), x(p.n);
+    const ptrdiff_t beg = n * comm.rank / comm.size;
+
+    for(double limit : {0.0, 1.2}) {
+        auto m = amgcl::relaxation::spai0_diagonal(G, limit);
+
+        mpi::relaxation::spai0<Backend>::params prm;
+        prm.l1_limit = limit;
+        mpi::relaxation::spai0<Backend> S(A, prm);
+        S.apply(A, f, x);
+
+        bool ok = true;
+        for(ptrdiff_t i = 0; i < p.n; ++i)
+            ok = ok && std::abs(x[i] - (*m)[beg + i]) <= 1e-12 * std::abs(x[i]);
+        check(comm, ok, "spai0 with l1_limit = " + std::to_string(limit));
+    }
+}
+
 // Each of the offending processes should be reported.
 static void test_check(mpi::communicator comm) {
     std::ostringstream log;
@@ -266,6 +294,7 @@ int main(int argc, char *argv[]) {
     test_gauss_seidel(comm);
     test_nullspace(comm);
     test_as_preconditioner(comm);
+    test_spai0(comm);
 #ifdef AMGCL_HAVE_EIGEN
     test_eigen_splu(comm);
 #endif

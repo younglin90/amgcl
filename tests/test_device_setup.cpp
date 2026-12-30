@@ -10,6 +10,7 @@
 
 #include <amgcl/backend/device_setup.hpp>
 #include <amgcl/coarsening/aggregation.hpp>
+#include <amgcl/coarsening/detail/drop.hpp>
 #include <amgcl/coarsening/ruge_stuben.hpp>
 
 namespace {
@@ -144,6 +145,7 @@ void test_diagonals(const Matrix &M) {
     check_equal(*backend::diagonal(A),            values(*diagonal(D)));
     check_equal(*backend::diagonal(A, true),      values(*diagonal(D, true)));
     check_equal(*relaxation::spai0_diagonal(A),   values(*spai0_diagonal(D)));
+    check_equal(*relaxation::spai0_diagonal(A, 1.2), values(*spai0_diagonal(D, 1.2)));
 
     BOOST_CHECK_CLOSE(backend::spectral_radius<true >(A), backend::spectral_radius<true >(D), 1e-3);
     BOOST_CHECK_CLOSE(backend::spectral_radius<false>(A), backend::spectral_radius<false>(D), 1e-3);
@@ -315,6 +317,74 @@ BOOST_AUTO_TEST_CASE(symmetrized_strength)
     host_matrix<block> B(p.size(), p.size(), ptr, col, bval);
     backend::sort_rows(B);
     test_strength<block>(B);
+}
+
+// Removal of the small entries, some of the rows have no diagonal.
+template <typename real, typename Col, typename Ptr>
+void test_lumping() {
+    namespace host = coarsening::detail;
+    typedef backend::device_csr<real, Col, Ptr> D;
+    static const float tol = 0.2f;
+
+    // The rows have a diagonal and a few small entries.
+    auto M = random_matrix<real>(300, 300, 40, 4);
+    std::vector<ptrdiff_t> ptr(1, 0), col;
+    std::vector<real> val;
+    for(ptrdiff_t i = 0; i < 300; ++i) {
+        bool dia = i % 5 == 0;
+        auto add = [&]() { dia = true; col.push_back(i); val.push_back(3 * math::identity<real>()); };
+        for(ptrdiff_t j = M->ptr[i]; j < M->ptr[i+1]; ++j) {
+            if (!dia && M->col[j] >= i) add();
+            if (M->col[j] == i) continue;
+            col.push_back(M->col[j]);
+            val.push_back((j % 3 ? 1 : 0.01) * M->val[j]);
+        }
+        if (!dia) add();
+        ptr.push_back(col.size());
+    }
+    auto A = std::make_shared< host_matrix<real> >(300, 300, ptr, col, val);
+    D a(*A);
+
+    auto H = host::lump_coarse(*A, tol);
+    auto d = host::lump_coarse(a, tol);
+    BOOST_CHECK_LT(H->nnz, A->nnz);
+    check_equal(*H, *d);
+
+    // Other values, with the same pattern.
+    backend::scale(*A, 0.5);
+    A->val[7] = 1.01 * A->val[7];
+    D b(*A);
+    auto K = host::lump_coarse(*A, tol, H, true);
+    BOOST_CHECK(K == H);
+
+    // d is only updated in place when this is allowed.
+    auto e = host::lump_coarse(b, tol, d, false);
+    BOOST_CHECK(e != d);
+    check_equal(*K, *e);
+    auto f = host::lump_coarse(b, tol, d, true);
+    BOOST_CHECK(f == d);
+    check_equal(*K, *f);
+
+    // One of the removed entries becomes large, so the pattern has to change.
+    ptrdiff_t row = -1, pos = -1;
+    for(ptrdiff_t i = 0; i < 300 && pos < 0; ++i)
+        for(ptrdiff_t j = A->ptr[i], k = K->ptr[i]; j < A->ptr[i+1] && pos < 0; ++j) {
+            if (k < K->ptr[i+1] && K->col[k] == A->col[j]) ++k; else { row = i; pos = j; }
+        }
+    BOOST_REQUIRE_GE(row, 0);
+    A->val[pos] = 100 * math::identity<real>();
+    D c(*A);
+    auto L = host::lump_coarse(*A, 0.01f, K, false);
+    auto g = host::lump_coarse(c, 0.01f, f, false);
+    BOOST_CHECK(L->nnz != K->nnz);
+    check_equal(*L, *g);
+}
+
+BOOST_AUTO_TEST_CASE(lumping)
+{
+    test_lumping<double, int, int>();
+    test_lumping<float, int, ptrdiff_t>();
+    test_lumping<static_matrix<double, 3, 3>, int, int>();
 }
 
 BOOST_AUTO_TEST_CASE(transfer_operators)
