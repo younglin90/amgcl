@@ -70,6 +70,7 @@ class selection_product {
         selection_product(const selection_product&) {}
 
         selection_product& operator=(const selection_product&) {
+            fine.reset();
             c.reset();
             pattern.reset();
             return *this;
@@ -103,58 +104,23 @@ class selection_product {
 
             communicator comm = A.comm();
 
+            // All processes should take the same path.
+            int same = 0;
+            if (fine) same = comm.reduce(MPI_MIN, static_cast<int>(collect_values(A, R)));
+
+            if (same) {
+                exchange_values(R);
+            } else {
+                renumber(A, P, R);
+                pattern.reset();
+            }
+
             const build_matrix &Al = *A.local(), &Ag = *A.remote();
             const build_matrix &Rl = *R.local(), &Rg = *R.remote();
+            const build_matrix *F = fine.get();
 
-            const ptrdiff_t n    = A.loc_rows();
-            const ptrdiff_t nr   = R.loc_rows();
-            const ptrdiff_t nc   = P.loc_cols();
-            const ptrdiff_t cbeg = P.loc_col_shift();
-
-            // Global coarse numbers for the columns of A.
-            std::vector<ptrdiff_t> to(n), to_ghost(A.cpat().recv.count());
-#pragma omp parallel for
-            for(ptrdiff_t i = 0; i < n; ++i) {
-                const build_matrix &L = *P.local(), &G = *P.remote();
-                to[i] = L.ptr[i] < L.ptr[i+1] ? static_cast<ptrdiff_t>(L.col[L.ptr[i]]) + cbeg :
-                        G.ptr[i] < G.ptr[i+1] ? static_cast<ptrdiff_t>(G.col[G.ptr[i]]) : -1;
-            }
-            {
-                std::vector<ptrdiff_t> send(A.cpat().send.count());
-                for(size_t i = 0; i < send.size(); ++i) send[i] = to[A.cpat().send.col[i]];
-                A.cpat().exchange(send.data(), to_ghost.data());
-            }
-
-            // Rows of A P for the remote points used by R.
-            std::shared_ptr<build_matrix> F = fine_rows(A, R, to, to_ghost);
-
-            // The local coarse points are followed by the remote ones.
-            std::vector<ptrdiff_t> g;
-            auto is_remote = [cbeg, nc](ptrdiff_t k) { return k >= 0 && (k < cbeg || k >= cbeg + nc); };
-            for(ptrdiff_t k : to_ghost) if (is_remote(k)) g.push_back(k);
-            for(size_t j = 0; j < P.remote()->nnz; ++j) g.push_back(P.remote()->col[j]);
-            for(size_t j = 0; j < F->nnz; ++j) if (is_remote(F->col[j])) g.push_back(F->col[j]);
-            std::sort(g.begin(), g.end());
-            g.erase(std::unique(g.begin(), g.end()), g.end());
-
-            auto local = [&](ptrdiff_t k) -> int {
-                return static_cast<int>(!is_remote(k) ? (k < 0 ? k : k - cbeg) :
-                    nc + (std::lower_bound(g.begin(), g.end(), k) - g.begin()));
-            };
-
-            std::vector<int> map(n), map_ghost(to_ghost.size()), map_fine(F->nnz);
-#pragma omp parallel for
-            for(ptrdiff_t i = 0; i < n; ++i) map[i] = local(to[i]);
-            for(size_t i = 0; i < to_ghost.size(); ++i) map_ghost[i] = local(to_ghost[i]);
-            for(size_t j = 0; j < F->nnz; ++j) {
-                map_fine[j] = local(F->col[j]);
-                F->col[j] = j;
-            }
-
-            // Positions of the remote columns are needed instead of the numbers.
-            std::vector<int> pos_a(Ag.nnz), pos_r(Rg.nnz);
-            for(size_t j = 0; j < Ag.nnz; ++j) pos_a[j] = A.cpat().local_index(Ag.col[j]);
-            for(size_t j = 0; j < Rg.nnz; ++j) pos_r[j] = R.cpat().local_index(Rg.col[j]);
+            const ptrdiff_t nr = R.loc_rows();
+            const ptrdiff_t nc = P.loc_cols();
 
             auto width = [&](ptrdiff_t i) {
                 ptrdiff_t w = 0;
@@ -179,11 +145,11 @@ class selection_product {
                 }
             };
 
-            const ptrdiff_t ncols = nc + g.size();
+            const ptrdiff_t ncols = nc + ghost.size();
 
-            // All processes should take the same path. The columns are numbered
-            // in the same way only when the ghosts are the same.
-            int known = c && static_cast<ptrdiff_t>(c->nrows) == nr && ghost == g;
+            // The pattern of the result is kept unless one of the entries missing
+            // there becomes large.
+            int known = same;
             if (known) {
                 int bad = 0;
 #pragma omp parallel reduction(+:bad)
@@ -201,7 +167,7 @@ class selection_product {
                 known = bad == 0;
             }
 
-            if (!comm.reduce(MPI_MIN, known)) {
+            if (!same || !comm.reduce(MPI_MIN, known)) {
                 typedef typename backend::col_type<build_matrix>::type Col;
 
                 c = std::make_shared<build_matrix>();
@@ -221,7 +187,6 @@ class selection_product {
                             r.finish(i, tol, row);
                         }, /*sort*/false, /*mark*/false);
 
-                ghost.swap(g);
                 pattern.reset();
             }
 
@@ -229,46 +194,190 @@ class selection_product {
         }
 
     private:
-        std::shared_ptr<build_matrix> c;
+        // The local coarse points are followed by the remote ones.
         std::vector<ptrdiff_t> ghost;
+
+        // Coarse points for the columns of A, and for the nonzeros of `fine`.
+        std::vector<int> map, map_ghost, map_fine;
+
+        // Positions of the remote columns of A and R in the received values.
+        std::vector<int> pos_a, pos_r;
+
+        // Rows of A for the remote points used by R. The columns hold the
+        // positions of the nonzeros, see map_fine.
+        std::shared_ptr<build_matrix> fine;
+
+        // Rows of A sent to the neighbors: the sizes, the original columns (the
+        // remote ones are ~position), and the values.
+        std::vector<ptrdiff_t>  sent_ptr, sent_col;
+        std::vector<value_type> sent_val;
+
+        // Remote part of A.
+        std::vector<ptrdiff_t> a_ghost, a_col;
+
+        // The result, and its communication pattern.
+        std::shared_ptr<build_matrix> c;
         std::shared_ptr< comm_pattern<Backend> > pattern;
         ptrdiff_t nonzeros;
+
+        static const int tag_val = 6101;
 
         static int differs(value_type a, const value_type &b) {
             a -= b;
             return !math::is_zero(a);
         }
 
-        // Gets the rows of A P for the remote columns of R.
-        static std::shared_ptr<build_matrix> fine_rows(const matrix &A, const matrix &R,
-                const std::vector<ptrdiff_t> &to, const std::vector<ptrdiff_t> &to_ghost)
-        {
+        // Numbers the coarse points, and gets the remote rows.
+        void renumber(const matrix &A, const matrix &P, const matrix &R) {
+            const build_matrix &Al = *A.local(), &Ag = *A.remote();
+            const build_matrix &Pl = *P.local(), &Pg = *P.remote();
+            const build_matrix &Rg = *R.remote();
+
+            const ptrdiff_t n    = A.loc_rows();
+            const ptrdiff_t nc   = P.loc_cols();
+            const ptrdiff_t cbeg = P.loc_col_shift();
+
+            a_ghost = A.cpat().remote_columns();
+            a_col.assign(Ag.col, Ag.col + Ag.nnz);
+
+            pos_a.resize(Ag.nnz);
+            pos_r.resize(Rg.nnz);
+            for(size_t j = 0; j < Ag.nnz; ++j) pos_a[j] = A.cpat().local_index(Ag.col[j]);
+            for(size_t j = 0; j < Rg.nnz; ++j) pos_r[j] = R.cpat().local_index(Rg.col[j]);
+
+            // Global coarse numbers for the columns of A.
+            std::vector<ptrdiff_t> to(n), to_ghost(A.cpat().recv.count());
+#pragma omp parallel for
+            for(ptrdiff_t i = 0; i < n; ++i)
+                to[i] = Pl.ptr[i] < Pl.ptr[i+1] ? static_cast<ptrdiff_t>(Pl.col[Pl.ptr[i]]) + cbeg :
+                        Pg.ptr[i] < Pg.ptr[i+1] ? static_cast<ptrdiff_t>(Pg.col[Pg.ptr[i]]) : -1;
+            {
+                std::vector<ptrdiff_t> send(A.cpat().send.count());
+                for(size_t i = 0; i < send.size(); ++i) send[i] = to[A.cpat().send.col[i]];
+                A.cpat().exchange(send.data(), to_ghost.data());
+            }
+
+            // Rows of A P for the remote points used by R. The points without
+            // the interpolation are marked with -1.
+            {
+                const std::vector<ptrdiff_t> &rows = R.cpat().send.col;
+
+                build_matrix S, none;
+                S.set_size(n, 0, true);
+                none.set_size(n, 0, true);
+
+                for(ptrdiff_t i : rows)
+                    S.ptr[i+1] = Al.ptr[i+1] - Al.ptr[i] + Ag.ptr[i+1] - Ag.ptr[i];
+                S.set_nonzeros(S.scan_row_sizes());
+
+                sent_ptr.assign(1, 0);
+                sent_col.clear();
+                for(ptrdiff_t i : rows) {
+                    ptrdiff_t head = S.ptr[i];
+                    for(ptrdiff_t j = Al.ptr[i], e = Al.ptr[i+1]; j < e; ++j, ++head) {
+                        S.col[head] = to[Al.col[j]];
+                        S.val[head] = Al.val[j];
+                        sent_col.push_back(Al.col[j]);
+                    }
+                    for(ptrdiff_t j = Ag.ptr[i], e = Ag.ptr[i+1]; j < e; ++j, ++head) {
+                        S.col[head] = to_ghost[pos_a[j]];
+                        S.val[head] = Ag.val[j];
+                        sent_col.push_back(~static_cast<ptrdiff_t>(pos_a[j]));
+                    }
+                    sent_ptr.push_back(sent_col.size());
+                }
+
+                fine = remote_rows(R.cpat(), S, none, 0);
+            }
+
+            auto is_remote = [cbeg, nc](ptrdiff_t k) { return k >= 0 && (k < cbeg || k >= cbeg + nc); };
+
+            ghost.clear();
+            for(ptrdiff_t k : to_ghost) if (is_remote(k)) ghost.push_back(k);
+            ghost.insert(ghost.end(), Pg.col, Pg.col + Pg.nnz);
+            for(size_t j = 0; j < fine->nnz; ++j)
+                if (is_remote(fine->col[j])) ghost.push_back(fine->col[j]);
+            std::sort(ghost.begin(), ghost.end());
+            ghost.erase(std::unique(ghost.begin(), ghost.end()), ghost.end());
+
+            auto local = [&](ptrdiff_t k) -> int {
+                return static_cast<int>(!is_remote(k) ? (k < 0 ? k : k - cbeg) :
+                    nc + (std::lower_bound(ghost.begin(), ghost.end(), k) - ghost.begin()));
+            };
+
+            map.resize(n);
+            map_ghost.resize(to_ghost.size());
+            map_fine.resize(fine->nnz);
+#pragma omp parallel for
+            for(ptrdiff_t i = 0; i < n; ++i) map[i] = local(to[i]);
+            for(size_t i = 0; i < to_ghost.size(); ++i) map_ghost[i] = local(to_ghost[i]);
+            for(size_t j = 0; j < fine->nnz; ++j) {
+                map_fine[j] = local(fine->col[j]);
+                fine->col[j] = j;
+            }
+        }
+
+        // Prepares the values for the neighbors. Returns false when the part of
+        // the pattern of A that the saved numbers depend on is not the same.
+        bool collect_values(const matrix &A, const matrix &R) {
             const build_matrix &Al = *A.local(), &Ag = *A.remote();
             const std::vector<ptrdiff_t> &rows = R.cpat().send.col;
 
-            // The rest of the rows are left empty.
-            build_matrix S, none;
-            S.set_size(A.loc_rows(), 0, true);
-            none.set_size(A.loc_rows(), 0, true);
+            if (map.size() != Al.nrows || Ag.nnz != a_col.size() || rows.size() + 1 != sent_ptr.size() ||
+                    A.cpat().remote_columns() != a_ghost ||
+                    !std::equal(a_col.begin(), a_col.end(), Ag.col))
+                return false;
 
-            for(ptrdiff_t i : rows)
-                S.ptr[i+1] = Al.ptr[i+1] - Al.ptr[i] + Ag.ptr[i+1] - Ag.ptr[i];
-            S.set_nonzeros(S.scan_row_sizes());
+            sent_val.resize(sent_col.size());
 
-            // The points without the interpolation are marked with -1.
-            for(ptrdiff_t i : rows) {
-                ptrdiff_t head = S.ptr[i];
+            int bad = 0;
+            const ptrdiff_t m = rows.size();
+#pragma omp parallel for reduction(+:bad)
+            for(ptrdiff_t k = 0; k < m; ++k) {
+                const ptrdiff_t i = rows[k];
+                ptrdiff_t head = sent_ptr[k];
+
+                if (sent_ptr[k+1] - head != Al.ptr[i+1] - Al.ptr[i] + Ag.ptr[i+1] - Ag.ptr[i]) {
+                    ++bad;
+                    continue;
+                }
                 for(ptrdiff_t j = Al.ptr[i], e = Al.ptr[i+1]; j < e; ++j, ++head) {
-                    S.col[head] = to[Al.col[j]];
-                    S.val[head] = Al.val[j];
+                    bad += sent_col[head] != static_cast<ptrdiff_t>(Al.col[j]);
+                    sent_val[head] = Al.val[j];
                 }
                 for(ptrdiff_t j = Ag.ptr[i], e = Ag.ptr[i+1]; j < e; ++j, ++head) {
-                    S.col[head] = to_ghost[A.cpat().local_index(Ag.col[j])];
-                    S.val[head] = Ag.val[j];
+                    bad += sent_col[head] != ~static_cast<ptrdiff_t>(pos_a[j]);
+                    sent_val[head] = Ag.val[j];
                 }
             }
+            return bad == 0;
+        }
 
-            return remote_rows(R.cpat(), S, none, 0);
+        // Gets the new values for the remote rows.
+        void exchange_values(const matrix &R) {
+            const auto &send = R.cpat().send;
+            const auto &recv = R.cpat().recv;
+            communicator comm = R.cpat().mpi_comm();
+
+            std::vector<MPI_Request> req;
+            req.reserve(send.nbr.size() + recv.nbr.size());
+
+            for(size_t k = 0; k < recv.nbr.size(); ++k) {
+                const ptrdiff_t beg = fine->ptr[recv.ptr[k]], end = fine->ptr[recv.ptr[k+1]];
+                req.emplace_back();
+                MPI_Irecv(fine->val + beg, static_cast<int>(end - beg), datatype<value_type>(),
+                        static_cast<int>(recv.nbr[k]), tag_val, comm, &req.back());
+            }
+            for(size_t k = 0; k < send.nbr.size(); ++k) {
+                const ptrdiff_t beg = sent_ptr[send.ptr[k]], end = sent_ptr[send.ptr[k+1]];
+                req.emplace_back();
+                MPI_Isend(sent_val.data() + beg, static_cast<int>(end - beg), datatype<value_type>(),
+                        static_cast<int>(send.nbr[k]), tag_val, comm, &req.back());
+            }
+
+            AMGCL_TIC("MPI Wait");
+            MPI_Waitall(static_cast<int>(req.size()), req.data(), MPI_STATUSES_IGNORE);
+            AMGCL_TOC("MPI Wait");
         }
 };
 
