@@ -216,7 +216,7 @@ if (TARGET mpi_target)
         set_tests_properties(mpi_transport_${width} PROPERTIES PROCESSORS 2
             ENVIRONMENT "OMP_NUM_THREADS=1")
     endforeach()
-    foreach(name schur coupled_rebuild adaptive_solver pressure_shift level_profile pipelined_bicgstab cost_merge distributed_ilu communication schwarz shared_halo)
+    foreach(name schur coupled_rebuild pressure_transform cptr adaptive_solver pressure_shift level_profile pipelined_bicgstab cost_merge distributed_ilu communication schwarz shared_halo)
         add_executable(test_mpi_${name} test_mpi_${name}.cpp)
         target_link_libraries(test_mpi_${name} amgcl mpi_target)
         if (name STREQUAL "level_profile")

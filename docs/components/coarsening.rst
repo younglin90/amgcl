@@ -539,6 +539,8 @@ Unknown-based coarsening
    kinds are never mixed by the transfer operators. The coarse matrix is computed
    for the complete matrix. The unknowns may be stored in any order, and may be
    located at different points of the grid. Requires a matrix with scalar values.
+   ``amgcl::mpi::coarsening::unknown_based`` is the distributed version, where
+   ``kind`` describes the local unknowns.
 
    .. cpp:class:: template <class Backend> \
                   type

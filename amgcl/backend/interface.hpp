@@ -31,6 +31,7 @@ THE SOFTWARE.
  * \brief  Backend interface required for AMG.
  */
 
+#include <memory>
 #include <cmath>
 
 #include <type_traits>
@@ -140,6 +141,14 @@ struct bytes_impl {
     static size_t get(const T &t) {
         return get_impl(t, 0);
     }
+};
+
+/// Implementation for the update of the values of a matrix in place.
+/** \note Used in update_values() */
+template <class Matrix, class Enable = void>
+struct update_values_impl {
+    template <class Source>
+    static bool apply(Matrix&, const Source&) { return false; }
 };
 
 template <class Matrix, class Enable = void>
@@ -308,6 +317,16 @@ template <class Matrix>
 typename row_iterator<Matrix>::type
 row_begin(const Matrix &matrix, size_t row) {
     return row_begin_impl<Matrix>::get(matrix, row);
+}
+
+/// Replaces the values of a backend matrix with those of the matrix B.
+/**
+ * Returns false when the backend is not able to do that, or when the sparsity
+ * patterns differ. The values of A are not usable in the latter case.
+ */
+template <class Matrix, class Source>
+bool update_values(Matrix &A, const Source &B) {
+    return update_values_impl<Matrix>::apply(A, B);
 }
 
 /// Returns number of nonzeros in a matrix row.
