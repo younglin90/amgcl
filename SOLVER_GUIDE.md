@@ -462,17 +462,21 @@ prm.precond.allow_rebuild = true;
 Solver solve(A, prm);
 
 amgcl::initial_guess<SBackend> guess(n);
+std::shared_ptr<SBackend::matrix> As;
 
 for(int step = 0; step < nsteps; ++step) {
     // Update the values of A and f here.
-    SBackend::matrix As(A);
+    amgcl::backend::update_matrix<SBackend>(As, A);
     if (step > 0) solve.precond().rebuild(A);
 
-    guess(As, f, x);                            // sets x
-    std::tie(iters, error) = solve(As, f, x);
+    guess(*As, f, x);                           // sets x
+    std::tie(iters, error) = solve(*As, f, x);
     guess.update(x);                            // remembers x
 }
 ```
+
+`update_matrix` changes the values of a `builtin_sell` matrix in place instead of
+making a new copy. With the other backends it makes a copy.
 
 Do not rebuild when the matrix has not changed. After a large change, such as in
 the first steps, a new setup gives fewer iterations.

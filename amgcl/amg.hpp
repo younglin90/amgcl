@@ -288,7 +288,8 @@ class amg {
                 const backend_params &bprm = backend_params()
                 )
         {
-            auto A = setup_ops::create_matrix(M);
+            precondition(prm.allow_rebuild, "allow_rebuild is not set!");
+            auto A = host.template get<setup_ops>(M, levels.front().A);
             sort_rows(*A);
             rebuild(A, bprm);
         }
@@ -386,9 +387,13 @@ class amg {
         size_t bytes() const {
             size_t b = 0;
             for(const auto &lvl : levels) b += lvl.bytes();
+            if (!levels.empty()) b += host.bytes(levels.front().A);
             return b;
         }
     private:
+        // The last matrix given to rebuild().
+        backend::setup_matrix<build_matrix> host;
+
         struct level {
             size_t depth = 0; // Number of the level, zero is the finest one.
             size_t m_rows, m_nonzeros;
@@ -431,7 +436,7 @@ class amg {
 
                 b += twice.bytes();
 
-                if (rap.AP) b += backend::bytes(*rap.AP);
+                b += rap.bytes();
 
                 return b;
             }
@@ -531,7 +536,8 @@ class amg {
             {
                 if (this->A) {
                     AMGCL_TIC("move to backend");
-                    this->A = Backend::copy_matrix(A, bprm);
+                    if (!backend::detail::update_in_place(this->A, *A))
+                        this->A = Backend::copy_matrix(A, bprm);
                     AMGCL_TOC("move to backend");
                 }
 
