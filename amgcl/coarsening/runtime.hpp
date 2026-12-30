@@ -48,6 +48,7 @@ THE SOFTWARE.
 #include <amgcl/coarsening/ruge_stuben.hpp>
 #include <amgcl/coarsening/lair.hpp>
 #include <amgcl/coarsening/classical.hpp>
+#include <amgcl/coarsening/line_aggregation.hpp>
 #include <amgcl/coarsening/aggregation.hpp>
 #include <amgcl/coarsening/quality_aggregation.hpp>
 #include <amgcl/coarsening/smoothed_aggregation.hpp>
@@ -67,7 +68,8 @@ enum type {
     smoothed_aggr_emin,     ///< Smoothed aggregation with energy minimization
     lair,                   ///< Local approximate ideal restriction
     quality_aggregation,    ///< Aggregation with quality control
-    classical               ///< Classical coarsening with distance-two interpolation
+    classical,              ///< Classical coarsening with distance-two interpolation
+    line_aggregation        ///< Smoothed aggregation with coarsening along the lines
 };
 
 inline std::ostream& operator<<(std::ostream &os, type c) {
@@ -86,6 +88,8 @@ inline std::ostream& operator<<(std::ostream &os, type c) {
             return os << "lair";
         case classical:
             return os << "classical";
+        case line_aggregation:
+            return os << "line_aggregation";
         default:
             return os << "???";
     }
@@ -110,9 +114,11 @@ inline std::istream& operator>>(std::istream &in, type &c)
         c = lair;
     else if (val == "classical")
         c = classical;
+    else if (val == "line_aggregation")
+        c = line_aggregation;
     else
         throw std::invalid_argument("Invalid coarsening value. Valid choices are: "
-                "ruge_stuben, aggregation, smoothed_aggregation, smoothed_aggr_emin, lair, quality_aggregation, classical.");
+                "ruge_stuben, aggregation, smoothed_aggregation, smoothed_aggr_emin, lair, quality_aggregation, classical, line_aggregation.");
 
     return in;
 }
@@ -160,6 +166,7 @@ struct wrapper {
             AMGCL_RUNTIME_COARSENING(quality_aggregation);
             AMGCL_RUNTIME_COARSENING(lair);
             AMGCL_RUNTIME_COARSENING(classical);
+            AMGCL_RUNTIME_COARSENING(line_aggregation);
 
 #undef AMGCL_RUNTIME_COARSENING
 
@@ -187,6 +194,7 @@ struct wrapper {
             AMGCL_RUNTIME_COARSENING(quality_aggregation);
             AMGCL_RUNTIME_COARSENING(lair);
             AMGCL_RUNTIME_COARSENING(classical);
+            AMGCL_RUNTIME_COARSENING(line_aggregation);
 
 #undef AMGCL_RUNTIME_COARSENING
         }
@@ -214,6 +222,7 @@ struct wrapper {
             AMGCL_RUNTIME_COARSENING(quality_aggregation);
             AMGCL_RUNTIME_COARSENING(lair);
             AMGCL_RUNTIME_COARSENING(classical);
+            AMGCL_RUNTIME_COARSENING(line_aggregation);
 
 #undef AMGCL_RUNTIME_COARSENING
 
@@ -241,6 +250,7 @@ struct wrapper {
             AMGCL_RUNTIME_COARSENING(quality_aggregation);
             AMGCL_RUNTIME_COARSENING(lair);
             AMGCL_RUNTIME_COARSENING(classical);
+            AMGCL_RUNTIME_COARSENING(line_aggregation);
 
 #undef AMGCL_RUNTIME_COARSENING
 
@@ -270,6 +280,7 @@ struct wrapper {
             AMGCL_RUNTIME_COARSENING(quality_aggregation);
             AMGCL_RUNTIME_COARSENING(lair);
             AMGCL_RUNTIME_COARSENING(classical);
+            AMGCL_RUNTIME_COARSENING(line_aggregation);
 
 #undef AMGCL_RUNTIME_COARSENING
 

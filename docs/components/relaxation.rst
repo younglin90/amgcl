@@ -513,6 +513,38 @@ SPAI1
 
       The SPAI-1 has no parameters
 
+Line relaxation
+---------------
+
+.. cpp:class:: template <class Backend> \
+               amgcl::relaxation::line
+
+   .. rubric:: Include ``<amgcl/relaxation/line.hpp>``
+
+   Damped Jacobi relaxation over lines. The variables are joined into lines along
+   the strongest connections of the matrix, and a tridiagonal system is solved for
+   each of the lines. The other variables are relaxed with SPAI-0. The lines are
+   solved in parallel, in groups of 16 for the scalar values to make use of the
+   vector instructions. A sweep takes less time than that of ILU0.
+
+   This is for the strongly stretched meshes, and works best together with
+   :cpp:class:`amgcl::coarsening::line_aggregation`. Without lines in the matrix it
+   is the same as SPAI-0. Only for the backends that work in the host memory, and
+   there is no distributed version. Do not use it with ``builtin_sell_bf16``. For
+   dominating convection ILU0 is faster.
+
+   .. cpp:class:: params
+
+      .. cpp:member:: double damping = 0.8
+
+         The damping factor for the lines. It is reduced automatically for the
+         lines with large positive elements outside of them.
+
+      .. cpp:member:: float strength = 2
+
+         A connection may be a part of a line when it is stronger than the
+         connections outside of the line by this factor.
+
 Factorized Sparse Approximate Inverse relaxation
 ------------------------------------------------
 

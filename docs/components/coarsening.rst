@@ -105,6 +105,66 @@ Classical coarsening with distance-two interpolation
    problem. A large value of ``aggressive_levels`` (all levels) needs the least
    memory.
 
+Coarsening along the lines of strong connections
+------------------------------------------------
+
+.. cpp:class:: template <class Backend> \
+               amgcl::coarsening::line_aggregation
+
+   .. rubric:: Include ``<amgcl/coarsening/line_aggregation.hpp>``
+
+   Smoothed aggregation for the meshes with strongly stretched cells, such as
+   the layers of flat cells next to a wall. The variables are joined into lines
+   along the strongest connections of the matrix. On the finest level each line is
+   split into segments, which are longer where the cells are flatter, so that the
+   coarse problem is nearly isotropic. The interpolation in the lines is linear.
+   The variables outside of the lines and the coarser levels are treated in the
+   same way as in :cpp:class:`amgcl::coarsening::smoothed_aggregation`, and the
+   operators are the same when there are no lines in the matrix. The outcome does
+   not depend on the number of threads.
+
+   The relaxation has to solve the problem along the lines. Use
+   :cpp:class:`amgcl::relaxation::line` for diffusion::
+
+       solver.type=cg
+       precond.coarsening.type=line_aggregation
+       precond.relax.type=line
+
+   and ILU0 for the problems with convection or with block values::
+
+       solver.type=bicgstab
+       precond.coarsening.type=line_aggregation
+       precond.relax.type=ilu0
+       precond.npre=0
+
+   The preconditioner should not use ``builtin_sell_bf16`` with these settings:
+   the values rounded to 16 bits are not accurate enough for the strongest
+   connections, and the number of iterations grows several times. There is no
+   distributed version.
+
+   .. cpp:class:: params
+
+      Has the parameters of
+      :cpp:class:`amgcl::coarsening::smoothed_aggregation`, and
+
+      .. cpp:member:: float strength = 2
+
+         A connection may be a part of a line when it is stronger than the
+         connections outside of the line by this factor.
+
+      .. cpp:member:: float ratio = 3
+
+         The larger values make the segments longer.
+
+      .. cpp:member:: unsigned line_levels = 1
+
+         Number of the finest levels where the lines are looked for.
+
+      .. cpp:member:: float min_part = 0.05
+
+         The smallest part of the variables that has to be in the lines. Smoothed
+         aggregation is used otherwise.
+
 Local approximate ideal restriction (lAIR)
 ------------------------------------------
 

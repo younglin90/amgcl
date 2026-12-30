@@ -13,7 +13,7 @@
 | 문제 | 솔버 | 조대화 | 완화 | 상세 |
 |---|---|---|---|---|
 | 확산, 압력 Poisson 방정식 | CG | smoothed aggregation | SPAI0 | [1](#1-확산과-압력-poisson-방정식) |
-| 위와 같고 격자가 늘어났거나 계수가 급변 | CG | smoothed aggregation 또는 `classical` | SPAI0, Chebyshev | [2](#2-늘어난-격자와-계수-급변) |
+| 위와 같고 격자가 늘어났거나 계수가 급변 | CG | `line_aggregation` 또는 `classical` | `line`, SPAI0, Chebyshev | [2](#2-늘어난-격자와-계수-급변) |
 | 선형 탄성 | CG | 강체 모드를 넣은 smoothed aggregation | ILU0 | [3](#3-선형-탄성) |
 | 대류-확산, 수송, 운동량 | BiCGStab | `lair` | SPAI0 | [4](#4-대류와-확산) |
 | 행렬이 같고 우변이 여러 개 | 우변이 하나일 때와 같음, 또는 `multi_bicgstab` | 우변이 하나일 때와 같음 | 우변이 하나일 때와 같음 | [5](#5-여러-우변) |
@@ -162,9 +162,39 @@ precond.relax.type=spai0
 
 | 행렬 | 변경 |
 |---|---|
-| 강하게 늘어난 격자 | `precond.coarsening.aggr.parallel=false`. `aggressive_levels=1`인 `classical`도 시험할 만함: 시험에서 24% 빠른 경우부터 21% 느린 경우까지 있었음 |
-| 늘어난 격자와 계수 급변이 함께 있음 | 아래의 `classical` 조대화 |
+| 강하게 늘어난 격자, 유한체적법 | 아래의 `line_aggregation`과 `line` 완화. 여섯 격자 중 다섯에서 다른 설정 중 가장 빠른 것보다 16~43% 짧았고, 나머지 하나는 비슷했음 |
+| 위와 같고 MPI 사용 | SPAI0를 쓰는 smoothed aggregation |
+| 늘어난 격자와 계수 급변이 함께 있음 | 아래의 `line_aggregation` 또는 `classical` 조대화. 대각으로 스케일한 행렬에는 `classical` |
 | 납작한 육면체 유한요소. SPAI0가 수렴하지 않음 | Chebyshev 완화: `degree=2`, `optimal=true`, `l1=true`와 `precond.coarsening.aggr.eps_signed=0.32` |
+
+가장 강한 연결 방향으로 변수를 선으로 묶고, 선마다 직접 풉니다. 전처리기의 백엔드가 `builtin_sell_bf16`이 아닌 점에
+유의하십시오.
+
+```cpp
+#include <amgcl/coarsening/line_aggregation.hpp>
+#include <amgcl/relaxation/line.hpp>
+
+typedef amgcl::make_solver<
+    amgcl::amg<
+        amgcl::backend::builtin_sell<float>,
+        amgcl::coarsening::line_aggregation,
+        amgcl::relaxation::line
+        >,
+    amgcl::solver::cg<SBackend>
+    > Solver;
+
+void setup(Solver::params &prm) {}
+```
+
+```
+solver.type=cg
+precond.coarsening.type=line_aggregation
+precond.relax.type=line
+```
+
+늘어난 셀이 없으면 1번과 결과가 같습니다.
+
+`classical` 조대화는 다음과 같습니다.
 
 ```cpp
 #include <amgcl/coarsening/classical.hpp>
@@ -281,11 +311,11 @@ prm.put("precond.coarsening.nullspace.B", &B[0]);
 |---|---|
 | 약 3 이하 | 1번에서 `cg` 대신 `bicgstab` |
 | 약 10 이상 | 아래의 `lair` |
-| 약 10, 강하게 늘어난 격자 | `one_point=false`인 `lair` 또는 ILU0. 둘 다 시험 |
+| 약 10, 강하게 늘어난 격자 | ILU0. `smoothed_aggregation` 대신 `line_aggregation` 사용. 다른 설정 중 가장 빠른 것보다 12%와 19% 짧았음 |
 | SUPG 유한요소 | `precond.coarsening.aggr.eps_strong=0`인 ILU0. 여기서 `lair`를 쓰려면 `one_point=true` 필요 |
 | 약 10이고 `builtin_sell` 계열 백엔드를 쓸 수 없음 | ILU0 |
 | 약 10, MPI | `precond.coarsening.aggr.mis2=true`인 ILU0 |
-| 셀마다 강하게 결합된 미지수가 여러 개 | 블록 값을 쓰는 ILU0 |
+| 셀마다 강하게 결합된 미지수가 여러 개 | 블록 값을 쓰는 ILU0. 격자가 강하게 늘어났으면 `smoothed_aggregation` 대신 `line_aggregation`: 14~19% 짧았음 |
 
 Pe가 3과 10 사이면 첫 두 설정을 비교하십시오.
 
@@ -674,7 +704,7 @@ void setup(Solver::params &prm) {
 
 | 상황 | 증상 | 대처 |
 |---|---|---|
-| 강하게 늘어난 격자에서 ILU0와 `builtin_sell_bf16` | 반복이 크게 늘거나 수렴하지 않음 | 전처리기에 `builtin_sell<float>`나 `builtin<float>` 사용 |
+| 강하게 늘어난 격자에서 ILU0 또는 `line` 완화와 `builtin_sell_bf16` | 반복이 크게 늘거나 수렴하지 않음 | 전처리기에 `builtin_sell<float>`나 `builtin<float>` 사용 |
 | `precond.cycle.type=krylov`와 `bicgstabl` | 수렴했다고 보고하지만 해가 틀림 | `fgmres`를 쓰거나, 대칭 행렬이면 `cg`와 `solver.flexible=true` 사용. `solver.verify=true`는 참 잔차를 돌려주고 이어서 풀어 보지만, 더 오래 걸리고 허용 오차에 도달하기 전에 멈출 수 있으므로 반환값 확인 |
 | `precond.cycle.type=krylov`와 `cg` | 반복이 필요 이상으로 많음 | `solver.flexible=true` |
 | `cg`와 비대칭 완화. 예: `npre=0`인 Gauss-Seidel | 수렴이 느리거나 수렴하지 않음 | `solver.flexible=true` |
@@ -687,7 +717,8 @@ void setup(Solver::params &prm) {
 | 전처리기를 `rebuild()` 없이 여러 시간 단계에 계속 씀 | 계수가 크게 바뀌면 수렴하지 않음 | `rebuild()`를 호출하거나 `adaptive_solver` 사용 |
 | 대류 문제에서 SPAI0와 거친 레벨의 추가 완화(`npre=1,2`) | BiCGStab이 발산할 수 있음 | 완화를 한 번으로 유지 |
 | 확산 문제에 `aggr.mis2=true` | 반복이 늘어남 | 끈 상태로 유지 |
-| 강하게 늘어난 격자에 `aggr.parallel=true` | 반복이 늘어남 | 끈 상태로 유지 |
+| 강하게 늘어난 격자에 `aggr.parallel=true` | 반복이 늘어남 | 끈 상태로 유지하거나 `line_aggregation` 사용 |
+| 늘어난 격자에서 `line_aggregation`과 SPAI0 | 반복이 크게 늘어남 | `line`이나 ILU0 완화 사용 |
 | MPI에서 ILU0 | 프로세스가 많아질수록 반복이 늘어남 | [8번](#8-mpi) 참고 |
 | GPU 옵션 | 실제 GPU에서 시간을 재지 않음 | 먼저 측정. [9번](#9-gpu) 참고 |
 
@@ -723,7 +754,7 @@ void setup(Solver::params &prm) {
 | 백엔드 | 용도 | 도움이 될 때 | 도움이 안 될 때 |
 |---|---|---|---|
 | `builtin_sell<T>` | 벡터화된 행렬 곱 | SPAI0, Jacobi, Chebyshev | 셋업당 반복이 적을 때. 행렬을 복사하기 때문 |
-| `builtin_sell_bf16<float>` | 위와 같고 값이 16비트. 전처리기 전용 | SPAI0. smoothed aggregation과 `lair` 모두 | 늘어난 격자의 ILU0 |
+| `builtin_sell_bf16<float>` | 위와 같고 값이 16비트. 전처리기 전용 | SPAI0. smoothed aggregation과 `lair` 모두 | 늘어난 격자의 ILU0와 `line` |
 | `builtin_multi<T, K>` | 우변 `K`개를 한 번에 풀이 | ILU0 | 우변이 8개 미만인 SPAI0 |
 
 ### 조대화, `precond.coarsening`
@@ -734,6 +765,7 @@ void setup(Solver::params &prm) {
 | `aggr.mis2` | false | 더 큰 집합체 | MPI에서 대류 문제의 ILU0 | 확산, 탄성 |
 | `aggr.parallel` | false | 병렬 집합화. MPI 없음 | 확산 문제의 셋업 | 강하게 늘어난 격자, 작은 행렬 |
 | `distributed_lumping` | false | smoothed aggregation에서 대각의 부호 유지 | 안전장치. 결과가 바뀌는 일은 드묾 | |
+| `type=line_aggregation` | | 강한 연결의 선을 따라 조대화하는 smoothed aggregation. MPI 없음 | 강하게 늘어난 격자. `line`이나 ILU0 완화와 함께 | 균일 격자. 달라지는 것이 없음 |
 | `type=classical` | | 거리 2 보간을 쓰는 고전 AMG. 스칼라 값 전용, MPI 없음 | 늘어난 격자와 계수 급변이 함께 있을 때 | 단순 확산 |
 | `aggressive_levels` | 0 | `classical`의 계층 크기 축소 | 메모리 절약, 일부 늘어난 격자 | |
 | `type=lair` | | 대류용 축소 기반 AMG | Pe 약 10 이상, [4번](#4-대류와-확산) 참고 | 확산 |
@@ -754,6 +786,7 @@ void setup(Solver::params &prm) {
 | 옵션 | 기본값 | 용도 | 도움이 될 때 | 도움이 안 될 때 |
 |---|---|---|---|---|
 | `optimal`, `l1` | false | 개선된 Chebyshev 다항식. `degree=2`와 함께 둘 다 사용 | 늘어난 격자, 계수 급변, 탄성(`degree=4`, `kind=4`) | 대류 |
+| `type=line` | | 강한 연결의 선을 따라 직접 풀이. MPI 없음 | 강하게 늘어난 격자. `line_aggregation`과 함께 | 대류. ILU0가 더 빠름 |
 | `block_rows` | 0(꺼짐), 1024 권장 | 행렬을 한 번만 읽는 Chebyshev | 큰 2차원 문제, 스레드 1개 | 캐시에 들어가는 행렬 |
 | `type=fsai` | | 행렬 곱만 쓰는 근사 역행렬 | 많은 프로세스, 셋업 한 번으로 여러 번 풀기 | 한 번만 풀 때. 셋업이 더 김 |
 | `solve.balanced` | false | ILU 삼각 풀이의 장벽 수 감소 | 셋업 한 번으로 여러 번 풀기 | 한 번만 풀 때 |
