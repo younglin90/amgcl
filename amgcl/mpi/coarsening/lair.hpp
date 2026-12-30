@@ -30,8 +30,10 @@ THE SOFTWARE.
  * \brief  Distributed local approximate ideal restriction (lAIR).
  */
 
+#include <limits>
 #include <memory>
 #include <tuple>
+#include <type_traits>
 #include <vector>
 
 #include <amgcl/coarsening/detail/galerkin.hpp>
@@ -39,6 +41,7 @@ THE SOFTWARE.
 #include <amgcl/mpi/util.hpp>
 #include <amgcl/mpi/distributed_matrix.hpp>
 #include <amgcl/mpi/coarsening/detail/galerkin.hpp>
+#include <amgcl/mpi/coarsening/detail/selection_galerkin.hpp>
 #include <amgcl/mpi/coarsening/detail/cf_split.hpp>
 
 namespace amgcl {
@@ -76,34 +79,15 @@ struct lair {
 
         AMGCL_TIC("C/F split");
         const ptrdiff_t n = E.n;
-        std::vector<scalar_type> nrm(A.nnz), amax(E.size());
+        const amgcl::coarsening::detail::entry_norms<
+            typename std::decay<decltype(A)>::type> nrm(A);
+        std::vector<scalar_type> amax(E.size());
 
-#pragma omp parallel for
-        for(ptrdiff_t i = 0; i < static_cast<ptrdiff_t>(A.nrows); ++i) {
-            scalar_type m = 0;
-            for(ptrdiff_t j = A.ptr[i], e = A.ptr[i+1]; j < e; ++j) {
-                nrm[j] = math::norm(A.val[j]);
-                if (A.col[j] != i) m = std::max(m, nrm[j]);
-            }
-            amax[i] = m;
-        }
+        cf = E.size() < static_cast<size_t>(std::numeric_limits<int>::max())
+            ? split<int>(E, nrm, amax) : split<ptrdiff_t>(E, nrm, amax);
 
         // The ghost rows may be incomplete.
         E.exchange(amax);
-
-        std::vector<char> strong(A.nnz);
-#pragma omp parallel for
-        for(ptrdiff_t i = 0; i < n; ++i)
-            for(ptrdiff_t j = A.ptr[i], e = A.ptr[i+1]; j < e; ++j)
-                strong[j] = A.col[j] != i && nrm[j] > 0 && nrm[j] >= prm.eps_strong * amax[i];
-
-        cf.assign(n, 'U');
-        {
-            detail::strength_graph S(comm, E, strong);
-            for(ptrdiff_t i = 0; i < n; ++i)
-                cf[i] = S.influence(i) ? 'U' : 'F';
-            S.pmis(cf);
-        }
 
         if (prm.dominance > 0) {
             cf.resize(E.size());
@@ -151,6 +135,9 @@ struct lair {
 
     std::shared_ptr<matrix>
     coarse_operator(const matrix &A, const matrix &P, const matrix &R) const {
+        if (prm.one_point && detail::selection_product<Backend>::supports(P))
+            return detail::selection_product<Backend>()(A, P, R, prm.drop_a);
+
         auto Ac = detail::galerkin(A, P, R);
         return prm.drop_a > 0 ? detail::lump_small(*Ac, prm.drop_a) : Ac;
     }
@@ -160,12 +147,32 @@ struct lair {
     coarse_operator(const matrix &A, const matrix &P, const matrix &R,
             detail::galerkin_workspace<Backend> &w) const
     {
-        return w(A, P, R, prm.drop_a);
+        if (prm.one_point && !w.selection_checked) {
+            if (detail::selection_product<Backend>::supports(P))
+                w.selection = std::make_shared< detail::selection_product<Backend> >();
+            w.selection_checked = true;
+        }
+
+        return w.selection ? (*w.selection)(A, P, R, prm.drop_a) : w(A, P, R, prm.drop_a);
     }
 
     private:
         Base base;
         std::vector<char> cf;
+
+        template <class Index, class Norms>
+        std::vector<char> split(const detail::extended_matrix<Backend> &E,
+                const Norms &nrm, std::vector<scalar_type> &amax) const
+        {
+            typedef typename detail::extended_matrix<Backend>::build_matrix build_matrix;
+
+            const build_matrix L = E.local_rows();
+            const amgcl::coarsening::detail::strong_rows<
+                Index, typename backend::ptr_type<build_matrix>::type
+                > S(L, nrm, prm.eps_strong, amax.data());
+
+            return detail::pmis(E.C->mpi_comm(), E, S);
+        }
 };
 
 template <class Backend>

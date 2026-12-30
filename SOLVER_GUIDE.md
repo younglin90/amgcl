@@ -295,18 +295,18 @@ velocity, h is the size of the cell, and D is the diffusion coefficient.
 
 | Pe and the grid | Setting |
 |---|---|
-| Up to about 3 | Case 1 with `bicgstab` in place of `cg` |
-| About 10 and more | `lair`, below |
-| About 10, strongly stretched cells | `lair` with `one_point=false`, or ILU0. Try both |
+| Up to about 1 | Case 1 with `bicgstab` in place of `cg` |
+| About 2 and more | `lair`, below |
+| Up to about 10, strongly stretched cells | ILU0, or `lair`. Try both |
 | Finite elements with SUPG | ILU0 with `precond.coarsening.aggr.eps_strong=0`. `lair` needs `one_point=true` here |
-| About 10, and the `builtin_sell` backends can not be used | ILU0 |
-| About 10, with MPI | ILU0 with `precond.coarsening.aggr.mis2=true` |
 | Several strongly coupled unknowns per cell | ILU0 with block values |
 
-With Pe between 3 and 10 compare the first two.
+**`lair` with SPAI0.** In the tests with uniform and tetrahedral grids and Pe of 10
+and more it took 26 to 52% less time than smoothed aggregation with ILU0.
 
-**`lair` with SPAI0.** In the tests it took 33 to 64% less time than smoothed
-aggregation with ILU0 in double precision.
+`rebuild()` keeps the restriction, which depends on the velocity. It is enough
+while the velocity changes little. Make a new setup when the number of iterations
+grows, or let `adaptive_solver` from [case 6](#6-sequences-of-systems) decide.
 
 ```cpp
 #include <amgcl/coarsening/lair.hpp>
@@ -326,6 +326,7 @@ void setup(Solver::params &prm) {
     prm.precond.coarsening.drop_r    = 0.05f;
     prm.precond.coarsening.drop_a    = 0.01f;
     prm.precond.coarsening.one_point = true;
+    prm.precond.coarse_enough        = 500;
 }
 ```
 
@@ -335,6 +336,7 @@ precond.coarsening.type=lair
 precond.coarsening.drop_r=0.05
 precond.coarsening.drop_a=0.01
 precond.coarsening.one_point=true
+precond.coarse_enough=500
 precond.relax.type=spai0
 ```
 
@@ -743,6 +745,18 @@ parameters with `examples/mpi/mpi_solver.cpp`.
 | `mpi::pressure_transform` with `mpi::coarsening::unknown_based` | `precond.precond.coarsening.aggr.mis2=true`, `precond.precond.repart.min_per_proc=2000`. `pmask` and `kind` describe the local unknowns |
 | `mpi::cptr` | none. All of the unknowns of a cell should be in the same process |
 
+Check how the processes are bound to the cores when those also use OpenMP threads.
+Open MPI may bind each process to a single core by default, and all threads of the
+process then share that core. With one process and four threads on four cores the total
+time was 3.1 s with the default binding, and 0.86 s when started as below (96^3,
+convection).
+
+```
+OMP_NUM_THREADS=4 OMP_PLACES=cores OMP_PROC_BIND=close mpirun --map-by slot:PE=4 --bind-to core -np 2 ./solver
+```
+
+`PE` is the number of cores per process, the same as `OMP_NUM_THREADS`.
+
 ### 9. GPU
 
 > These options were only checked on a simulated GPU. Their speed on a real one
@@ -778,6 +792,7 @@ work with these backends. The splitting of the matrix stays on the host.
 | `lair` for diffusion | Slow, or no convergence | Use smoothed aggregation |
 | `lair` with `one_point=false` for finite elements with SUPG | Slow, or no convergence | Set `one_point=true`, or use ILU0 as in [case 4](#4-convection-and-diffusion) |
 | The preconditioner is kept for many time steps without `rebuild()` | No convergence when the coefficients change a lot | Call `rebuild()`, or use `adaptive_solver` |
+| `rebuild()` with `lair` when the velocity has changed a lot | The iterations grow quickly, as the restriction is the old one | Make a new setup, or use `adaptive_solver` |
 | More sweeps on the coarse levels (`npre=1,2`) with SPAI0 and convection | BiCGStab may diverge | Keep one sweep |
 | `aggr.mis2=true` for diffusion | More iterations | Keep it off |
 | `aggr.parallel=true` on strongly stretched grids | More iterations | Keep it off |
@@ -833,8 +848,8 @@ of `amgcl::amg` with the builtin backend.
 | `distributed_lumping` | false | Keeps the sign of the diagonal in smoothed aggregation | A safeguard, rarely changes anything | |
 | `type=classical` | | Classical AMG with distance-two interpolation. Scalar values, no MPI | Stretching together with jumps | Plain diffusion |
 | `aggressive_levels` | 0 | Smaller hierarchy with `classical` | Memory, some of the stretched grids | |
-| `type=lair` | | Reduction-based AMG for convection | Pe of about 10 and more, see [case 4](#4-convection-and-diffusion) | Diffusion |
-| `one_point` | false | Cheaper interpolation with `lair` | Convection, also with SUPG | Strongly stretched cells with Pe of about 10 |
+| `type=lair` | | Reduction-based AMG for convection | Pe of about 2 and more, see [case 4](#4-convection-and-diffusion) | Diffusion |
+| `one_point` | false | Cheaper interpolation with `lair` | Convection, also with SUPG | Diffusion |
 | `drop_r`, `drop_a` | 0, use 0.05 and 0.01 | Removes small elements with `lair` | Convection | Larger values |
 | `dominance` | 0, try 0.1 | Better restriction with `lair` | Tetrahedra with strong convection | Structured grids |
 | `type=quality_aggregation` | | Aggregation for the K-cycle | Large grids with strong convection | Diffusion |
@@ -845,6 +860,7 @@ of `amgcl::amg` with the builtin backend.
 |---|---|---|---|---|
 | `cycle.type` | standard | `krylov` (K-cycle) or `kappa` | Iterations grow slower with the grid | Small problems. See the cautions for the solvers |
 | `npre`, `npost` | 1 | `npre=0` saves a sweep. May be lists: `1,2,4` for the first, second, and the other levels | `npre=0` with ILU0 and BiCGStab. Lists: stretched cells with SPAI0 in double precision | Lists: convection, or `builtin_sell_bf16` |
+| `coarse_enough` | 3000 unknowns, try 500 | Size of the level that is solved directly | Setup of `lair`, 3 to 30% shorter | |
 
 ### Relaxation, `precond.relax`
 
