@@ -288,7 +288,8 @@ class step_schedule {
  * A is strictly triangular. The operations are the same as in the substitution
  * in the natural order, and so are the results.
  */
-template <class Value, class Index, bool lower>
+template <class Value, class Index, bool lower,
+         class Rhs = typename math::rhs_of<Value>::type>
 class step_solver {
     public:
         template <class Matrix, class Vector>
@@ -334,7 +335,7 @@ class step_solver {
         }
 
     private:
-        typedef typename math::rhs_of<Value>::type rhs_type;
+        typedef Rhs rhs_type;
 
         struct task {
             std::vector<ptrdiff_t>          step;

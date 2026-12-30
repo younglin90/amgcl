@@ -43,6 +43,7 @@ THE SOFTWARE.
 #include <amgcl/backend/interface.hpp>
 #include <amgcl/backend/builtin.hpp>
 #include <amgcl/backend/builtin_hybrid.hpp>
+#include <amgcl/backend/builtin_multi.hpp>
 #include <amgcl/relaxation/detail/ilu0_sweep.hpp>
 #include <amgcl/relaxation/detail/level_solver.hpp>
 #include <amgcl/relaxation/detail/level_schedule.hpp>
@@ -160,10 +161,13 @@ class ilu_solve {
         std::shared_ptr<vector> t1, t2;
 };
 
-template <class value_type, class col_type, class ptr_type>
-class ilu_solve< backend::builtin<value_type, col_type, ptr_type> > {
+/// Solver for the backends that keep the matrices in the host memory.
+template <class Backend>
+class host_ilu_solve {
     public:
-        typedef backend::builtin<value_type, col_type, ptr_type> Backend;
+        typedef typename Backend::value_type value_type;
+        typedef typename Backend::col_type col_type;
+        typedef typename Backend::ptr_type ptr_type;
         typedef typename Backend::params backend_params;
         typedef typename Backend::matrix matrix;
         typedef typename Backend::vector vector;
@@ -218,7 +222,7 @@ class ilu_solve< backend::builtin<value_type, col_type, ptr_type> > {
 #endif
         } prm;
 
-        ilu_solve(
+        host_ilu_solve(
                 std::shared_ptr<build_matrix> L,
                 std::shared_ptr<build_matrix> U,
                 std::shared_ptr<backend::numa_vector<value_type> > D,
@@ -236,7 +240,7 @@ class ilu_solve< backend::builtin<value_type, col_type, ptr_type> > {
          * solves the triangular systems at the same time.
          */
         template <class Matrix>
-        ilu_solve(
+        host_ilu_solve(
                 const Matrix &A,
                 std::shared_ptr<build_matrix> L,
                 std::shared_ptr<build_matrix> U,
@@ -318,8 +322,8 @@ class ilu_solve< backend::builtin<value_type, col_type, ptr_type> > {
 
         // Replaces the triangular solvers for the matrices without fill-in. As
         // there, the row numbers are stored as int whenever possible.
-        std::unique_ptr< ilu0_sweep<value_type, int> >       small_sweep;
-        std::unique_ptr< ilu0_sweep<value_type, ptrdiff_t> > large_sweep;
+        std::unique_ptr< ilu0_sweep<value_type, int, rhs_type> >       small_sweep;
+        std::unique_ptr< ilu0_sweep<value_type, ptrdiff_t, rhs_type> > large_sweep;
 
         // The matrix these were created for. Only used to check if relax() gets
         // the same one, the matrix may not exist any more.
@@ -377,7 +381,7 @@ class ilu_solve< backend::builtin<value_type, col_type, ptr_type> > {
             if (!levels.has_blocks() && sleeping_threads(work, levels.size())) return false;
             return nt > 1 ?
                 levels.pays_off(work, nt) :
-                simd_lanes<value_type>::value > 1 && levels.has_blocks();
+                simd_lanes<rhs_type>::value > 1 && levels.has_blocks();
         }
 
         // Replaces the values of L if successful.
@@ -405,9 +409,9 @@ class ilu_solve< backend::builtin<value_type, col_type, ptr_type> > {
             restore(A, L);
 
             if (D.size() <= static_cast<size_t>((std::numeric_limits<int>::max)()))
-                small_sweep.reset(new ilu0_sweep<value_type, int>(levels, L, a, U, D));
+                small_sweep.reset(new ilu0_sweep<value_type, int, rhs_type>(levels, L, a, U, D));
             else
-                large_sweep.reset(new ilu0_sweep<value_type, ptrdiff_t>(levels, L, a, U, D));
+                large_sweep.reset(new ilu0_sweep<value_type, ptrdiff_t, rhs_type>(levels, L, a, U, D));
 
             sweep_matrix = &A;
             return true;
@@ -525,12 +529,12 @@ class ilu_solve< backend::builtin<value_type, col_type, ptr_type> > {
 
             // The row numbers are stored as int, unless the matrix is too large
             // for that.
-            std::unique_ptr< level_solver<value_type, int, lower> >       small;
-            std::unique_ptr< level_solver<value_type, ptrdiff_t, lower> > large;
+            std::unique_ptr< level_solver<value_type, int, lower, rhs_type> >       small;
+            std::unique_ptr< level_solver<value_type, ptrdiff_t, lower, rhs_type> > large;
 
             // Used instead of those when params::balanced is set, and this is
             // faster.
-            std::unique_ptr< step_solver<value_type, int, lower> > balanced;
+            std::unique_ptr< step_solver<value_type, int, lower, rhs_type> > balanced;
 
             sptr_solve(
                     std::shared_ptr<build_matrix> matrix,
@@ -545,17 +549,17 @@ class ilu_solve< backend::builtin<value_type, col_type, ptr_type> > {
                     this->A = matrix;
                     if (!lower) dia = diagonal;
                 } else if (n <= (std::numeric_limits<int>::max)()) {
-                    small.reset(new level_solver<value_type, int, lower>(levels, A, *diagonal));
+                    small.reset(new level_solver<value_type, int, lower, rhs_type>(levels, A, *diagonal));
                 } else {
-                    large.reset(new level_solver<value_type, ptrdiff_t, lower>(levels, A, *diagonal));
+                    large.reset(new level_solver<value_type, ptrdiff_t, lower, rhs_type>(levels, A, *diagonal));
                 }
 
                 if (steps) {
                     // Which one is faster depends on the cost of a barrier, and
                     // on how well the rows of a level are vectorized. The
                     // results are the same, so the choice may be made by timing.
-                    std::unique_ptr< step_solver<value_type, int, lower> > other(
-                            new step_solver<value_type, int, lower>(*steps, A, *diagonal));
+                    std::unique_ptr< step_solver<value_type, int, lower, rhs_type> > other(
+                            new step_solver<value_type, int, lower, rhs_type>(*steps, A, *diagonal));
 
                     backend::numa_vector<rhs_type> x(n);
                     if (seconds(*other, x) < seconds(*this, x)) {
@@ -708,11 +712,31 @@ class ilu_solve< backend::builtin<value_type, col_type, ptr_type> > {
         }
 };
 
+template <class value_type, class col_type, class ptr_type>
+class ilu_solve< backend::builtin<value_type, col_type, ptr_type> >
+    : public host_ilu_solve< backend::builtin<value_type, col_type, ptr_type> >
+{
+    typedef host_ilu_solve< backend::builtin<value_type, col_type, ptr_type> > Base;
+
+    public:
+        using Base::Base;
+};
+
 template <class Block, class Col, class Ptr>
 class ilu_solve< backend::builtin_hybrid<Block, Col, Ptr> >
     : public ilu_solve< backend::builtin<typename math::scalar_of<Block>::type, Col, Ptr> >
 {
     typedef ilu_solve< backend::builtin<typename math::scalar_of<Block>::type, Col, Ptr> > Base;
+
+    public:
+        using Base::Base;
+};
+
+template <class T, int K, class Col, class Ptr>
+class ilu_solve< backend::builtin_multi<T, K, Col, Ptr> >
+    : public host_ilu_solve< backend::builtin_multi<T, K, Col, Ptr> >
+{
+    typedef host_ilu_solve< backend::builtin_multi<T, K, Col, Ptr> > Base;
 
     public:
         using Base::Base;

@@ -312,7 +312,8 @@ class skyline_lu {
                 backend::bytes(U) +
                 backend::bytes(D);
         }
-    private:
+    protected:
+        // Also used by multi_skyline_lu.
         int n;
         std::vector<int> perm;
         std::vector<int> ptr;
@@ -320,6 +321,7 @@ class skyline_lu {
         std::vector<value_type> U;
         std::vector<value_type> D;
 
+    private:
         mutable std::vector<rhs_type> y;
 
         typedef std::integral_constant<bool,

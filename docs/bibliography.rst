@@ -38,7 +38,9 @@ Bibliography
 .. [GuKR24] Guido, Margherita, Daniel Kressner, and Paolo Ricci. `Subspace acceleration for a sequence of linear systems and application to plasma simulation <https://arxiv.org/abs/2309.02156>`_. Journal of Scientific Computing (2024).
 .. [HWDL26] He, X., Wang, R., Ding, Y., Li, R. P., & Xi, Y. (2026). `Online Autotuning of Algebraic Multigrid via Contextual Bandits and Reinforcement Learning <https://arxiv.org/abs/2611.01193>`_. arXiv preprint arXiv:2611.01193.
 .. [KJWC25] Khodak, M., Jung, M. K., Wynne, B., Chow, E., & Kolemen, E. (2025). `One-shot acceleration of transient PDE solvers via online-learned preconditioners <https://arxiv.org/abs/2509.08765>`_. arXiv preprint arXiv:2509.08765.
+.. [KoYe93] Kolotilina, L. Yu., and A. Yu. Yeremin. `Factorized sparse approximate inverse preconditionings I. Theory <https://doi.org/10.1137/0614004>`_. SIAM Journal on Matrix Analysis and Applications 14.1 (1993): 45-58.
 .. [Lott23] Lottes, James. `Optimal polynomial smoothers for multigrid V-cycles <https://arxiv.org/abs/2202.08830>`_. Numerical Linear Algebra with Applications 30.6 (2023): e2518.
+.. [MaFJ26] Mavliutov, A., Franceschini, A., & Janna, C. (2026). `Enhanced decoupling and CPR-FSAI preconditioner for fully implicit reservoir simulations in OPM <https://doi.org/10.1007/s10596-026-10468-9>`_. Computational Geosciences 30(4), 80.
 .. [MePT21] Meurant, Gérard, Jan Papež, and Petr Tichý. `Accurate error estimation in CG <https://arxiv.org/abs/2101.03931>`_. Numerical Algorithms 88 (2021): 1337-1359.
 .. [Meye05] S. Meyers, Effective C++: 55 specific ways to improve your programs and designs, Pearson Education, 2005.
 .. [MiKu03] Mittal, R. C., and A. H. Al-Kurdi. `An efficient method for constructing an ILU preconditioner for solving large sparse nonsymmetric linear systems by the GMRES method <https://doi.org/10.1016/S0898-1221(03)00154-8>`_. Computers & Mathematics with applications 45.10-11 (2003): 1757-1772.
@@ -46,6 +48,7 @@ Bibliography
 .. [Nota12] Notay, Yvan. `Aggregation-based algebraic multigrid for convection-diffusion equations <https://doi.org/10.1137/110835347>`_. SIAM Journal on Scientific Computing 34.4 (2012): A2288-A2316.
 .. [NoVa08] Notay, Yvan, and Panayot S. Vassilevski. `Recursive Krylov-based multigrid cycles <https://doi.org/10.1002/nla.542>`_. Numerical Linear Algebra with Applications 15.5 (2008): 473-487.
 .. [PaSa75] Paige, Christopher C., and Michael A. Saunders. `Solution of sparse indefinite systems of linear equations <https://doi.org/10.1137/0712047>`_. SIAM Journal on Numerical Analysis 12.4 (1975): 617-629.
+.. [PlTA26] Plana-Riu, Josep, et al. `Exploiting repeated matrix block structures for more efficient CFD on modern supercomputers <https://arxiv.org/abs/2508.06710>`_. arXiv preprint arXiv:2508.06710 (2026).
 .. [Saad03] Saad, Yousef. Iterative methods for sparse linear systems. Siam, 2003.
 .. [SaTu08] Sala, Marzio, and Raymond S. Tuminaro. `A new Petrov-Galerkin smoothed aggregation preconditioner for nonsymmetric linear systems <https://doi.org/10.1137/060659545>`_. SIAM Journal on Scientific Computing 31.1 (2008): 143-166.
 .. [SiTS26] Siefert, C. M., Tuminaro, R. S., & Sunderland, D. J. (2026). `Improving smoothed aggregation AMG robustness on stretched mesh applications <https://arxiv.org/abs/2601.20119>`_. arXiv:2601.20119.
