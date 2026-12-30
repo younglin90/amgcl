@@ -45,6 +45,7 @@ THE SOFTWARE.
 #include <amgcl/backend/fused.hpp>
 #include <amgcl/solver/detail/default_inner_product.hpp>
 #include <amgcl/value_type/interface.hpp>
+#include <amgcl/value_type/static_matrix.hpp>
 
 namespace amgcl {
 namespace solver {
@@ -264,6 +265,19 @@ void sum_products(const InnerProduct &ip, T *v, int n) {
     sum_products(typename has_batched_sum<InnerProduct, T>::type(), ip, v, n);
 }
 
+// Scalars stored in an element of a vector.
+template <class V>
+struct flat_value {
+    typedef V type;
+    static const int width = 1;
+};
+
+template <class T, int N>
+struct flat_value< static_matrix<T, N, 1> > {
+    typedef T type;
+    static const int width = N;
+};
+
 // The vectors of the builtin backend are processed in blocks that fit into the
 // L1 cache, so that several operations share a single pass over the memory.
 template <class T, class V1, class V2>
@@ -273,8 +287,8 @@ struct use_blocks : std::integral_constant<bool,
 #else
     backend::is_builtin_vector<V1>::value && backend::is_builtin_vector<V2>::value &&
     (std::is_same<T, float>::value || std::is_same<T, double>::value) &&
-    std::is_same<T, typename backend::value_type<V1>::type>::value &&
-    std::is_same<T, typename backend::value_type<V2>::type>::value
+    std::is_same<typename backend::value_type<V1>::type, typename backend::value_type<V2>::type>::value &&
+    std::is_same<T, typename flat_value<typename backend::value_type<V1>::type>::type>::value
 #endif
     > {};
 
@@ -332,8 +346,9 @@ inline void block_sub(ptrdiff_t m, T *x, unsigned n, const T * const *v, const T
 // c[k] = (w, v[k]), c[n] = (w, w), where the products are local.
 template <class T, class Vec, class Basis>
 void block_step(std::true_type, Vec &w, unsigned n, const Basis &v, const T *h, T *c) {
+    const ptrdiff_t width = flat_value<typename backend::value_type<Vec>::type>::width;
     const ptrdiff_t size  = static_cast<ptrdiff_t>(w.size());
-    const ptrdiff_t block = 1024;
+    const ptrdiff_t block = std::max<ptrdiff_t>(1, 1024 / width);
     const ptrdiff_t nb    = (size + block - 1) / block;
 
     int nt = 1;
@@ -356,10 +371,10 @@ void block_step(std::true_type, Vec &w, unsigned n, const Basis &v, const T *h, 
 #pragma omp for schedule(static)
         for(ptrdiff_t b = 0; b < nb; ++b) {
             const ptrdiff_t beg = b * block;
-            const ptrdiff_t m   = (std::min)(block, size - beg);
+            const ptrdiff_t m   = (std::min)(block, size - beg) * width;
 
-            T *x = &w[beg];
-            for(unsigned k = 0; k < n; ++k) p[k] = &(*v[k])[beg];
+            T *x = reinterpret_cast<T*>(&w[beg]);
+            for(unsigned k = 0; k < n; ++k) p[k] = reinterpret_cast<const T*>(&(*v[k])[beg]);
             p[n] = x;
 
             if (h) block_sub(m, x, n, p.data(), h);
@@ -403,6 +418,12 @@ template <class InnerProduct, class T, class Vec, class Basis>
 void ortho_step(std::false_type, const InnerProduct &ip, Vec &w, unsigned n, const Basis &v, const T *h, T *c) {
     if (h) block_step(std::false_type(), w, n, v, h, static_cast<T*>(0));
     if (c) project(std::false_type(), ip, w, n, v, c, true);
+}
+
+template <class T, class Vec, class Basis>
+void ortho_step(std::false_type, const default_inner_product&, Vec &w, unsigned n, const Basis &v, const T *h, T *c) {
+    typedef typename std::decay<decltype(*v[0])>::type Column;
+    block_step(std::integral_constant<bool, use_blocks<T, Vec, Column>::value>(), w, n, v, h, c);
 }
 
 /// Modified Gram-Schmidt process.

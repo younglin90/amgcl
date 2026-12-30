@@ -293,7 +293,9 @@ GMRES
          Orthogonalize the basis with the classical Gram-Schmidt process with
          reorthogonalization instead of the modified one. Needs at most
          two global reductions per iteration for any size of the basis, but up to
-         twice the number of vector operations. Enabled by default in the
+         twice the number of vector operations. These take fewer passes over
+         the memory with the builtin backend, so the process may also be faster
+         for the systems with block values. Enabled by default in the
          distributed solvers.
 
       .. cpp:member:: bool ns_search = false
@@ -380,7 +382,9 @@ GMRES
          Orthogonalize the basis with the classical Gram-Schmidt process with
          reorthogonalization instead of the modified one. Needs at most
          two global reductions per iteration for any size of the basis, but up to
-         twice the number of vector operations. Enabled by default in the
+         twice the number of vector operations. These take fewer passes over
+         the memory with the builtin backend, so the process may also be faster
+         for the systems with block values. Enabled by default in the
          distributed solvers.
 
       .. cpp:member:: bool verbose = false
@@ -441,7 +445,9 @@ Flexible GMRES (FGMRES)
          Orthogonalize the basis with the classical Gram-Schmidt process with
          reorthogonalization instead of the modified one. Needs at most
          two global reductions per iteration for any size of the basis, but up to
-         twice the number of vector operations. Enabled by default in the
+         twice the number of vector operations. These take fewer passes over
+         the memory with the builtin backend, so the process may also be faster
+         for the systems with block values. Enabled by default in the
          distributed solvers.
 
       .. cpp:member:: bool ns_search = false
