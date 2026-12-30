@@ -136,6 +136,12 @@ int test_patterns(const amgcl::mpi::communicator &comm, const std::string &coars
     b.rebuild(s2.matrix(comm));
     check(b, c, "restored pattern");
 
+    // The positions of the terms are saved again.
+    b.rebuild(s1.matrix(comm));
+    b.rebuild(s3.matrix(comm));
+    b.rebuild(s2.matrix(comm));
+    check(b, c, "several rebuilds after that");
+
     return failed;
 }
 
