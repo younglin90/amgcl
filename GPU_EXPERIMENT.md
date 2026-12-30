@@ -49,7 +49,14 @@ FGMRES and LGMRES), and by IDR(s).
 tests/test_gpu_async.cpp is built with and without the macros, and prints the
 number of kernels, synchronizations, allocations and transfers per solution
 (see tests/gpu_counters.hpp). The counters do not see the calls made inside of
-cuSPARSE.
+cuSPARSE. For a 16^3 Poisson problem with smoothed aggregation and SPAI0, two
+levels, on the simulated GPU, without and with the three macros:
+
+| Solver | Iterations | Kernels | Synchronizations | Allocations |
+|---|---:|---:|---:|---:|
+| CG | 13 | 185 -> 185 | 265 -> 108 | 41 -> 0 |
+| BiCGStab | 8 | 206 -> 163 | 299 -> 96 | 47 -> 0 |
+| GMRES, cgs2 | 13 | 624 -> 205 | 710 -> 110 | 211 -> 0 |
 
 ## Sliced ELLPACK format
 
@@ -129,6 +136,9 @@ typedef amgcl::backend::cuda<double, amgcl::solver::device_dense<double>> Backen
 
 Works with nonsymmetric matrices, blocks, HIP, and device_setup. The memory is
 quadratic in the number of coarse unknowns, so coarse_enough is 512 by default.
+This may add a level to the hierarchy, and with it iterations. On a 24^3 grid,
+examples/gpu_options takes 8 instead of 7 of these for diffusion, and 16 instead
+of 11 for convection with the cell Peclet number 10.
 
 ## Rebuild with cuSPARSE ILU(0)
 
