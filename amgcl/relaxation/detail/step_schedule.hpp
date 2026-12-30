@@ -123,8 +123,9 @@ class step_schedule {
         double cost() const { return slowest + sync_cost(nt) * size(); }
 
     private:
-        static const int none   = -1;
-        static const int shared = -2;
+        // Owners of the rows that do not belong to a thread. Not static members,
+        // because these would need a definition outside of the class in C++11.
+        enum { none = -1, shared = -2 };
 
         const int       nt;
         const ptrdiff_t n;
