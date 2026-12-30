@@ -35,12 +35,20 @@ THE SOFTWARE.
 #include <limits>
 #include <memory>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include <amgcl/backend/interface.hpp>
 #include <amgcl/coarsening/detail/lines.hpp>
 #include <amgcl/relaxation/spai0.hpp>
 #include <amgcl/util.hpp>
+
+// The clause is a part of OpenMP 4.
+#if defined(_OPENMP) && _OPENMP >= 201307
+#  define AMGCL_LINE_SIMD _Pragma("omp simd")
+#else
+#  define AMGCL_LINE_SIMD
+#endif
 
 namespace amgcl {
 namespace relaxation {
@@ -331,15 +339,26 @@ struct line {
             return k < 0 ? math::zero<value_type>() : static_cast<value_type>(A.val[k]);
         }
 
+        // The precision of the coefficients is enough for the solution. The vector
+        // elements are kept when those hold several right-hand sides.
+        template <class Vector>
+        struct element {
+            typedef typename std::decay<decltype(std::declval<Vector>()[0])>::type type;
+            typedef typename std::conditional<
+                std::is_arithmetic<type>::value, rhs_type, type
+                >::type buffer;
+        };
+
         // x += T^-1 r
         template <class VectorRHS, class VectorX>
         void solve(const VectorRHS &r, VectorX &x) const {
+            typedef typename element<VectorRHS>::buffer buffer_type;
             const ptrdiff_t ng = groups.size();
             if (!ng) return;
 
 #pragma omp parallel
             {
-                std::vector<rhs_type> buf;
+                std::vector<buffer_type> buf;
 
 #pragma omp for schedule(static)
                 for(ptrdiff_t g = 0; g < ng; ++g) {
@@ -350,8 +369,8 @@ struct line {
             }
         }
 
-        template <class VectorRHS, class VectorX>
-        void solve(const group &G, const VectorRHS &r, VectorX &x, rhs_type *y) const {
+        template <class VectorRHS, class VectorX, class T>
+        void solve(const group &G, const VectorRHS &r, VectorX &x, T *y) const {
             const step *c = &coef[G.start];
             const int  *p = &idx[G.start * width];
 
@@ -360,17 +379,17 @@ struct line {
             for(int k = 0; k < G.steps; ++k) {
                 while(G.size[m-1] <= k) --m;
 
-                rhs_type f[width];
-                for(int j = m; j < width; ++j) f[j] = math::zero<rhs_type>();
+                T f[width];
+                for(int j = m; j < width; ++j) f[j] = math::zero<T>();
                 gather(r, p + k * width, f, m);
 
-                rhs_type *yk = y + k * width;
+                T *yk = y + k * width;
                 if (k) {
-                    const rhs_type *yp = yk - width;
-#pragma omp simd
+                    const T *yp = yk - width;
+AMGCL_LINE_SIMD
                     for(int j = 0; j < width; ++j) yk[j] = c[k].d[j] * f[j] - c[k].l[j] * yp[j];
                 } else {
-#pragma omp simd
+AMGCL_LINE_SIMD
                     for(int j = 0; j < width; ++j) yk[j] = c[k].d[j] * f[j];
                 }
             }
@@ -378,10 +397,10 @@ struct line {
             for(int k = G.steps - 1; k >= 0; --k) {
                 while(m < width && G.size[m] > k) ++m;
 
-                rhs_type *yk = y + k * width;
+                T *yk = y + k * width;
                 if (k + 1 < G.steps) {
-                    const rhs_type *yn = yk + width;
-#pragma omp simd
+                    const T *yn = yk + width;
+AMGCL_LINE_SIMD
                     for(int j = 0; j < width; ++j) yk[j] -= c[k].u[j] * yn[j];
                 }
 
@@ -390,8 +409,8 @@ struct line {
             }
         }
 
-        template <class Vector>
-        static void gather(const Vector &r, const int *i, rhs_type *f, int m) {
+        template <class Vector, class T>
+        static void gather(const Vector &r, const int *i, T *f, int m) {
             if (m == width) {
                 for(int j = 0; j < width; ++j) f[j] = r[i[j]];
             } else {
@@ -416,5 +435,7 @@ struct relaxation_is_supported<
 
 } // namespace backend
 } // namespace amgcl
+
+#undef AMGCL_LINE_SIMD
 
 #endif
