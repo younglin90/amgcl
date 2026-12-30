@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <complex>
 #include <limits>
 #include <random>
@@ -394,6 +395,47 @@ void test_diagonals(ptrdiff_t n) {
         }
         BOOST_CHECK_EQUAL(different, 0u);
     }
+}
+
+template <class V, class S>
+void test_update() {
+    typedef backend::sell<V, S> matrix;
+
+    for(auto p : {regular, uneven, dense_row, sparse_rows, empty, diagonals}) {
+        auto A = random_matrix<V>(333, 333, p);
+        matrix B(A);
+
+        for(size_t j = 0; j < A.nnz; ++j) fill(A.val[j]);
+        BOOST_REQUIRE(B.update(A));
+
+        const matrix C(A);
+        BOOST_REQUIRE_EQUAL(B.bytes(), C.bytes());
+        BOOST_CHECK(std::memcmp(B.val.data(), C.val.data(), C.val.bytes()) == 0);
+        BOOST_CHECK(std::memcmp(B.col.data(), C.col.data(), C.col.bytes()) == 0);
+
+        if (p == empty) continue;
+
+        // One of the columns is not the same.
+        const ptrdiff_t j = A.nnz / 3, c = A.col[j];
+        A.col[j] = c ? c - 1 : 1;
+        BOOST_CHECK(!B.update(A));
+        A.col[j] = c;
+        BOOST_CHECK(B.update(A));
+
+        // One more nonzero or one less.
+        BOOST_CHECK(!B.update(random_matrix<V>(333, 333, empty)));
+        BOOST_CHECK(!matrix(random_matrix<V>(333, 333, empty)).update(A));
+        BOOST_CHECK(!B.update(random_matrix<V>(332, 333, p)));
+    }
+}
+
+BOOST_AUTO_TEST_CASE(update_in_place)
+{
+    test_update<double, double>();
+    test_update<float,  float>();
+    test_update<float,  backend::bfloat16>();
+    test_update< amgcl::static_matrix<double, 3, 3>, double>();
+    test_update< amgcl::static_matrix<float,  4, 4>, backend::bfloat16>();
 }
 
 BOOST_AUTO_TEST_CASE(diagonal_chunks)

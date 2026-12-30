@@ -237,6 +237,26 @@ struct sell {
         }
     }
 
+    /// Replaces the values with those of a matrix with the same sparsity pattern.
+    /**
+     * The nonzeros should also go in the same order. Returns false when that is
+     * not so, and the values are not usable then. This is several times
+     * cheaper than a new copy.
+     */
+    template <class Matrix>
+    bool update(const Matrix &A) {
+        if (backend::rows(A) != nrows || backend::cols(A) != ncols) return false;
+
+        const ptrdiff_t n = static_cast<ptrdiff_t>(nchunks);
+        int mismatch = 0;
+
+#pragma omp parallel for schedule(static) reduction(+:mismatch)
+        for(ptrdiff_t c = 0; c < n; ++c)
+            if (!mismatch && !update_chunk(A, c)) mismatch = 1;
+
+        return mismatch == 0;
+    }
+
     /// The end of the range of rows in the given chunk.
     ptrdiff_t row_end(ptrdiff_t c) const {
         return std::min<ptrdiff_t>((c + 1) * chunk, nrows);
@@ -454,6 +474,58 @@ struct sell {
             return sum;
         }
 
+        // The padding is already there.
+        template <class Matrix>
+        bool update_chunk(const Matrix &A, ptrdiff_t c) {
+            const detail::sell_chunk &h = chunks.data()[c];
+
+            const uint16_t *pc = col.data() + h.col;
+            storage_type   *pv = val.data() + h.val;
+
+            const ptrdiff_t step = chunk * dim * dim, width = h.width;
+
+            for(ptrdiff_t i = c * chunk, e = row_end(c), r = 0; i < e; ++i, ++r) {
+                const ptrdiff_t w = len.data()[i];
+                ptrdiff_t j = 0; // the number of nonzeros
+                auto a = backend::row_begin(A, i);
+
+                switch (h.layout) {
+                    case detail::sell_by_rows:
+                        for(; a && j < w; ++a, ++j, pc += 2, pv += dim * dim) {
+                            if (detail::sell_int32(pc) != static_cast<int32_t>(a.col())) return false;
+                            storage::store(a.value(), pv, 1);
+                        }
+                        break;
+                    case detail::sell_diagonal:
+                        {
+                            const uint16_t *mask = pc + 2 * width;
+                            for(ptrdiff_t d = 0; a && j < w; ++a, ++j, ++d) {
+                                while(!(mask[d] >> r & 1)) ++d;
+                                if (detail::sell_int32(pc + 2 * d) + r != static_cast<ptrdiff_t>(a.col())) return false;
+                                storage::store(a.value(), pv + d * step + r, chunk);
+                            }
+                        }
+                        break;
+                    case detail::sell_long:
+                        for(; a && j < w; ++a, ++j) {
+                            if (detail::sell_int32(pc + 2 * (j * chunk + r)) != static_cast<int32_t>(a.col())) return false;
+                            storage::store(a.value(), pv + j * step + r, chunk);
+                        }
+                        break;
+                    default:
+                        for(; a && j < w; ++a, ++j) {
+                            if (first(pc, j, false) + static_cast<int32_t>(pc[2 * width + j * chunk + r]) != static_cast<int32_t>(a.col()))
+                                return false;
+                            storage::store(a.value(), pv + j * step + r, chunk);
+                        }
+                }
+
+                if (a || j != w) return false;
+            }
+
+            return true;
+        }
+
         template <class Matrix>
         void fill_chunk(const Matrix &A, ptrdiff_t c, std::vector<col_type> &diag) {
             const detail::sell_chunk &h = chunks.data()[c];
@@ -531,6 +603,12 @@ struct sell {
                 }
             }
         }
+};
+
+template <typename V, typename S>
+struct update_values_impl< sell<V, S> > {
+    template <class Matrix>
+    static bool apply(sell<V, S> &A, const Matrix &B) { return A.update(B); }
 };
 
 template <typename V, typename S>
