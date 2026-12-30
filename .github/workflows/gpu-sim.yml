@@ -93,7 +93,7 @@ jobs:
             -DAMGCL_BUILD_TESTS=ON
 
       - name: Build
-        run: cmake --build build -j3 --target solver_cuda solver_cuda_device_setup schur_pressure_correction_cuda cpr_drs_cuda test_solver_cuda test_device_setup_cuda test_cuda_batch test_cuda_polynomial test_cuda_coarse test_small_cg test_grid_cg test_cuda_ilu_device test_gpu_sync_cuda test_gpu_async_cuda test_device_sell_cuda test_multicolor_cuda test_device_dense_cuda test_cuda_rebuild
+        run: cmake --build build -j3 --target solver_cuda solver_cuda_device_setup schur_pressure_correction_cuda cpr_drs_cuda test_solver_cuda test_device_setup_cuda test_cuda_batch test_cuda_polynomial test_cuda_coarse test_small_cg test_grid_cg test_cuda_ilu_device test_gpu_sync_cuda test_gpu_async_cuda test_device_sell_cuda test_multicolor_cuda test_device_dense_cuda test_cuda_rebuild gpu_options gpu_options_async
 
       - name: Solver example (built-in Poisson problem)
         working-directory: build
@@ -127,6 +127,14 @@ jobs:
       - name: Reused analysis of ILU(0)
         working-directory: build
         run: vgpu run ./tests/test_cuda_rebuild --log_level=message
+
+      # The times printed here are those of the simulator
+      - name: All of the GPU options
+        working-directory: build
+        run: |
+          vgpu run ./examples/gpu_options 24 0 1
+          vgpu run ./examples/gpu_options_async 24 0 1
+          vgpu run ./examples/gpu_options_async 24 10 1
 
       # The log has the numbers of kernels, synchronizations and transfers
       - name: Asynchronous kernels

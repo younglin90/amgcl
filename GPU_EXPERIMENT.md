@@ -1,5 +1,7 @@
 # Experimental GPU paths
 
+See examples/gpu_options.md for the commands that measure these on a real GPU.
+
 These paths are opt-in. Define AMGCL_GPU_CACHE_DESCRIPTORS for dense
 descriptor reuse and AMGCL_GPU_FUSED_OPS for the Thrust kernels. The
 test_cuda_batch CMake target enables both. Keep the flags consistent
