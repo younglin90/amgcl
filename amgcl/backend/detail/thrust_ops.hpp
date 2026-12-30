@@ -45,8 +45,8 @@ THE SOFTWARE.
 #include <amgcl/backend/builtin.hpp>
 #include <amgcl/backend/detail/mixing.hpp>
 #include <amgcl/backend/detail/thrust_exec.hpp>
-#include <amgcl/backend/detail/two_sets.hpp>
 #include <amgcl/backend/detail/update.hpp>
+#include <amgcl/detail/split_unknowns.hpp>
 #include <amgcl/value_type/static_matrix.hpp>
 #include <amgcl/util.hpp>
 
@@ -425,7 +425,7 @@ inline std::vector<ptrdiff_t> expand_index(const std::vector<ptrdiff_t> &I, int 
     return J;
 }
 
-// The negative numbers are the inverted positions in p, see two_sets_index().
+// The bits of the positions in p are inverted, so these are the negative ones.
 template <typename I, typename X, typename Y>
 struct split_kernel {
     const I *idx;
@@ -452,16 +452,21 @@ struct merge_kernel {
 };
 
 /// Splits a vector in a single kernel, and puts the parts together in another one.
+/** See amgcl/detail/split_unknowns.hpp */
 template <class Backend>
-class two_sets<Backend, typename std::enable_if<scalar_vectors<Backend>::value>::type> {
+class split_on_device {
     public:
         typedef typename math::scalar_of<typename Backend::value_type>::type scalar_type;
         typedef typename Backend::col_type index;
 
-        two_sets(const std::vector<char> &mask, size_t n, const typename Backend::params&) {
+        split_on_device(const std::vector<char> &pmask, size_t n, const typename Backend::params&) {
             check_index_range<index, index>(n, n);
-            const std::vector<index> i = two_sets_index<index>(mask, n);
-            idx = thrust::device_vector<index>(i.begin(), i.end());
+
+            std::vector<index> t(n);
+            index u = 0, p = 0;
+            for(size_t i = 0; i < n; ++i) t[i] = pmask[i] ? static_cast<index>(~p++) : u++;
+
+            idx = thrust::device_vector<index>(t.begin(), t.end());
         }
 
         template <typename X, typename Y>
@@ -472,6 +477,7 @@ class two_sets<Backend, typename std::enable_if<scalar_vectors<Backend>::value>:
             run(k);
         }
 
+        /// x = [u, alpha p]
         template <typename Y, typename X>
         void merge(const thrust::device_vector<Y> &u, scalar_type alpha,
                 const thrust::device_vector<Y> &p, thrust::device_vector<X> &x) const
@@ -588,6 +594,16 @@ struct reinterpret_as_rhs_impl<MatrixValue, thrust::device_vector<T>, IsConst> {
 };
 
 } // namespace backend
+namespace detail {
+
+template <class Backend>
+struct split_unknowns<Backend,
+    typename std::enable_if<backend::detail::scalar_vectors<Backend>::value>::type>
+{
+    typedef backend::detail::split_on_device<Backend> type;
+};
+
+} // namespace detail
 } // namespace amgcl
 
 #endif

@@ -48,10 +48,10 @@ THE SOFTWARE.
 
 #include <amgcl/backend/builtin.hpp>
 #include <amgcl/backend/detail/mixing.hpp>
-#include <amgcl/backend/detail/two_sets.hpp>
 #include <amgcl/solver/detail/uses_initial_guess.hpp>
 #include <amgcl/backend/detail/update.hpp>
 #include <amgcl/detail/rebuild.hpp>
+#include <amgcl/detail/split_unknowns.hpp>
 #include <amgcl/util.hpp>
 #include <amgcl/io/mm.hpp>
 
@@ -228,7 +228,7 @@ class schur_pressure_correction {
         void apply(const Vec1 &rhs, Vec2 &&x) const {
             const auto one = math::identity<scalar_type>();
 
-            sets->split(rhs, *rhs_u, *rhs_p);
+            xup->split(rhs, *rhs_u, *rhs_p);
 
             if (prm.type == 1) {
                 // Kuu u = rhs_u
@@ -265,12 +265,9 @@ class schur_pressure_correction {
                 // -S p = fp
                 clear<PSolver>(*p);
                 report("P", (*P)(*this, *rhs_p, *p));
-
-                sets->merge(*u, -one, *p, x);
-                return;
             }
 
-            sets->merge(*u, one, *p, x);
+            xup->merge(*u, prm.type == 3 ? -one : one, *p, x);
         }
 
         template <class Alpha, class Vec1, class Beta, class Vec2>
@@ -376,7 +373,7 @@ class schur_pressure_correction {
             b += backend::bytes(*K);
             b += backend::bytes(*Kup);
             b += backend::bytes(*Kpu);
-            b += sets->bytes();
+            b += xup->bytes();
             b += backend::bytes(*rhs_u);
             b += backend::bytes(*rhs_p);
             b += backend::bytes(*u);
@@ -396,8 +393,10 @@ class schur_pressure_correction {
         size_t n, np, nu;
         std::uint64_t pattern;
 
+        typedef typename detail::split_unknowns<backend_type>::type splitter;
+        std::shared_ptr<splitter> xup;
+
         std::shared_ptr<matrix> K, Lm, Kup, Kpu;
-        std::shared_ptr< backend::detail::two_sets<backend_type> > sets;
         std::shared_ptr<vector> rhs_u, rhs_p, u, p, tmp;
         std::shared_ptr<typename backend_type::matrix_diagonal> M;
         std::shared_ptr<typename backend_type::matrix_diagonal> Ld;
@@ -436,7 +435,7 @@ class schur_pressure_correction {
 
             tmp = backend_type::create_vector(nu, bprm);
 
-            sets = std::make_shared< backend::detail::two_sets<backend_type> >(prm.pmask, n, bprm);
+            xup = std::make_shared<splitter>(prm.pmask, n, bprm);
         }
 
         // Numbers of the unknowns in the corresponding (flow or pressure) block.
