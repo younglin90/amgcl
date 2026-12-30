@@ -36,6 +36,7 @@ THE SOFTWARE.
 #include <vector>
 
 #include <amgcl/backend/builtin.hpp>
+#include <amgcl/backend/detail/thrust_exec.hpp>
 #include <amgcl/backend/detail/thrust_ops.hpp>
 #ifdef AMGCL_GPU_FUSED_OPS
 #include <amgcl/backend/detail/thrust_fused.hpp>
@@ -795,7 +796,7 @@ struct residual_impl<
     static void apply(const vector &rhs, const matrix &A, const vector &x,
             vector &r)
     {
-        thrust::copy(rhs.begin(), rhs.end(), r.begin());
+        thrust::copy(detail::kernel_policy(), rhs.begin(), rhs.end(), r.begin());
         A.spmv(-1, x, 1, r);
     }
 };
@@ -836,7 +837,7 @@ struct clear_impl< thrust::device_vector<V> >
 
     static void apply(vector &x)
     {
-        thrust::fill(x.begin(), x.end(), V());
+        thrust::fill(detail::kernel_policy(), x.begin(), x.end(), V());
     }
 };
 
@@ -863,7 +864,7 @@ struct copy_impl<thrust::device_vector<T1>, thrust::device_vector<T2> >
 {
     static void apply(const thrust::device_vector<T1> &x, thrust::device_vector<T2> &y)
     {
-        thrust::copy(x.begin(), x.end(), y.begin());
+        thrust::copy(detail::kernel_policy(), x.begin(), x.end(), y.begin());
     }
 };
 
@@ -877,7 +878,7 @@ struct inner_product_impl<
 
     static V get(const vector &x, const vector &y)
     {
-        return thrust::inner_product(x.begin(), x.end(), y.begin(), V());
+        return thrust::inner_product(detail::reduction_policy(), x.begin(), x.end(), y.begin(), V());
     }
 };
 
@@ -905,7 +906,7 @@ struct axpby_impl<
 
     static void apply(A a, const thrust::device_vector<V1> &x, B b, thrust::device_vector<V2> &y)
     {
-        thrust::for_each(
+        thrust::for_each(detail::kernel_policy(),
                 thrust::make_zip_iterator(
                     thrust::make_tuple(
                         x.begin(), y.begin()
@@ -952,7 +953,7 @@ struct axpbypcz_impl<
             C c,       thrust::device_vector<V3> &z
             )
     {
-        thrust::for_each(
+        thrust::for_each(detail::kernel_policy(),
                 thrust::make_zip_iterator(
                     thrust::make_tuple(
                         x.begin(), y.begin(), z.begin()
@@ -992,7 +993,7 @@ struct vmul_impl<
 
     static void apply(A a, const thrust::device_vector<V1> &x, const thrust::device_vector<V2> &y, B b, thrust::device_vector<V3> &z)
     {
-        thrust::for_each(
+        thrust::for_each(detail::kernel_policy(),
                 thrust::make_zip_iterator(
                     thrust::make_tuple(
                         x.begin(), y.begin(), z.begin()

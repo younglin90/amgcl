@@ -435,19 +435,51 @@ struct relaxation_is_supported : std::true_type {};
 template <class Backend, template <class> class Coarsening, class Enable = void>
 struct coarsening_is_supported : std::true_type {};
 
+/// Implementation of lin_comb() for the vectors of the given types.
+/** May be specialized by a backend that is able to update y in fewer passes. */
+template <class Column, class Vec, class Enable = void>
+struct lin_comb_impl {
+    template <class Coefs, class Vecs, class Coef>
+    static void apply(size_t n, const Coefs &c, const Vecs &v, const Coef &alpha, Vec &y) {
+        axpby(c[0], *v[0], alpha, y);
+        size_t i = 1;
+        for(; i + 1 < n; i += 2)
+            axpbypcz(c[i], *v[i], c[i+1], *v[i+1], math::identity<Coef>(), y);
+
+        for(; i < n; ++i)
+            axpby(c[i], *v[i], math::identity<Coef>(), y);
+    }
+};
+
 /// Linear combination of vectors
 /**
  * \f[ y = \sum_j c_j v_j + alpha * y \f]
  */
 template <class Coefs, class Vecs, class Coef, class Vec>
 void lin_comb(size_t n, const Coefs &c, const Vecs &v, const Coef &alpha, Vec &y) {
-    axpby(c[0], *v[0], alpha, y);
-    size_t i = 1;
-    for(; i + 1 < n; i += 2)
-        axpbypcz(c[i], *v[i], c[i+1], *v[i+1], math::identity<Coef>(), y);
+    typedef typename std::decay<decltype(*v[0])>::type Column;
+    lin_comb_impl<Column, Vec>::apply(n, c, v, alpha, y);
+}
 
-    for(; i < n; ++i)
-        axpby(c[i], *v[i], math::identity<Coef>(), y);
+/// Implementation of project() for the vectors of the given types.
+/** May be specialized by a backend that is able to find several products at once. */
+template <class Column, class Vec, class T, class Enable = void>
+struct project_impl {
+    template <class Vecs>
+    static void apply(const Vec &x, size_t n, const Vecs &v, T *c, bool norm) {
+        for(size_t k = 0; k < n; ++k) c[k] = inner_product(x, *v[k]);
+        if (norm) c[n] = inner_product(x, x);
+    }
+};
+
+/// Inner products of a vector with several others.
+/**
+ * c[k] = (x, *v[k]) for 0 <= k < n, and also c[n] = (x, x) when norm is set.
+ */
+template <class Vec, class Vecs, class T>
+void project(const Vec &x, size_t n, const Vecs &v, T *c, bool norm = false) {
+    typedef typename std::decay<decltype(*v[0])>::type Column;
+    project_impl<Column, Vec, T>::apply(x, n, v, c, norm);
 }
 
 /// Raw pointer to the device memory held by a vector.

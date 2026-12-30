@@ -214,8 +214,7 @@ void inner_products(const InnerProduct &ip, T *v,
 
 template <class InnerProduct, class T, class Vec, class Basis>
 void project(std::true_type, const InnerProduct &ip, const Vec &x, unsigned n, const Basis &v, T *c, bool norm) {
-    for(unsigned k = 0; k < n; ++k) c[k] = backend::inner_product(x, *v[k]);
-    if (norm) c[n] = backend::inner_product(x, x);
+    backend::project(x, n, v, c, norm);
     ip.sum(c, static_cast<int>(n + norm));
 }
 
@@ -223,6 +222,11 @@ template <class InnerProduct, class T, class Vec, class Basis>
 void project(std::false_type, const InnerProduct &ip, const Vec &x, unsigned n, const Basis &v, T *c, bool norm) {
     for(unsigned k = 0; k < n; ++k) c[k] = ip(x, *v[k]);
     if (norm) c[n] = ip(x, x);
+}
+
+template <class T, class Vec, class Basis>
+void project(std::false_type, const default_inner_product&, const Vec &x, unsigned n, const Basis &v, T *c, bool norm) {
+    backend::project(x, n, v, c, norm);
 }
 
 /// c[k] = (x, *v[k]), 0 <= k < n
@@ -384,10 +388,7 @@ void block_step(std::false_type, Vec &w, unsigned n, const Basis &v, const T *h,
         backend::lin_comb(n, a, v, one, w);
     }
 
-    if (c) {
-        for(unsigned k = 0; k < n; ++k) c[k] = backend::inner_product(w, *v[k]);
-        c[n] = backend::inner_product(w, w);
-    }
+    if (c) backend::project(w, n, v, c, true);
 }
 
 // Same as above, but the products are global.
