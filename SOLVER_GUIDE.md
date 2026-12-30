@@ -865,6 +865,7 @@ of `amgcl::amg` with the builtin backend.
 | `preconditioner::cptr` | CPR with two or more elliptic unknowns | [Case 7](#7-coupled-systems) |
 | `preconditioner::multilevel_ilu` | Matrices with zeros on the diagonal | [Case 7](#7-coupled-systems) |
 | `rebuild()` in `cpr`, `cpr_drs`, `cptr`, and `schur_pressure_correction` | New values in the same pattern. Set `allow_rebuild=true` for the nested AMG with MPI | [Case 6](#6-sequences-of-systems) |
+| `pressure_residual=true` in `cpr` and `cpr_drs` | Replaces the product with the system matrix by one with the pressure equations only. 4 to 16% less time per iteration with 3 or 4 unknowns in a cell, and more memory. Not available with MPI | [Case 7](#7-coupled-systems) |
 
 ### Solvers
 

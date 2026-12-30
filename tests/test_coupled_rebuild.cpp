@@ -146,7 +146,7 @@ void check_rebuild(const typename Precond::params &prm, const M1 &A, const M2 &B
 }
 
 template <class Precond, class B>
-void test_cpr(bool wells, bool exact) {
+void test_cpr(bool wells, bool exact, bool pressure_residual = false) {
     const ptrdiff_t m = 16;
     std::vector<ptrdiff_t> part = {0, m * m}, dom;
     crs_problem p1 = reservoir(m, part, wells, dom), p2 = reservoir(m, part, wells, dom, 0.7);
@@ -156,7 +156,34 @@ void test_cpr(bool wells, bool exact) {
     prm.block_size = 3;
     if (wells) prm.active_rows = 3 * m * m;
     setup(prm.pprecond);
+    prm.pressure_residual = pressure_residual;
     check_rebuild<Precond>(prm, as(A1, B()), as(A2, B()), as(A3, B()), p1.rows(), exact);
+}
+
+// The residual of the pressure equations is the same as the product of the
+// transfer operator with the full residual.
+template <class Precond, class B>
+void test_pressure_residual(bool wells) {
+    const ptrdiff_t m = 16;
+    std::vector<ptrdiff_t> part = {0, m * m}, dom;
+    crs_problem p1 = reservoir(m, part, wells, dom), p2 = reservoir(m, part, wells, dom, 0.7);
+    const strip A1 = p1.part(0, p1.rows()), A2 = p2.part(0, p2.rows());
+    const size_t n = p1.rows();
+
+    typename Precond::params prm;
+    prm.block_size = 3;
+    if (wells) prm.active_rows = 3 * m * m;
+    setup(prm.pprecond);
+    Precond P(as(A1, B()), prm);
+    prm.pressure_residual = true;
+    Precond Q(as(A1, B()), prm);
+    BOOST_CHECK_SMALL(difference(apply(Q, n), apply(P, n)), 1e-12);
+
+    for(bool transfer : {false, true}) {
+        P.partial_update(as(A2, B()), transfer);
+        Q.partial_update(as(A2, B()), transfer);
+        BOOST_CHECK_SMALL(difference(apply(Q, n), apply(P, n)), 1e-12);
+    }
 }
 
 template <class Schur>
@@ -188,6 +215,21 @@ BOOST_AUTO_TEST_CASE( cpr_preconditioners )
     test_cpr< cpr<plain_amg,    ilu0<Blocks>>, Blocks >(false, true);
     test_cpr< cpr_drs<ilu0<Scalar>, ilu0<Blocks>>, Blocks >(false, true);
     test_cpr< cpr_drs<plain_amg,    ilu0<Blocks>>, Blocks >(false, true);
+}
+
+BOOST_AUTO_TEST_CASE( cpr_pressure_residual )
+{
+    using namespace amgcl::preconditioner;
+    for(bool wells : {false, true}) {
+        test_pressure_residual< cpr<plain_amg, ilu0<Scalar>>, Scalar >(wells);
+        test_pressure_residual< cpr_drs<plain_amg, ilu0<Scalar>>, Scalar >(wells);
+        test_cpr< cpr<plain_amg, ilu0<Scalar>>, Scalar >(wells, true, true);
+        test_cpr< cpr_drs<plain_amg, ilu0<Scalar>>, Scalar >(wells, true, true);
+    }
+    test_pressure_residual< cpr<plain_amg, ilu0<Blocks>>, Blocks >(false);
+    test_pressure_residual< cpr_drs<plain_amg, ilu0<Blocks>>, Blocks >(false);
+    test_cpr< cpr<plain_amg, ilu0<Blocks>>, Blocks >(false, true, true);
+    test_cpr< cpr_drs<plain_amg, ilu0<Blocks>>, Blocks >(false, true, true);
 }
 
 BOOST_AUTO_TEST_CASE( cpr_updates_the_pressure_system )

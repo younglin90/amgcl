@@ -356,6 +356,14 @@ CPR
          pressure. May be used when a system matrix contains unstructured tail
          block (for example, the unknowns associated with wells).
 
+      .. cpp:member:: bool pressure_residual = false
+
+         Only compute the residual of the pressure equations after the first
+         stage. The rows of these equations are stored as a separate matrix,
+         which has ``block_size`` times fewer values than the system matrix,
+         and replaces the product with that one. The result only differs by the
+         rounding errors.
+
    .. cpp:function:: template <class Matrix> \
                      void rebuild(const Matrix &K, const backend_params &bprm = backend_params())
 
@@ -429,6 +437,14 @@ CPR (DRS)
          When non-zero, only unknowns below this number are considered to be
          pressure. May be used when a system matrix contains unstructured tail
          block (for example, the unknowns associated with wells).
+
+      .. cpp:member:: bool pressure_residual = false
+
+         Only compute the residual of the pressure equations after the first
+         stage. The rows of these equations are stored as a separate matrix,
+         which has ``block_size`` times fewer values than the system matrix,
+         and replaces the product with that one. The result only differs by the
+         rounding errors.
 
       .. cpp:member:: double eps_dd = 0.2
 
