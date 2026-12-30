@@ -113,6 +113,21 @@ aggregation, single precision hierarchy, CG for Pe=0 and BiCGStab otherwise):
 Dependent steps per application on the finest level: 284 with the levels, 9
 kernel pairs with four Jacobi iterations, 11 kernels with the six colors.
 
+## Coarse level on the device
+
+The default direct solver of the CUDA and HIP backends copies the coarsest
+right-hand side to the host and the solution back on every visit, and the host
+has to wait for the first of the two copies. amgcl::solver::device_dense
+(amgcl/solver/device_dense.hpp) multiplies by the explicit inverse instead, so
+that a cycle has no transfers at all:
+
+```cpp
+typedef amgcl::backend::cuda<double, amgcl::solver::device_dense<double>> Backend;
+```
+
+Works with nonsymmetric matrices, blocks, HIP, and device_setup. The memory is
+quadratic in the number of coarse unknowns, so coarse_enough is 512 by default.
+
 ## CUDA MPI halo regression
 
 With CUDA and MPI enabled, configure with `-DAMGCL_TEST_MPI_CUDA=ON`
