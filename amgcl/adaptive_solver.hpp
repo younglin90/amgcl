@@ -46,7 +46,9 @@ THE SOFTWARE.
 #include <utility>
 
 #include <amgcl/backend/builtin.hpp>
+#include <amgcl/backend/detail/setup.hpp>
 #include <amgcl/detail/rebuild.hpp>
+#include <amgcl/initial_guess.hpp>
 #include <amgcl/setup_schedule.hpp>
 #include <amgcl/util.hpp>
 
@@ -110,7 +112,10 @@ struct limited_preconditioner {
 };
 
 /// Common part of the adaptive solvers.
-/** System knows how to create the solver and how to get the matrix for it. */
+/**
+ * System knows how to create the solver and how to get the matrix for it. It
+ * may keep the matrices in order to use the memory again.
+ */
 template <class Solver, class System>
 class adaptive_solver_base : public non_copyable {
     public:
@@ -119,6 +124,20 @@ class adaptive_solver_base : public non_copyable {
         typedef typename Solver::scalar_type    scalar_type;
 
         typedef typename std::decay<decltype(std::declval<const Solver&>().precond())>::type Precond;
+
+        typedef initial_guess<backend_type, typename System::inner_product> guess_type;
+
+        /// Parameters of amgcl::initial_guess.
+        struct guess_params : guess_type::params {
+            // Is not used by default.
+            guess_params() { this->M = 0; }
+
+#ifndef AMGCL_NO_BOOST
+            guess_params(const boost::property_tree::ptree &p) : guess_type::params(p) {
+                this->M = p.get("M", 0u);
+            }
+#endif
+        };
 
         struct params {
             /// Parameters of the solver.
@@ -147,6 +166,13 @@ class adaptive_solver_base : public non_copyable {
              */
             double patience;
 
+            /// Initial approximation from the previous solutions, see amgcl::initial_guess.
+            /**
+             * guess.M is the number of the solutions to keep. With the default
+             * value of zero the solution starts from the given x.
+             */
+            guess_params guess;
+
             params() : setup_cost(0), rebuild_cost(0), patience(2) {}
 
 #ifndef AMGCL_NO_BOOST
@@ -155,9 +181,10 @@ class adaptive_solver_base : public non_copyable {
                   AMGCL_PARAMS_IMPORT_CHILD(p, schedule),
                   AMGCL_PARAMS_IMPORT_VALUE(p, setup_cost),
                   AMGCL_PARAMS_IMPORT_VALUE(p, rebuild_cost),
-                  AMGCL_PARAMS_IMPORT_VALUE(p, patience)
+                  AMGCL_PARAMS_IMPORT_VALUE(p, patience),
+                  AMGCL_PARAMS_IMPORT_CHILD(p, guess)
             {
-                check_params(p, {"solver", "schedule", "setup_cost", "rebuild_cost", "patience"});
+                check_params(p, {"solver", "schedule", "setup_cost", "rebuild_cost", "patience", "guess"});
             }
 
             void get(boost::property_tree::ptree &p, const std::string &path = "") const {
@@ -166,6 +193,7 @@ class adaptive_solver_base : public non_copyable {
                 AMGCL_PARAMS_EXPORT_VALUE(p, path, setup_cost);
                 AMGCL_PARAMS_EXPORT_VALUE(p, path, rebuild_cost);
                 AMGCL_PARAMS_EXPORT_VALUE(p, path, patience);
+                AMGCL_PARAMS_EXPORT_CHILD(p, path, guess);
             }
 #endif
         } prm;
@@ -176,8 +204,9 @@ class adaptive_solver_base : public non_copyable {
             bool   repeated;           ///< The old preconditioner has failed, and a complete setup was made during the solution.
             double setup;              ///< Time of the setup or of the rebuild (seconds).
             double solve;              ///< Time of the solution (seconds).
+            unsigned guess;            ///< Number of the previous solutions the initial approximation is made of.
 
-            report() : action(setup_action::reuse), repeated(false), setup(0), solve(0) {}
+            report() : action(setup_action::reuse), repeated(false), setup(0), solve(0), guess(0) {}
         };
 
         /// Solves the system with the matrix A.
@@ -187,26 +216,22 @@ class adaptive_solver_base : public non_copyable {
          */
         template <class Matrix, class Vec1, class Vec2>
         std::tuple<size_t, scalar_type> operator()(const Matrix &A, const Vec1 &rhs, Vec2 &&x) {
-            auto K = sys.matrix(A);
+            source<Matrix> K(sys, A);
 
             // The preconditioner is of no use for a system of another size.
-            if (S && sys.any(sys.rows(*K) != n)) {
+            if (S && sys.any(sys.rows(A) != n)) {
                 S.reset();
                 x0.reset();
                 r.reset();
+                guess.reset();
             }
-            n = sys.rows(*K);
+            n = sys.rows(A);
 
             if (!S) plan.reset();
 
             info = report();
             info.action = plan.next();
             const bool may_fail = info.action != setup_action::setup;
-
-            if (may_fail) {
-                if (!x0) x0 = backend_type::create_vector(n, bprm);
-                backend::copy(x, *x0);
-            }
 
             renew(K);
 
@@ -217,6 +242,11 @@ class adaptive_solver_base : public non_copyable {
             // A preconditioner that was not built for this matrix may fail.
             if (may_fail && info.action != setup_action::setup) {
                 auto M = sys.backend_matrix(*S, K, info.action == setup_action::reuse, bprm);
+                start(*M, rhs, x);
+
+                if (!x0) x0 = backend_type::create_vector(n, bprm);
+                backend::copy(x, *x0);
+
                 limited_preconditioner<Precond> P(S->precond(), work_limit());
 
                 timer t;
@@ -256,6 +286,8 @@ class adaptive_solver_base : public non_copyable {
 
             if (!done) {
                 auto M = sys.backend_matrix(*S, K, false, bprm);
+                if (!info.repeated) start(*M, rhs, x);
+
                 limited_preconditioner<Precond> P(S->precond(), 0);
 
                 timer t;
@@ -277,12 +309,17 @@ class adaptive_solver_base : public non_copyable {
                 solved(result, c);
             }
 
+            if (guess) guess->update(x);
+
             return result;
         }
 
         /// Make a complete setup before the next solution.
         /** For example, when it is known that the problem has changed a lot. */
-        void reset() { plan.reset(); }
+        void reset() {
+            plan.reset();
+            guess.reset();
+        }
 
         /// What has been done for the last solution.
         const report& last() const { return info; }
@@ -300,6 +337,25 @@ class adaptive_solver_base : public non_copyable {
             if (p.S) return os << *p.S;
             return os << "adaptive_solver: there is no solver yet" << std::endl;
         }
+
+        // The matrix is only copied when the preconditioner needs that.
+        template <class Matrix>
+        struct source {
+            typedef decltype(std::declval<System&>().matrix(std::declval<const Matrix&>())) pointer;
+
+            System       &sys;
+            const Matrix &A;
+
+            source(System &sys, const Matrix &A) : sys(sys), A(A) {}
+
+            const pointer& get() {
+                if (!K) K = sys.matrix(A);
+                return K;
+            }
+
+            private:
+                pointer K;
+        };
 
     protected:
         adaptive_solver_base(const System &sys, const params &prm, const backend_params &bprm)
@@ -325,6 +381,7 @@ class adaptive_solver_base : public non_copyable {
 
         std::shared_ptr<Solver> S;
         std::shared_ptr<typename backend_type::vector> x0, r;
+        std::shared_ptr<guess_type> guess;
 
         // The last complete setup and the solution after it.
         struct reference {
@@ -334,6 +391,14 @@ class adaptive_solver_base : public non_copyable {
         } fresh;
 
         double last_setup_cost;
+
+        // Replaces x with the combination of the previous solutions.
+        template <class Matrix, class Vec1, class Vec2>
+        void start(const Matrix &A, const Vec1 &rhs, Vec2 &x) {
+            if (!prm.guess.M) return;
+            if (!guess) guess = std::make_shared<guess_type>(n, prm.guess, bprm, sys.dot());
+            info.guess = (*guess)(A, rhs, x);
+        }
 
         double cost(const std::tuple<size_t, scalar_type> &result, double seconds) const {
             return prm.setup_cost > 0 ? std::get<0>(result) : seconds;
@@ -359,17 +424,18 @@ class adaptive_solver_base : public non_copyable {
         }
 
         // Does what info.action says.
-        template <class Ptr>
-        void renew(const Ptr &K) {
+        template <class Source>
+        void renew(Source &K) {
             if (info.action == setup_action::reuse) return;
 
             timer t;
-            if (info.action == setup_action::rebuild && !sys.rebuild(*S, K, bprm))
+            if (info.action == setup_action::rebuild && !sys.rebuild(*S, K.get(), bprm))
                 info.action = setup_action::setup;
 
             if (info.action == setup_action::setup) {
                 S.reset(); // free the memory first
-                S = sys.create(K, prm.solver, bprm);
+                sys.release();
+                S = sys.create(K.get(), prm.solver, bprm);
             }
 
             const double s = sys.max(t.seconds());
@@ -406,16 +472,28 @@ struct adaptive_system {
         !backend::approximate_matrix<typename Precond::backend_type>::value
         > same_matrix;
 
+    typedef solver::detail::default_inner_product inner_product;
+
+    // The copy is made in the same place when it is not used by the solver.
+    // With the builtin backend, M may be the same matrix.
     template <class Matrix>
-    static std::shared_ptr<build_matrix> matrix(const Matrix &A) {
-        auto K = std::make_shared<build_matrix>(A);
+    std::shared_ptr<build_matrix> matrix(const Matrix &A) {
+        auto K = host.template get< backend::setup_ops<build_matrix> >(A, M);
         backend::sort_rows(*K);
         return K;
     }
 
-    static std::shared_ptr<build_matrix> matrix(std::shared_ptr<build_matrix> A) { return A; }
+    std::shared_ptr<build_matrix> matrix(std::shared_ptr<build_matrix> A) { return A; }
 
-    static size_t rows(const build_matrix &A) { return backend::rows(A); }
+    template <class Matrix>
+    static size_t rows(const Matrix &A) { return backend::rows(A); }
+
+    static size_t rows(const std::shared_ptr<build_matrix> &A) { return backend::rows(*A); }
+
+    static inner_product dot() { return inner_product(); }
+
+    // Free the memory that is not going to be used during a complete setup.
+    void release() { M.reset(); }
 
     static std::shared_ptr<Solver> create(const std::shared_ptr<build_matrix> &K,
             const typename Solver::params &prm, const backend_params &bprm)
@@ -429,10 +507,21 @@ struct adaptive_system {
 
     // The matrix to use for the solution. The solver already has it, unless
     // the preconditioner was built from another one.
-    static std::shared_ptr<typename backend_type::matrix> backend_matrix(
-            const Solver &S, const std::shared_ptr<build_matrix> &K, bool another, const backend_params &bprm)
+    template <class Source>
+    std::shared_ptr<typename backend_type::matrix> backend_matrix(
+            const Solver &S, Source &K, bool another, const backend_params &bprm)
     {
-        return backend_matrix(S, K, another, bprm, same_matrix());
+        if (!another) {
+            if (auto A = own_matrix(S, same_matrix())) {
+                M.reset();
+                return A;
+            }
+        }
+
+        // Try to update the values without making a copy of the matrix. That
+        // fails if the rows are not sorted.
+        if (M.use_count() != 1 || !update_values(K.A)) backend::update_matrix<backend_type>(M, K.get(), bprm);
+        return M;
     }
 
     template <class Vector>
@@ -468,19 +557,21 @@ struct adaptive_system {
             return rebuild_in_place<Solver>::apply(S, *K, bprm);
         }
 
-        static std::shared_ptr<typename backend_type::matrix> backend_matrix(
-                const Solver &S, const std::shared_ptr<build_matrix> &K, bool another,
-                const backend_params &bprm, std::true_type)
-        {
-            return another ? backend_type::copy_matrix(K, bprm) : S.system_matrix_ptr();
+        backend::setup_matrix<build_matrix>            host;
+        std::shared_ptr<typename backend_type::matrix> M;
+
+        static std::shared_ptr<typename backend_type::matrix> own_matrix(const Solver &S, std::true_type) {
+            return S.system_matrix_ptr();
         }
 
-        static std::shared_ptr<typename backend_type::matrix> backend_matrix(
-                const Solver&, const std::shared_ptr<build_matrix> &K, bool,
-                const backend_params &bprm, std::false_type)
-        {
-            return backend_type::copy_matrix(K, bprm);
+        static std::shared_ptr<typename backend_type::matrix> own_matrix(const Solver&, std::false_type) {
+            return std::shared_ptr<typename backend_type::matrix>();
         }
+
+        template <class Matrix>
+        bool update_values(const Matrix &A) { return backend::update_values(*M, A); }
+
+        bool update_values(const std::shared_ptr<build_matrix> &A) { return backend::update_values(*M, *A); }
 };
 
 } // namespace detail

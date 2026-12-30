@@ -173,31 +173,15 @@ bool lump_to_pattern(const Matrix &A, float tol, Matrix &B) {
  *               tolerance.
  * \param reuse  B may be updated in place.
  */
-template <typename V, typename C, typename P>
-std::shared_ptr< backend::crs<V, C, P> > lump_coarse(
-        const backend::crs<V, C, P> &A, float tol,
-        std::shared_ptr< backend::crs<V, C, P> > B = nullptr, bool reuse = false)
-{
-    if (B && !reuse) B = std::make_shared< backend::crs<V, C, P> >(*B);
-    if (B && lump_to_pattern(A, 10 * tol, *B)) return B;
-    return lump_small(A, tol);
-}
-
-/// Same for the matrices in the device memory. This is done on the host.
 template <class Matrix>
 std::shared_ptr<Matrix> lump_coarse(
-        const Matrix &A, float tol, std::shared_ptr<Matrix> B = nullptr, bool = false)
+        const Matrix &A, float tol, std::shared_ptr<Matrix> B = nullptr, bool reuse = false)
 {
-    auto H = A.to_host();
-    backend::sort_rows(*H);
-
-    decltype(H) K;
-    if (B) {
-        K = B->to_host();
-        backend::sort_rows(*K);
-    }
-
-    return std::make_shared<Matrix>(*lump_coarse(*H, tol, K, true));
+    // The matrices in the device memory have their own versions of
+    // lump_to_pattern() and lump_small() next to the definition of the matrix.
+    if (B && !reuse) B = std::make_shared<Matrix>(*B);
+    if (B && lump_to_pattern(A, 10 * tol, *B)) return B;
+    return lump_small(A, tol);
 }
 
 } // namespace detail
