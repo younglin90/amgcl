@@ -174,7 +174,7 @@ stretching or only jumps. Change it for these matrices:
 | Strongly stretched cells, finite volumes | `line_aggregation` with the `line` relaxation, below. It took 16 to 43% less time than the best of the other settings on five grids, and the same time on the sixth one |
 | Same with MPI | Same settings, with `builtin_sell<float>` as well. With four processes it took 8 to 58% less time than the best of the other settings on five grids, and the same time on the sixth one. Give the strength of the connections to the partitioner as the weights of the edges, so that the lines are not cut. When many of them are cut there is no gain |
 | Stretched cells together with jumps | `line_aggregation`, or `classical` coarsening, below. Prefer `classical` when the matrix is scaled by its diagonal |
-| Hexahedral finite elements on flat cells, where SPAI0 does not converge | Chebyshev relaxation: `degree=2`, `optimal=true`, `l1=true`, and `precond.coarsening.aggr.eps_signed=0.32` |
+| Hexahedral finite elements on flat cells | Chebyshev relaxation: `degree=2`, `optimal=true`, `l1=true`, and `precond.coarsening.aggr.eps_signed=0.32` |
 
 The variables are joined into lines in the direction of the strongest connections,
 and each of the lines is solved directly. Note the backend of the preconditioner:
@@ -313,11 +313,11 @@ prm.put("precond.coarsening.nullspace.B", &B[0]);
 Without the coordinates use Chebyshev relaxation:
 `precond.relax.type=chebyshev`, `degree=4`, `kind=4`, `optimal=true`, `l1=true`.
 
-Do not use SPAI0 here, which is the default of the runtime interface, with or
-without the coordinates. The preconditioner may not be positive definite then, as
-CG needs. The same holds for `damped_jacobi` with its default damping of 0.72. With
-`precond.relax.damping=0.5` it converges, as SPAI0 does with
-`precond.relax.l1_limit=1.9`, but in more iterations than with ILU0.
+SPAI0, the default of the runtime interface, also converges here, but takes about
+four times as many iterations as ILU0. Keep its default `precond.relax.l1_limit=1.9`:
+without the limit the preconditioner may not be positive definite, as CG needs. The
+same holds for `damped_jacobi` with its default damping of 0.72. Set
+`precond.relax.damping=0.5` for it.
 
 ### 4. Convection and diffusion
 
@@ -818,8 +818,8 @@ work with these backends. The splitting of the matrix stays on the host.
 | The values of the matrix are changed in place | The relaxation has its own copy, and keeps using the old values | Call `solve.precond().rebuild(A)` |
 | `rebuild()` with the `builtin_sell` backends or MPI | An exception: `allow_rebuild is not set` | Set `precond.allow_rebuild=true` before the setup |
 | `solve(f, x)` with `builtin_sell_bf16` | Does not compile, as the preconditioner has a rounded matrix | Pass the matrix: `solve(As, f, x)` |
-| SPAI0, or `damped_jacobi` with its default damping, for elasticity with `cg` | Hundreds of iterations, or no convergence | Use ILU0 or Chebyshev as in [case 3](#3-linear-elasticity). Otherwise set `precond.relax.l1_limit=1.9` for SPAI0, or `precond.relax.damping=0.5` for `damped_jacobi` |
-| SPAI0 for hexahedral finite elements on flat cells | No convergence | Use Chebyshev as in [case 2](#2-stretched-cells-and-jumps-in-the-coefficients), or set `precond.relax.l1_limit=1.9` |
+| `damped_jacobi` with its default damping, or SPAI0 with `precond.relax.l1_limit=0`, for elasticity with `cg` | Hundreds of iterations, or no convergence | Use ILU0 or Chebyshev as in [case 3](#3-linear-elasticity). Otherwise set `precond.relax.damping=0.5` for `damped_jacobi`, and keep the default limit for SPAI0 |
+| SPAI0 with `precond.relax.l1_limit=0` for hexahedral finite elements on flat cells | No convergence | Keep the default limit, or use Chebyshev as in [case 2](#2-stretched-cells-and-jumps-in-the-coefficients) |
 | Unstructured grid with cells numbered in no particular order | Matrix products and ILU0 are slower than they could be | Renumber the cells once per grid, with `amgcl::adapter::reorder` or in the mesh generator. In the tests with tetrahedra it took about 20% less time |
 | `lair` for diffusion | Slow, or no convergence | Use smoothed aggregation |
 | `lair` with `one_point=false` for finite elements with SUPG | Slow, or no convergence | Set `one_point=true`, or use ILU0 as in [case 4](#4-convection-and-diffusion) |
@@ -900,7 +900,7 @@ of `amgcl::amg` with the builtin backend.
 
 | Option | Default | Purpose | Helps | Does not help |
 |---|---|---|---|---|
-| `l1_limit` | 0 (off), try 1.9 | Keeps SPAI0 convergent for any symmetric positive definite matrix. Changes only the rows that need it | Hexahedral elements on flat cells, elasticity | Finite volumes: same iterations. Chebyshev or ILU0 may still be faster |
+| `l1_limit` | 1.9, and 0 (off) for block values | Keeps SPAI0 convergent for any symmetric positive definite matrix. Changes only the rows that need it. Set to 0 for the old behaviour | Hexahedral elements on flat cells, elasticity | Finite volumes: same iterations. Block values: more iterations |
 | `optimal`, `l1` | false | Better Chebyshev polynomials. Use both with `degree=2` | Stretched cells, jumps, elasticity (`degree=4`, `kind=4`) | Convection |
 | `type=line` | | Solves the problem along the lines of strong connections | Strongly stretched cells, with `line_aggregation` | Convection, where ILU0 is faster |
 | `block_rows` | 0 (off), try 1024 | Chebyshev in a single pass over the matrix | Large 2D problems, one thread | Matrices that fit into the cache |

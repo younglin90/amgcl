@@ -497,7 +497,7 @@ SPAI0
 
    .. cpp:class:: params
 
-      .. cpp:member:: scalar_type l1_limit = 0
+      .. cpp:member:: scalar_type l1_limit = 1.9
 
          The upper bound for the spectral radius of :math:`MA`. The smoother is
          only convergent for a symmetric positive definite matrix when the
@@ -506,7 +506,8 @@ SPAI0
          positive value the diagonal of :math:`M` is reduced in the rows where
          :math:`|m_{ii}| \sum_j |a_{ij}|` is larger than the limit, as in the
          :math:`l_1`-Jacobi method [BFKY11]_. The other rows are not changed.
-         Use a value slightly below two, such as 1.9. Zero disables the limit.
+         Zero disables the limit. This is the default for block values, where
+         the smoother is damped enough by the norm of the blocks.
 
 SPAI1
 ^^^^^
