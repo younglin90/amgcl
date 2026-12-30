@@ -508,7 +508,9 @@ CPTR
    :cpp:class:`amgcl::coarsening::aggregation` in ``EPrecond`` works in both
    cases, and needs more iterations when the conduction is strong.
 
-   The class is not available for MPI.
+   **MPI.** ``amgcl::mpi::cptr`` (``<amgcl/mpi/cptr.hpp>``) has the same
+   parameters. A cell should have all of its unknowns in the same process, and
+   ``active_rows`` is the number of the local rows that belong to the cells.
 
    .. cpp:class:: params
 
