@@ -108,11 +108,15 @@ class selection_product {
             int same = 0;
             if (fine) same = comm.reduce(MPI_MIN, static_cast<int>(collect_values(A, R)));
 
+            // The columns of the saved result have the same numbers when the
+            // ghosts are the same.
+            int known = same;
             if (same) {
                 exchange_values(R);
             } else {
+                const std::vector<ptrdiff_t> old = std::move(ghost);
                 renumber(A, P, R);
-                pattern.reset();
+                known = c && static_cast<ptrdiff_t>(c->nrows) == R.loc_rows() && ghost == old;
             }
 
             const build_matrix &Al = *A.local(), &Ag = *A.remote();
@@ -149,7 +153,6 @@ class selection_product {
 
             // The pattern of the result is kept unless one of the entries missing
             // there becomes large.
-            int known = same;
             if (known) {
                 int bad = 0;
 #pragma omp parallel reduction(+:bad)
@@ -167,7 +170,7 @@ class selection_product {
                 known = bad == 0;
             }
 
-            if (!same || !comm.reduce(MPI_MIN, known)) {
+            if (!c || !comm.reduce(MPI_MIN, known)) {
                 typedef typename backend::col_type<build_matrix>::type Col;
 
                 c = std::make_shared<build_matrix>();
