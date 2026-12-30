@@ -1035,31 +1035,47 @@ struct pmis {
         ghost_priorities exchange_key(C, n, tag_mis2_key);
         ghost_priorities exchange_top(C, n, tag_mis2_top);
 
+        // Variables that are still undecided, and the ones with an undecided
+        // variable among the neighbors. Both lists get much shorter after each
+        // iteration.
+        std::vector<ptrdiff_t> free_key, free_top;
+        free_key.reserve(n);
+        for(ptrdiff_t i = 0; i < n; ++i)
+            if (key[i]) free_key.push_back(i);
+        free_top = free_key;
+
+        auto update = [](std::vector<ptrdiff_t> &list, const std::vector<uint64_t> &p) {
+            list.erase(std::remove_if(list.begin(), list.end(),
+                        [&](ptrdiff_t i) { return !(p[i] & priority::undecided); }), list.end());
+        };
+
         // At least the undecided variable with the highest priority is decided on
         // each iteration, so the loop always ends.
-        for(ptrdiff_t left = n; left > 0 || !exchange_key.done() || !exchange_top.done(); ) {
+        while(!free_key.empty() || !exchange_key.done() || !exchange_top.done()) {
             exchange_key(key);
 
+            const ptrdiff_t n_top = free_top.size();
 #pragma omp parallel for schedule(dynamic,4096)
-            for(ptrdiff_t i = 0; i < n; ++i)
-                if (top[i] & priority::undecided) top[i] = highest(i, key[i], key);
+            for(ptrdiff_t k = 0; k < n_top; ++k) {
+                const ptrdiff_t i = free_top[k];
+                top[i] = highest(i, key[i], key);
+            }
+            update(free_top, top);
 
             exchange_top(top);
 
-            left = 0;
-#pragma omp parallel for schedule(dynamic,4096) reduction(+:left)
-            for(ptrdiff_t i = 0; i < n; ++i) {
-                if (!(key[i] & priority::undecided)) continue;
-
+            const ptrdiff_t n_key = free_key.size();
+#pragma omp parallel for schedule(dynamic,4096)
+            for(ptrdiff_t k = 0; k < n_key; ++k) {
+                const ptrdiff_t i = free_key[k];
                 const uint64_t max = highest(i, top[i], top);
 
                 if (max == key[i])
                     key[i] = priority::selected;
                 else if (max & priority::selected)
                     key[i] = 0;
-                else
-                    ++left;
             }
+            update(free_key, key);
         }
 
         // Global numbers of the aggregates.
