@@ -289,6 +289,7 @@ class amg {
                 const backend_params &bprm = backend_params()
                 )
         {
+            precondition(prm.allow_rebuild, "allow_rebuild is not set!");
             rebuild_levels(input_matrix<setup_ops>(M, bprm, 0), bprm);
         }
 
@@ -375,9 +376,13 @@ class amg {
             for(const auto &lvl : levels) b += lvl.bytes();
             // The finest level often refers to the same data.
             if (input && input.use_count() == 1) b += backend::bytes(*input);
+            if (!levels.empty()) b += host.bytes(levels.front().A);
             return b;
         }
     private:
+        // The last matrix given to rebuild().
+        backend::setup_matrix<build_matrix> host;
+
         struct level {
             size_t depth = 0; // Number of the level, zero is the finest one.
             size_t m_rows, m_nonzeros;
@@ -420,7 +425,7 @@ class amg {
 
                 b += twice.bytes();
 
-                if (rap.AP) b += backend::bytes(*rap.AP);
+                b += rap.bytes();
 
                 return b;
             }
@@ -614,7 +619,7 @@ class amg {
 
         template <class Ops, class Matrix>
         std::shared_ptr<build_matrix> input_matrix(const Matrix &M, const backend_params&, long) {
-            auto A = Ops::create_matrix(M);
+            auto A = host.template get<Ops>(M, levels.front().A);
             sort_rows(*A);
             return A;
         }

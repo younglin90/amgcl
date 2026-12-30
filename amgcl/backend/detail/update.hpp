@@ -42,6 +42,8 @@ THE SOFTWARE.
 #include <cstdint>
 #include <memory>
 
+#include <amgcl/backend/interface.hpp>
+
 namespace amgcl {
 namespace backend {
 namespace detail {
@@ -78,11 +80,18 @@ auto update_vector(T &v, const S &x, const Params &prm, int)
 template <class Backend, class T, class S, class Params>
 bool update_vector(T&, const S&, const Params&, long) { return false; }
 
+/// Overwrites the values of M if possible. M is left alone when it is shared.
+template <class Backend, class Matrix, class Source, class Params>
+bool update_in_place(const std::shared_ptr<Matrix> &M, const Source &A, const Params &prm) {
+    return M.use_count() == 1 &&
+        (update_matrix<Backend>(*M, A, prm, 0) || backend::update_values(*M, A));
+}
+
 /// Same as M = Backend::copy_matrix(A, prm), but uses the memory of M when possible.
 /** M is left alone when it is shared with someone else. */
 template <class Backend, class Matrix, class Source, class Params>
 void assign_matrix(std::shared_ptr<Matrix> &M, std::shared_ptr<Source> A, const Params &prm) {
-    if (!M || M.use_count() > 1 || !update_matrix<Backend>(*M, *A, prm, 0))
+    if (!update_in_place<Backend>(M, *A, prm))
         M = Backend::copy_matrix(std::move(A), prm);
 }
 

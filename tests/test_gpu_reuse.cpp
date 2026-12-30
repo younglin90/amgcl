@@ -184,6 +184,15 @@ void check_update(const host_matrix &A, const host_matrix &B1, const host_matrix
         BOOST_CHECK(B::update_matrix(*M, matrix(A), prm));
         BOOST_CHECK(product(*M) == a);
     }
+
+    // The same for the time loop of the user.
+    const auto *p = M.get();
+    backend::update_matrix<B>(M, B1, prm);
+    BOOST_CHECK(M.get() == p);
+    backend::update_matrix<B>(M, A, prm);
+    BOOST_CHECK(product(*M) == a);
+    backend::update_matrix<B>(M, C, prm);
+    BOOST_CHECK(product(*M) == product(*B::copy_matrix(std::make_shared<matrix>(C), prm)));
 }
 
 BOOST_AUTO_TEST_CASE(matrices)

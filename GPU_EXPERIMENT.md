@@ -162,12 +162,12 @@ bprm.reuse_pattern = true;
 
 // A is amgcl::backend::crs<double>, and precond.allow_rebuild is set.
 Solver solve(A, prm, bprm);
-auto As = Backend::copy_matrix(std::make_shared<amgcl::backend::crs<double>>(A), bprm);
+std::shared_ptr<Backend::matrix> As;
+amgcl::backend::update_matrix<Backend>(As, A, bprm);
 
 // On each step:
 solve.precond().rebuild(A, bprm);
-if (!Backend::update_matrix(*As, A, bprm)) // The pattern has changed
-    As = Backend::copy_matrix(std::make_shared<amgcl::backend::crs<double>>(A), bprm);
+amgcl::backend::update_matrix<Backend>(As, A, bprm);
 solve(*As, f, x);
 ```
 

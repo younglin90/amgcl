@@ -39,6 +39,7 @@ THE SOFTWARE.
 #include <type_traits>
 
 #include <amgcl/backend/builtin.hpp>
+#include <amgcl/backend/detail/update.hpp>
 
 namespace amgcl {
 namespace backend {
@@ -59,6 +60,130 @@ struct setup_traits {
     /// Set when Backend::copy_matrix() does not copy the data.
     static const bool shares_matrices = std::is_same<typename Backend::matrix, matrix>::value;
 };
+
+namespace detail {
+
+template <class Source>
+struct update_source {
+    static const Source& get(const Source &M) { return M; }
+
+    template <class Matrix>
+    static std::shared_ptr<Matrix> pointer(const Source &M) { return std::make_shared<Matrix>(M); }
+};
+
+template <class Source>
+struct update_source< std::shared_ptr<Source> > {
+    static const Source& get(const std::shared_ptr<Source> &M) { return *M; }
+
+    template <class Matrix>
+    static std::shared_ptr<Source> pointer(const std::shared_ptr<Source> &M) { return M; }
+};
+
+} // namespace detail
+
+/// Copies the matrix M to the backend, and uses the memory of A for that if possible.
+/**
+ * A is the result of the previous call, or an empty pointer. The matrix is
+ * updated in place when only its values have changed and nobody else has a
+ * pointer to it. Otherwise A is set to a new matrix.
+ *
+ * M is any matrix that is accepted by the solvers, or a shared pointer to a
+ * matrix that is accepted by Backend::copy_matrix(). The nonzeros of M are
+ * copied in the order they have in its rows.
+ */
+template <class Backend, class Source>
+void update_matrix(std::shared_ptr<typename Backend::matrix> &A, const Source &M,
+        const typename Backend::params &prm = typename Backend::params())
+{
+    typedef detail::update_source<Source> source;
+    if (A.use_count() == 1 && update_values(*A, source::get(M))) return;
+
+    // The other backends only do that when told to.
+    if (!detail::reuse_pattern(prm)) A.reset();
+
+    auto H = source::template pointer<typename setup_traits<Backend>::matrix>(M);
+    if (A.use_count() == 1 && detail::update_matrix<Backend>(*A, *H, prm, 0)) return;
+
+    A.reset();
+    A = Backend::copy_matrix(H, prm);
+}
+
+/// Keeps the matrix the hierarchy is built from, and uses its memory for the next one.
+/** By default, the matrix is created each time. */
+template <class Matrix>
+struct setup_matrix {
+    template <class Ops, class Source, class Stored>
+    std::shared_ptr<Matrix> get(const Source &A, const Stored&) { return Ops::create_matrix(A); }
+
+    template <class Stored>
+    size_t bytes(const Stored&) const { return 0; }
+};
+
+template <class V, class C, class P>
+struct setup_matrix< crs<V, C, P> > {
+    typedef crs<V, C, P> Matrix;
+
+    std::shared_ptr<Matrix> M;
+
+    setup_matrix() {}
+
+    // The copies do not share the memory.
+    setup_matrix(const setup_matrix&) {}
+
+    setup_matrix& operator=(const setup_matrix&) {
+        M.reset();
+        return *this;
+    }
+
+    // The matrix of the finest level may be the same as the one here.
+    template <class Ops, class Source, class Stored>
+    std::shared_ptr<Matrix> get(const Source &A, const Stored &fine) {
+        if (!M || M.use_count() > (same(fine) ? 2 : 1) || !copy(A, *M)) {
+            M.reset();
+            M = Ops::create_matrix(A);
+        }
+        return M;
+    }
+
+    template <class Stored>
+    size_t bytes(const Stored &fine) const {
+        return M && !same(fine) ? M->bytes() : 0;
+    }
+
+    private:
+        bool same(const std::shared_ptr<Matrix> &A) const { return A == M; }
+
+        template <class Other>
+        bool same(const Other&) const { return false; }
+
+        // The numbers of nonzeros in the rows should be the same. Otherwise the
+        // contents of B is lost.
+        template <class Source>
+        static bool copy(const Source &A, Matrix &B);
+};
+
+template <class V, class C, class P>
+template <class Source>
+bool setup_matrix< crs<V, C, P> >::copy(const Source &A, crs<V, C, P> &B) {
+    if (backend::rows(A) != B.nrows || backend::cols(A) != B.ncols || !B.own_data) return false;
+
+    int mismatch = 0;
+#pragma omp parallel for reduction(+:mismatch)
+    for(ptrdiff_t i = 0; i < static_cast<ptrdiff_t>(B.nrows); ++i) {
+        ptrdiff_t j = B.ptr[i];
+        const ptrdiff_t e = B.ptr[i+1];
+
+        auto a = backend::row_begin(A, i);
+        for(; a && j < e; ++a, ++j) {
+            B.col[j] = a.col();
+            B.val[j] = a.value();
+        }
+
+        if (a || j < e) mismatch = 1;
+    }
+
+    return mismatch == 0;
+}
 
 /// Operations used during the setup for the given matrix type.
 template <class Matrix, class Enable = void>
