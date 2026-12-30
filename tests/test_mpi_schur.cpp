@@ -13,8 +13,10 @@
 #include <amgcl/mpi/coarsening/smoothed_aggregation.hpp>
 #include <amgcl/mpi/make_solver.hpp>
 #include <amgcl/mpi/relaxation/as_preconditioner.hpp>
+#include <amgcl/mpi/relaxation/ilu0.hpp>
 #include <amgcl/mpi/relaxation/spai0.hpp>
 #include <amgcl/mpi/schur_pressure_correction.hpp>
+#include <amgcl/mpi/solver/bicgstab.hpp>
 #include <amgcl/mpi/solver/minres.hpp>
 #include <amgcl/mpi/solver/preonly.hpp>
 #include <amgcl/mpi/util.hpp>
@@ -196,6 +198,54 @@ void solve_stokes(
     CHECK(p.residual(loc.gather(x, p.n, world)) < 1.01e-8);
 }
 
+// The parameters advised for the flows with a time step in SOLVER_GUIDE.md, with
+// the single precision preconditioner. The solver gets the original matrix.
+void advised_parameters(const amgcl::mpi::communicator &world) {
+    typedef amgcl::backend::builtin<float> Single;
+    typedef amgcl::mpi::make_solver<
+        amgcl::mpi::schur_pressure_correction<
+            amgcl::mpi::make_solver<
+                amgcl::mpi::relaxation::as_preconditioner<amgcl::mpi::relaxation::ilu0<Single>>,
+                amgcl::mpi::solver::preonly<Single>
+                >,
+            amgcl::mpi::make_solver<
+                amgcl::mpi::amg<
+                    Single,
+                    amgcl::mpi::coarsening::smoothed_aggregation<Single>,
+                    amgcl::mpi::relaxation::spai0<Single>
+                    >,
+                amgcl::mpi::solver::preonly<Single>
+                >
+            >,
+        amgcl::mpi::solver::bicgstab<Backend>
+        > Solver;
+
+    const auto p = stokes(64, 0, 1e4);
+    local_problem loc(p, world);
+
+    Solver::params prm;
+    prm.precond.pmask = loc.pmask;
+    prm.precond.type = 2;
+    prm.precond.adjust_p = 2;
+    prm.precond.approx_schur = true;
+    prm.precond.simplec_dia = false;
+    prm.solver.tol = 1e-10;
+
+    auto A = std::make_shared<amgcl::mpi::distributed_matrix<Backend>>(
+            world, loc.matrix(), loc.unknowns.size());
+    A->move_to_backend();
+
+    Solver solve(world, loc.matrix(), prm);
+    size_t iters;
+    double error;
+    std::vector<double> x(loc.unknowns.size(), 0.0);
+    std::tie(iters, error) = solve(*A, loc.rhs, x);
+    if (world.rank == 0) std::cout << "advised: " << iters << " " << error << std::endl;
+
+    CHECK(iters <= 40);
+    CHECK(p.residual(loc.gather(x, p.n, world)) < 1e-9);
+}
+
 int main(int argc, char *argv[]) {
     amgcl::mpi::init mpi(&argc, &argv);
     amgcl::mpi::communicator world(MPI_COMM_WORLD);
@@ -223,6 +273,8 @@ int main(int argc, char *argv[]) {
     solve_stokes<spai0>(world, stokes(64), 1, 120);
     // Small time step
     solve_stokes<amg>(world, stokes(64, 0, 1e4), 2, 150);
+
+    advised_parameters(world);
 
     return world.reduce(MPI_SUM, errors) != 0;
 }

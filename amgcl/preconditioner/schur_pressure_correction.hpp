@@ -49,6 +49,7 @@ THE SOFTWARE.
 #include <amgcl/backend/builtin.hpp>
 #include <amgcl/backend/detail/mixing.hpp>
 #include <amgcl/detail/rebuild.hpp>
+#include <amgcl/detail/split_unknowns.hpp>
 #include <amgcl/util.hpp>
 #include <amgcl/io/mm.hpp>
 
@@ -224,10 +225,8 @@ class schur_pressure_correction {
         template <class Vec1, class Vec2>
         void apply(const Vec1 &rhs, Vec2 &&x) const {
             const auto one = math::identity<scalar_type>();
-            const auto zero = math::zero<scalar_type>();
 
-            backend::spmv(one, *x2u, rhs, zero, *rhs_u);
-            backend::spmv(one, *x2p, rhs, zero, *rhs_p);
+            xup->split(rhs, *rhs_u, *rhs_p);
 
             if (prm.type == 1) {
                 // Kuu u = rhs_u
@@ -264,14 +263,9 @@ class schur_pressure_correction {
                 // -S p = fp
                 backend::clear(*p);
                 report("P", (*P)(*this, *rhs_p, *p));
-
-                backend::spmv(one, *u2x, *u, zero, x);
-                backend::spmv(-one, *p2x, *p, one, x);
-                return;
             }
 
-            backend::spmv(one, *u2x, *u, zero, x);
-            backend::spmv(one, *p2x, *p, one, x);
+            xup->merge(*u, prm.type == 3 ? -one : one, *p, x);
         }
 
         template <class Alpha, class Vec1, class Beta, class Vec2>
@@ -377,10 +371,7 @@ class schur_pressure_correction {
             b += backend::bytes(*K);
             b += backend::bytes(*Kup);
             b += backend::bytes(*Kpu);
-            b += backend::bytes(*x2u);
-            b += backend::bytes(*x2p);
-            b += backend::bytes(*u2x);
-            b += backend::bytes(*p2x);
+            b += xup->bytes();
             b += backend::bytes(*rhs_u);
             b += backend::bytes(*rhs_p);
             b += backend::bytes(*u);
@@ -400,7 +391,10 @@ class schur_pressure_correction {
         size_t n, np, nu;
         std::uint64_t pattern;
 
-        std::shared_ptr<matrix> K, Lm, Kup, Kpu, x2u, x2p, u2x, p2x;
+        typedef typename detail::split_unknowns<backend_type>::type splitter;
+        std::shared_ptr<splitter> xup;
+
+        std::shared_ptr<matrix> K, Lm, Kup, Kpu;
         std::shared_ptr<vector> rhs_u, rhs_p, u, p, tmp;
         std::shared_ptr<typename backend_type::matrix_diagonal> M;
         std::shared_ptr<typename backend_type::matrix_diagonal> Ld;
@@ -433,75 +427,7 @@ class schur_pressure_correction {
 
             tmp = backend_type::create_vector(nu, bprm);
 
-            // Scatter/Gather matrices
-            auto x2u = std::make_shared<build_matrix>();
-            auto x2p = std::make_shared<build_matrix>();
-            auto u2x = std::make_shared<build_matrix>();
-            auto p2x = std::make_shared<build_matrix>();
-
-            x2u->set_size(nu, n, true);
-            x2p->set_size(np, n, true);
-            u2x->set_size(n, nu, true);
-            p2x->set_size(n, np, true);
-
-            {
-                ptrdiff_t x2u_head = 0, x2u_idx = 0;
-                ptrdiff_t x2p_head = 0, x2p_idx = 0;
-                ptrdiff_t u2x_head = 0, u2x_idx = 0;
-                ptrdiff_t p2x_head = 0, p2x_idx = 0;
-
-                for(size_t i = 0; i < n; ++i) {
-                    if (prm.pmask[i]) {
-                        x2p->ptr[++x2p_idx] = ++x2p_head;
-                        ++p2x_head;
-                    } else {
-                        x2u->ptr[++x2u_idx] = ++x2u_head;
-                        ++u2x_head;
-                    }
-
-                    p2x->ptr[++p2x_idx] = p2x_head;
-                    u2x->ptr[++u2x_idx] = u2x_head;
-                }
-            }
-
-            x2u->set_nonzeros();
-            x2p->set_nonzeros();
-            u2x->set_nonzeros();
-            p2x->set_nonzeros();
-
-            {
-                ptrdiff_t x2u_head = 0;
-                ptrdiff_t x2p_head = 0;
-                ptrdiff_t u2x_head = 0;
-                ptrdiff_t p2x_head = 0;
-
-                for(size_t i = 0; i < n; ++i) {
-                    ptrdiff_t j = idx[i];
-
-                    if (prm.pmask[i]) {
-                        x2p->col[x2p_head] = i;
-                        x2p->val[x2p_head] = math::identity<value_type>();
-                        ++x2p_head;
-
-                        p2x->col[p2x_head] = j;
-                        p2x->val[p2x_head] = math::identity<value_type>();
-                        ++p2x_head;
-                    } else {
-                        x2u->col[x2u_head] = i;
-                        x2u->val[x2u_head] = math::identity<value_type>();
-                        ++x2u_head;
-
-                        u2x->col[u2x_head] = j;
-                        u2x->val[u2x_head] = math::identity<value_type>();
-                        ++u2x_head;
-                    }
-                }
-            }
-
-            this->x2u = backend_type::copy_matrix(x2u, bprm);
-            this->x2p = backend_type::copy_matrix(x2p, bprm);
-            this->u2x = backend_type::copy_matrix(u2x, bprm);
-            this->p2x = backend_type::copy_matrix(p2x, bprm);
+            xup = std::make_shared<splitter>(prm.pmask, n, bprm);
         }
 
         // Numbers of the unknowns in the corresponding (flow or pressure) block.
