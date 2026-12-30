@@ -42,6 +42,7 @@ THE SOFTWARE.
 #include <vector>
 
 #include <amgcl/backend/builtin.hpp>
+#include <amgcl/backend/detail/thrust_exec.hpp>
 #include <amgcl/value_type/static_matrix.hpp>
 #include <amgcl/util.hpp>
 
@@ -130,7 +131,7 @@ void csr_apply(
         static_cast<S>(alpha), static_cast<S>(beta)
     };
 
-    thrust::for_each(thrust::device,
+    thrust::for_each(detail::kernel_policy(),
             thrust::counting_iterator<ptrdiff_t>(0),
             thrust::counting_iterator<ptrdiff_t>(nrows),
             k);
@@ -390,7 +391,7 @@ struct vmul_impl<
             static_cast<S>(a), static_cast<S>(b)
         };
 
-        thrust::for_each(thrust::device,
+        thrust::for_each(detail::kernel_policy(),
                 thrust::counting_iterator<ptrdiff_t>(0),
                 thrust::counting_iterator<ptrdiff_t>(d.size()),
                 k);

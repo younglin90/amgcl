@@ -26,6 +26,29 @@ An MPI implementation that synchronizes the entire device could negate
 the overlap. The packing step ran in simulation. The direct device-pointer MPI path remains unverified. No physical GPU timings,
 HIP runtime results or cross-device transfer tests are available.
 
+## Asynchronous kernels
+
+Thrust waits for the device after every algorithm and allocates device memory
+for every reduction. Define AMGCL_GPU_ASYNC_OPS (for CUDA or HIP) to launch the
+vector and matrix kernels of the solution phase without waiting, and to keep
+the scratch space of the reductions in a pool that belongs to the host thread.
+The host then only waits for the inner products and for the transfers of the
+coarsest level. The results do not change, since the kernels are still
+executed in order by the default stream. An application that reads the vectors
+from another stream or through a raw pointer has to synchronize the default
+stream first. The macro has no effect together with AMGCL_GPU_AWARE_MPI, and
+the setup phase is not affected.
+
+AMGCL_GPU_FUSED_OPS also covers the projections onto a Krylov basis and the
+linear combinations of vectors, eight vectors per kernel. These are used by the
+solvers with the classical Gram-Schmidt process (solver.cgs2=true for GMRES,
+FGMRES and LGMRES), and by IDR(s).
+
+tests/test_gpu_async.cpp is built with and without the macros, and prints the
+number of kernels, synchronizations, allocations and transfers per solution
+(see tests/gpu_counters.hpp). The counters do not see the calls made inside of
+cuSPARSE.
+
 ## CUDA MPI halo regression
 
 With CUDA and MPI enabled, configure with `-DAMGCL_TEST_MPI_CUDA=ON`

@@ -252,6 +252,24 @@ if (TARGET cuda_target)
 
     add_cuda_test(test_solver_cuda       test_solver_gpu)
     add_cuda_test(test_device_setup_cuda test_device_setup)
+
+    # Count the calls to the CUDA runtime, see gpu_counters.hpp.
+    function(add_gpu_counters TEST_NAME)
+        target_compile_definitions(${TEST_NAME} PRIVATE AMGCL_TEST_GPU_COUNTERS)
+        foreach(f cudaStreamSynchronize cudaDeviceSynchronize cudaMalloc cudaMemcpy
+                cudaMemcpyAsync cudaLaunchKernel __cudaLaunchKernel)
+            target_link_libraries(${TEST_NAME} "-Wl,--wrap=${f}")
+        endforeach()
+    endfunction()
+
+    # The same test without and with the asynchronous kernels.
+    foreach(v sync async)
+        add_cuda_test(test_gpu_${v}_cuda test_gpu_async)
+        add_gpu_counters(test_gpu_${v}_cuda)
+    endforeach()
+    target_compile_definitions(test_gpu_async_cuda PRIVATE
+        AMGCL_GPU_CACHE_DESCRIPTORS AMGCL_GPU_FUSED_OPS AMGCL_GPU_ASYNC_OPS)
+
     if (TARGET mpi_target AND AMGCL_TEST_MPI_CUDA)
         if(AMGCL_TEST_GPU_AWARE_MPI)
             add_executable(test_cuda_direct_halo test_mpi_cuda_staging.cu)
@@ -314,6 +332,9 @@ if (TARGET hip_target)
 
     add_hip_test(test_solver_hip       test_solver_gpu)
     add_hip_test(test_device_setup_hip test_device_setup)
+    add_hip_test(test_gpu_async_hip    test_gpu_async)
+    target_compile_definitions(test_gpu_async_hip PRIVATE
+        AMGCL_GPU_CACHE_DESCRIPTORS AMGCL_GPU_FUSED_OPS AMGCL_GPU_ASYNC_OPS)
 endif()
 
 if (AMGCL_HAVE_PYTHON AND NOT WIN32)
