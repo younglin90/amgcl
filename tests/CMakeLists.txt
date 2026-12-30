@@ -398,6 +398,18 @@ if (TARGET mpi_target)
                 )
         endforeach()
     endforeach()
+    # Several threads in each of the processes. Open MPI may bind a process to a
+    # single core by default.
+    foreach(name rebuild krylov cycle coarsening relaxation)
+        add_test(NAME test_mpi_${name}_np2_omp2
+            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 2
+                ${MPIEXEC_PREFLAGS} $<TARGET_FILE:test_mpi_${name}> ${MPIEXEC_POSTFLAGS}
+            )
+        set_tests_properties(test_mpi_${name}_np2_omp2 PROPERTIES
+            PROCESSORS 4
+            ENVIRONMENT "OMP_NUM_THREADS=2;OMPI_MCA_rmaps_base_oversubscribe=1;OMPI_MCA_hwloc_base_binding_policy=none;PRTE_MCA_rmaps_default_mapping_policy=:oversubscribe;PRTE_MCA_hwloc_default_binding_policy=none"
+            )
+    endforeach()
     if (TARGET eigen_target)
         foreach(name components direct)
             target_link_libraries(test_mpi_${name} eigen_target)

@@ -656,6 +656,16 @@ void setup(Solver::params &prm) {
 | 프로세스가 많거나, 셋업 한 번으로 여러 번 풀기 | ILU0 대신 `precond.relax.type=fsai`. 반복 횟수가 프로세스 수에 거의 영향받지 않음 |
 | 확산 | 없음. `aggr.parallel`은 쓸 수 없음 |
 
+프로세스 안에서 OpenMP 스레드도 쓸 때는 코어 묶기를 확인하십시오. Open MPI는 기본으로 프로세스를 코어 하나에
+묶는 경우가 있고, 그러면 그 프로세스의 스레드가 모두 한 코어를 나눠 씁니다. 4코어에서 프로세스 1개, 스레드 4개로
+잰 전체 시간이 기본 묶기에서는 3.1초, 아래처럼 실행하면 0.86초였습니다(96^3, 대류).
+
+```
+OMP_NUM_THREADS=4 OMP_PLACES=cores OMP_PROC_BIND=close mpirun --map-by slot:PE=4 --bind-to core -np 2 ./solver
+```
+
+`PE`는 프로세스당 코어 수이며 `OMP_NUM_THREADS`와 같게 둡니다.
+
 ### 9. GPU
 
 > 이 옵션들은 모의 GPU에서만 확인했습니다. 실제 GPU에서의 속도는 알 수 없습니다.
