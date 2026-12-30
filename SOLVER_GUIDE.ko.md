@@ -272,6 +272,7 @@ prm.put("precond.coarsening.nullspace.B", &B[0]);
 
 실행 시 매개변수의 기본 완화인 SPAI0는 좌표가 있든 없든 쓰지 마십시오. 전처리기가 CG에 필요한 양의 정부호가
 아닐 수 있습니다. 감쇠가 기본값 0.72인 `damped_jacobi`도 같으며, `precond.relax.damping=0.5`면 수렴합니다.
+SPAI0도 `precond.relax.l1_limit=1.9`를 주면 수렴하지만, ILU0보다 반복이 많습니다.
 
 ### 4. 대류와 확산
 
@@ -478,6 +479,26 @@ for(int step = 0; step < nsteps; ++step) {
 재구성만 계속하면 전달 연산자가 오래되어 수렴하지 않을 수 있습니다. 대류가 강하고 `lair`를 쓸 때 그런 예가 있었습니다.
 `adaptive_solver`는 이때 새로 셋업하고 풀이를 이어 갑니다.
 
+**뉴턴 반복:** 선형계의 허용 오차를 비선형 잔차가 줄어드는 정도에 맞춥니다. 뉴턴 반복 횟수를 늘리지 않으면서
+선형 반복을 줄입니다.
+
+```cpp
+#include <amgcl/forcing_term.hpp>
+
+amgcl::forcing_term eta;                        // a new one in each time step
+for(int k = 0; k < 50; ++k) {
+    // Find the residual F and the Jacobian J here.
+    if (norm(F) <= target) break;
+
+    solve.tolerance(eta(norm(F), target));      // solve is an amgcl::adaptive_solver
+    std::fill(dx.begin(), dx.end(), 0.0);
+    solve(J, F, dx);
+    // Update the solution here.
+}
+```
+
+이때는 `guess.M`을 기본값 0으로 두십시오. 수정량은 이전 수정량과 비슷하지 않습니다.
+
 `amgcl::online_solver`는 여러 설정 전체를 두고 고릅니다. 계산 중에 가장 좋은 설정이 바뀔 때 이득이 있고,
 한 설정이 계속 가장 좋으면 10~20% 손해입니다. [examples/online_solver.cpp](examples/online_solver.cpp)를 참고하십시오.
 
@@ -547,6 +568,8 @@ solver.type=bicgstab
 
 [examples/schur_pressure_correction.cpp](examples/schur_pressure_correction.cpp)로 실제 행렬에 이 설정을 시험할 수 있습니다.
 옵션 `-m '%0:4'`는 첫 미지수부터 네 개마다 하나를 압력으로 지정합니다.
+
+두 내부 풀이의 백엔드를 단정밀도 `amgcl::backend::builtin<float>`로 바꾸면 풀이 시간이 약 10% 줄어듭니다. 바깥 풀이는 `builtin<double>`을 그대로 쓰고, `solve(A, rhs, x)`처럼 원래 행렬을 넘겨야 합니다. 넘기지 않으면 반올림된 전처리기 행렬로 풉니다.
 
 **속도와 압력을 하나의 AMG로 풀기:** `kind`로 속도 성분과 압력을 구분해, 거친 레벨에서 서로 섞이지 않게 합니다.
 
@@ -667,10 +690,21 @@ void setup(Solver::params &prm) {
 | 대류 문제의 ILU0, 프로세스 2개 이상 | `precond.coarsening.aggr.mis2=true` |
 | 강한 대류의 `lair` | 없음 |
 | 프로세스가 많거나, 셋업 한 번으로 여러 번 풀기 | ILU0 대신 `precond.relax.type=fsai`. 반복 횟수가 프로세스 수에 거의 영향받지 않음 |
-| 확산 | 없음. `aggr.parallel`은 쓸 수 없음 |
 | 프로세스가 아주 많아 전역 축약이 시간의 큰 부분을 차지 | `solver.type=sketched_gmres`, `solver.s_step=5`. 반복 다섯 번에 축약 한 번. 64프로세스 모사에서만 이득을 확인 |
+| 확산 | 없음. `aggr.parallel`은 쓸 수 없음 |
+| `mpi::schur_pressure_correction` | 없음. [7번](#7-결합계)의 설정을 그대로 씀. `pmask`는 각 프로세스의 미지수를 나타냄 |
 | `mpi::pressure_transform`과 `mpi::coarsening::unknown_based` | `precond.precond.coarsening.aggr.mis2=true`, `precond.precond.repart.min_per_proc=2000`. `pmask`와 `kind`는 각 프로세스의 미지수를 나타냄 |
 | `mpi::cptr` | 없음. 한 셀의 미지수는 모두 같은 프로세스에 있어야 함 |
+
+프로세스 안에서 OpenMP 스레드도 쓸 때는 코어 묶기를 확인하십시오. Open MPI는 기본으로 프로세스를 코어 하나에
+묶는 경우가 있고, 그러면 그 프로세스의 스레드가 모두 한 코어를 나눠 씁니다. 4코어에서 프로세스 1개, 스레드 4개로
+잰 전체 시간이 기본 묶기에서는 3.1초, 아래처럼 실행하면 0.86초였습니다(96^3, 대류).
+
+```
+OMP_NUM_THREADS=4 OMP_PLACES=cores OMP_PROC_BIND=close mpirun --map-by slot:PE=4 --bind-to core -np 2 ./solver
+```
+
+`PE`는 프로세스당 코어 수이며 `OMP_NUM_THREADS`와 같게 둡니다.
 
 ### 9. GPU
 
@@ -686,6 +720,8 @@ void setup(Solver::params &prm) {
 | 가장 거친 레벨의 전송 | 백엔드 `cuda<double, solver::device_dense<double>>`. 반복이 늘 수 있음 |
 | ILU0의 `rebuild()`에서 반복되는 분석 | `precond.relax.reuse_analysis=true`, CUDA 12.1 이상 |
 
+결합계의 전처리기([7번](#7-결합계))도 이 백엔드에서 쓸 수 있습니다. 행렬을 나누는 일은 CPU가 합니다.
+
 ## 주의사항
 
 | 상황 | 증상 | 대처 |
@@ -697,7 +733,9 @@ void setup(Solver::params &prm) {
 | 행렬의 값을 그 자리에서 바꿈 | 완화가 자체 사본을 가지고 있어 이전 값을 계속 씀 | `solve.precond().rebuild(A)` 호출 |
 | `builtin_sell` 백엔드나 MPI에서 `rebuild()` | 예외: `allow_rebuild is not set` | 셋업 전에 `precond.allow_rebuild=true` |
 | `builtin_sell_bf16`에서 `solve(f, x)` | 전처리기의 행렬이 반올림되어 있어 컴파일되지 않음 | 행렬을 넘김: `solve(As, f, x)` |
-| 탄성 문제에서 `cg`와 SPAI0, 또는 감쇠가 기본값인 `damped_jacobi` | 반복이 수백 번이거나 수렴하지 않음 | [3번](#3-선형-탄성)의 ILU0나 Chebyshev를 쓰거나, `damped_jacobi`에 `precond.relax.damping=0.5` 설정 |
+| 탄성 문제에서 `cg`와 SPAI0, 또는 감쇠가 기본값인 `damped_jacobi` | 반복이 수백 번이거나 수렴하지 않음 | [3번](#3-선형-탄성)의 ILU0나 Chebyshev 사용. 아니면 SPAI0에 `precond.relax.l1_limit=1.9`, `damped_jacobi`에 `precond.relax.damping=0.5` 설정 |
+| 납작한 육면체 유한요소에 SPAI0 | 수렴하지 않음 | [2번](#2-늘어난-격자와-계수-급변)의 Chebyshev를 쓰거나 `precond.relax.l1_limit=1.9` 설정 |
+| 비정렬 격자의 셀 번호가 무작위에 가까움 | 행렬 곱과 ILU0가 필요 이상으로 느림 | 격자마다 한 번 `amgcl::adapter::reorder`나 격자 생성기로 번호를 다시 매김. 사면체 시험에서 시간이 약 20% 줄었음 |
 | 확산 문제에 `lair` | 느리거나 수렴하지 않음 | smoothed aggregation 사용 |
 | SUPG 유한요소에 `one_point=false`인 `lair` | 느리거나 수렴하지 않음 | `one_point=true`로 바꾸거나 [4번](#4-대류와-확산)의 ILU0 사용 |
 | 전처리기를 `rebuild()` 없이 여러 시간 단계에 계속 씀 | 계수가 크게 바뀌면 수렴하지 않음 | `rebuild()`를 호출하거나 `adaptive_solver` 사용 |
@@ -769,6 +807,7 @@ void setup(Solver::params &prm) {
 
 | 옵션 | 기본값 | 용도 | 도움이 될 때 | 도움이 안 될 때 |
 |---|---|---|---|---|
+| `l1_limit` | 0(꺼짐), 1.9 권장 | 대칭 양의 정부호 행렬이면 SPAI0가 항상 수렴하도록 함. 필요한 행만 바꿈 | 납작한 육면체 요소, 탄성 | 유한체적: 반복 수가 같음. Chebyshev나 ILU0가 더 빠를 수 있음 |
 | `optimal`, `l1` | false | 개선된 Chebyshev 다항식. `degree=2`와 함께 둘 다 사용 | 늘어난 격자, 계수 급변, 탄성(`degree=4`, `kind=4`) | 대류 |
 | `block_rows` | 0(꺼짐), 1024 권장 | 행렬을 한 번만 읽는 Chebyshev | 큰 2차원 문제, 스레드 1개 | 캐시에 들어가는 행렬 |
 | `type=fsai` | | 행렬 곱만 쓰는 근사 역행렬 | 많은 프로세스, 셋업 한 번으로 여러 번 풀기 | 한 번만 풀 때. 셋업이 더 김 |

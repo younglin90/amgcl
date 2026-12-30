@@ -484,14 +484,21 @@ struct spai0_kernel {
     const C *col;
     const V *val;
     V       *dia;
+    T        l1_limit;
 
     __host__ __device__ void operator()(ptrdiff_t i) const {
         V num = V::zero();
         T den = T();
+        T sum = T();
         for(P j = ptr[i]; j < ptr[i+1]; ++j) {
             const T norm = val[j].norm();
             den += norm * norm;
+            sum += norm;
             if (col[j] == i) num += val[j];
+        }
+        if (l1_limit > 0) {
+            const T lim = num.norm() * sum / l1_limit;
+            if (den < lim) den = lim;
         }
         dia[i] = (1 / den) * num;
     }
@@ -1257,7 +1264,7 @@ diagonal(const device_csr<V, C, P> &A, bool invert = false) {
 /// Diagonal approximation to the matrix inverse, see relaxation::spai0.
 template <typename V, typename C, typename P>
 std::shared_ptr<typename detail::device_diagonal<V>::type>
-spai0_diagonal(const device_csr<V, C, P> &A) {
+spai0_diagonal(const device_csr<V, C, P> &A, typename math::scalar_of<V>::type l1_limit = 0) {
     typedef typename detail::csr_view<V, C, P>::value  value;
     typedef typename detail::csr_view<V, C, P>::scalar scalar;
     typedef detail::device_diagonal<V> diag;
@@ -1266,7 +1273,7 @@ spai0_diagonal(const device_csr<V, C, P> &A) {
     auto dia = diag::create(A.nrows);
 
     detail::spai0_kernel<C, P, value, scalar> k = {
-        a.ptr, a.col, a.val, reinterpret_cast<value*>(diag::data(*dia))
+        a.ptr, a.col, a.val, reinterpret_cast<value*>(diag::data(*dia)), scalar(l1_limit)
     };
     detail::for_each_index(A.nrows, k);
 

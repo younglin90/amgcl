@@ -36,6 +36,16 @@ THE SOFTWARE.
 #include <amgcl/util.hpp>
 
 namespace amgcl {
+namespace detail {
+
+// A solver with uses_matrix = false only applies the preconditioner.
+template <class Solver>
+auto solver_uses_matrix(int) -> std::integral_constant<bool, Solver::uses_matrix>;
+
+template <class Solver>
+std::true_type solver_uses_matrix(long);
+
+} // namespace detail
 
 /// Convenience class that bundles together a preconditioner and an iterative solver.
 template <
@@ -155,7 +165,8 @@ class make_solver : public amgcl::detail::non_copyable {
         template <class Vec1, class Vec2>
         std::tuple<size_t, scalar_type> operator()(const Vec1 &rhs, Vec2 &&x) const {
             static_assert(
-                    !backend::approximate_matrix<typename Precond::backend_type>::value,
+                    !backend::approximate_matrix<typename Precond::backend_type>::value ||
+                    !decltype(amgcl::detail::solver_uses_matrix<IterativeSolver>(0))::value,
                     "The preconditioner stores a rounded copy of the system matrix. "
                     "Pass the matrix to the solver explicitly: solve(A, rhs, x)");
             return S(P, rhs, x);

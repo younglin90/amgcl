@@ -35,6 +35,12 @@ on:
       - 'amgcl/coarsening/detail/drop.hpp'
       - 'amgcl/coarsening/detail/galerkin.hpp'
       - 'tests/test_gpu_lair.cpp'
+      - 'amgcl/preconditioner/cpr.hpp'
+      - 'amgcl/preconditioner/cpr_drs.hpp'
+      - 'amgcl/preconditioner/cptr.hpp'
+      - 'amgcl/preconditioner/pressure_transform.hpp'
+      - 'amgcl/preconditioner/schur_pressure_correction.hpp'
+      - 'tests/test_gpu_coupled.cpp'
       - 'tests/test_gpu_async.cpp'
       - 'tests/gpu_counters.hpp'
       - 'tests/test_cuda_batch.cu'
@@ -99,7 +105,7 @@ jobs:
             -DAMGCL_BUILD_TESTS=ON
 
       - name: Build
-        run: cmake --build build -j3 --target solver_cuda solver_cuda_device_setup schur_pressure_correction_cuda cpr_drs_cuda test_solver_cuda test_device_setup_cuda test_cuda_batch test_cuda_polynomial test_cuda_coarse test_small_cg test_grid_cg test_cuda_ilu_device test_gpu_sync_cuda test_gpu_async_cuda test_device_sell_cuda test_multicolor_cuda test_device_dense_cuda test_cuda_rebuild test_lair_cuda gpu_options gpu_options_async
+        run: cmake --build build -j3 --target solver_cuda solver_cuda_device_setup schur_pressure_correction_cuda cpr_drs_cuda test_solver_cuda test_device_setup_cuda test_cuda_batch test_cuda_polynomial test_cuda_coarse test_small_cg test_grid_cg test_cuda_ilu_device test_gpu_sync_cuda test_gpu_async_cuda test_device_sell_cuda test_multicolor_cuda test_device_dense_cuda test_cuda_rebuild test_lair_cuda test_coupled_cuda gpu_options gpu_options_async
 
       - name: Solver example (built-in Poisson problem)
         working-directory: build
@@ -138,6 +144,10 @@ jobs:
       - name: Reduction-based multigrid
         working-directory: build
         run: vgpu run ./tests/test_lair_cuda --log_level=message
+
+      - name: Preconditioners for coupled systems
+        working-directory: build
+        run: vgpu run ./tests/test_coupled_cuda --log_level=message
 
       # The times printed here are those of the simulator
       - name: All of the GPU options

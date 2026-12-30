@@ -285,7 +285,8 @@ Without the coordinates use Chebyshev relaxation:
 Do not use SPAI0 here, which is the default of the runtime interface, with or
 without the coordinates. The preconditioner may not be positive definite then, as
 CG needs. The same holds for `damped_jacobi` with its default damping of 0.72. With
-`precond.relax.damping=0.5` it converges.
+`precond.relax.damping=0.5` it converges, as SPAI0 does with
+`precond.relax.l1_limit=1.9`, but in more iterations than with ILU0.
 
 ### 4. Convection and diffusion
 
@@ -510,6 +511,27 @@ After many rebuilds the old transfer operators may be too bad for the solver to
 converge. This happened with `lair` and strong convection. `adaptive_solver` then
 makes a new setup and continues the solution.
 
+**Newton iterations.** The tolerance of the linear systems follows the convergence
+of the nonlinear residual. This takes fewer linear iterations, and the number of the
+Newton iterations stays about the same:
+
+```cpp
+#include <amgcl/forcing_term.hpp>
+
+amgcl::forcing_term eta;                        // a new one in each time step
+for(int k = 0; k < 50; ++k) {
+    // Find the residual F and the Jacobian J here.
+    if (norm(F) <= target) break;
+
+    solve.tolerance(eta(norm(F), target));      // solve is an amgcl::adaptive_solver
+    std::fill(dx.begin(), dx.end(), 0.0);
+    solve(J, F, dx);
+    // Update the solution here.
+}
+```
+
+Leave `guess.M` at zero here: the corrections are not similar to each other.
+
 `amgcl::online_solver` goes further and chooses between several complete
 configurations. It pays off when the best one changes during the run, and costs
 10 to 20% when one configuration is always the best. See
@@ -583,6 +605,11 @@ solver.type=bicgstab
 [examples/schur_pressure_correction.cpp](examples/schur_pressure_correction.cpp)
 takes these parameters with your matrix. The option `-m '%0:4'` marks each fourth
 unknown, starting from the first one, as the pressure.
+
+With a single precision backend, `amgcl::backend::builtin<float>`, in both of the
+nested solvers the solution takes about 10% less time. The outer solver keeps
+`builtin<double>`, and has to get the original matrix: `solve(A, rhs, x)`.
+Otherwise it uses the rounded matrix of the preconditioner.
 
 **One AMG for the velocity and the pressure.** `kind` tells the velocity
 components and the pressure apart, so that these are not mixed on the coarse
@@ -712,8 +739,21 @@ parameters with `examples/mpi/mpi_solver.cpp`.
 | Many processes, or one setup for many solutions | `precond.relax.type=fsai` instead of ILU0: the iterations hardly depend on the number of processes |
 | Global reductions take a large part of the time on many processes | `solver.type=sketched_gmres`, `solver.s_step=5`: one reduction per five iterations. The gain was only seen in a simulation of 64 processes |
 | Diffusion | none. `aggr.parallel` is not available |
+| `mpi::schur_pressure_correction` | none, the parameters of [case 7](#7-coupled-systems) hold. `pmask` describes the local unknowns |
 | `mpi::pressure_transform` with `mpi::coarsening::unknown_based` | `precond.precond.coarsening.aggr.mis2=true`, `precond.precond.repart.min_per_proc=2000`. `pmask` and `kind` describe the local unknowns |
 | `mpi::cptr` | none. All of the unknowns of a cell should be in the same process |
+
+Check how the processes are bound to the cores when those also use OpenMP threads.
+Open MPI may bind each process to a single core by default, and all threads of the
+process then share that core. With one process and four threads on four cores the total
+time was 3.1 s with the default binding, and 0.86 s when started as below (96^3,
+convection).
+
+```
+OMP_NUM_THREADS=4 OMP_PLACES=cores OMP_PROC_BIND=close mpirun --map-by slot:PE=4 --bind-to core -np 2 ./solver
+```
+
+`PE` is the number of cores per process, the same as `OMP_NUM_THREADS`.
 
 ### 9. GPU
 
@@ -729,6 +769,9 @@ parameters with `examples/mpi/mpi_solver.cpp`.
 | Transfers for the coarsest level | backend `cuda<double, solver::device_dense<double>>`. May add iterations |
 | Repeated analysis in `rebuild()` with ILU0 | `precond.relax.reuse_analysis=true`, CUDA 12.1 or later |
 
+The preconditioners of the coupled systems ([case 7](#7-coupled-systems)) also
+work with these backends. The splitting of the matrix stays on the host.
+
 ## Cautions
 
 | When | What happens | What to do |
@@ -740,7 +783,9 @@ parameters with `examples/mpi/mpi_solver.cpp`.
 | The values of the matrix are changed in place | The relaxation has its own copy, and keeps using the old values | Call `solve.precond().rebuild(A)` |
 | `rebuild()` with the `builtin_sell` backends or MPI | An exception: `allow_rebuild is not set` | Set `precond.allow_rebuild=true` before the setup |
 | `solve(f, x)` with `builtin_sell_bf16` | Does not compile, as the preconditioner has a rounded matrix | Pass the matrix: `solve(As, f, x)` |
-| SPAI0, or `damped_jacobi` with its default damping, for elasticity with `cg` | Hundreds of iterations, or no convergence | Use ILU0 or Chebyshev as in [case 3](#3-linear-elasticity), or set `precond.relax.damping=0.5` for `damped_jacobi` |
+| SPAI0, or `damped_jacobi` with its default damping, for elasticity with `cg` | Hundreds of iterations, or no convergence | Use ILU0 or Chebyshev as in [case 3](#3-linear-elasticity). Otherwise set `precond.relax.l1_limit=1.9` for SPAI0, or `precond.relax.damping=0.5` for `damped_jacobi` |
+| SPAI0 for hexahedral finite elements on flat cells | No convergence | Use Chebyshev as in [case 2](#2-stretched-cells-and-jumps-in-the-coefficients), or set `precond.relax.l1_limit=1.9` |
+| Unstructured grid with cells numbered in no particular order | Matrix products and ILU0 are slower than they could be | Renumber the cells once per grid, with `amgcl::adapter::reorder` or in the mesh generator. In the tests with tetrahedra it took about 20% less time |
 | `lair` for diffusion | Slow, or no convergence | Use smoothed aggregation |
 | `lair` with `one_point=false` for finite elements with SUPG | Slow, or no convergence | Set `one_point=true`, or use ILU0 as in [case 4](#4-convection-and-diffusion) |
 | The preconditioner is kept for many time steps without `rebuild()` | No convergence when the coefficients change a lot | Call `rebuild()`, or use `adaptive_solver` |
@@ -816,6 +861,7 @@ of `amgcl::amg` with the builtin backend.
 
 | Option | Default | Purpose | Helps | Does not help |
 |---|---|---|---|---|
+| `l1_limit` | 0 (off), try 1.9 | Keeps SPAI0 convergent for any symmetric positive definite matrix. Changes only the rows that need it | Hexahedral elements on flat cells, elasticity | Finite volumes: same iterations. Chebyshev or ILU0 may still be faster |
 | `optimal`, `l1` | false | Better Chebyshev polynomials. Use both with `degree=2` | Stretched cells, jumps, elasticity (`degree=4`, `kind=4`) | Convection |
 | `block_rows` | 0 (off), try 1024 | Chebyshev in a single pass over the matrix | Large 2D problems, one thread | Matrices that fit into the cache |
 | `type=fsai` | | Approximate inverse, only uses matrix products | Many processes, one setup for many solutions | A single solution: the setup is longer |

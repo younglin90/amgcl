@@ -34,6 +34,7 @@ THE SOFTWARE.
 #include <memory>
 #include <amgcl/backend/interface.hpp>
 #include <amgcl/value_type/interface.hpp>
+#include <amgcl/relaxation/spai0.hpp>
 #include <amgcl/mpi/util.hpp>
 #include <amgcl/mpi/distributed_matrix.hpp>
 
@@ -47,12 +48,14 @@ struct spai0 {
     typedef typename Backend::value_type               value_type;
     typedef typename Backend::matrix_diagonal          matrix_diagonal;
     typedef typename math::scalar_of<value_type>::type scalar_type;
-    typedef amgcl::detail::empty_params                params;
     typedef typename Backend::params                   backend_params;
+
+    /// Same as in the shared memory version, see amgcl::relaxation::spai0::params.
+    typedef typename amgcl::relaxation::spai0<Backend>::params params;
 
     spai0(
             const distributed_matrix<Backend> &A,
-            const params &, const backend_params &bprm = backend_params()
+            const params &prm = params(), const backend_params &bprm = backend_params()
          )
     {
         typedef backend::crs<value_type> build_matrix;
@@ -68,11 +71,13 @@ struct spai0 {
         for(ptrdiff_t i = 0; i < n; ++i) {
             value_type  num = math::zero<value_type>();
             scalar_type den = math::zero<scalar_type>();
+            scalar_type sum = math::zero<scalar_type>();
 
             for(ptrdiff_t j = A_loc.ptr[i], e = A_loc.ptr[i+1]; j < e; ++j) {
                 value_type v = A_loc.val[j];
                 scalar_type norm_v = math::norm(v);
                 den += norm_v * norm_v;
+                sum += norm_v;
                 if (A_loc.col[j] == i) num += v;
             }
 
@@ -80,6 +85,12 @@ struct spai0 {
                 value_type v = A_rem.val[j];
                 scalar_type norm_v = math::norm(v);
                 den += norm_v * norm_v;
+                sum += norm_v;
+            }
+
+            if (prm.l1_limit > 0) {
+                const scalar_type lim = math::norm(num) * sum / prm.l1_limit;
+                if (den < lim) den = lim;
             }
 
             (*m)[i] = math::inverse(den) * num;

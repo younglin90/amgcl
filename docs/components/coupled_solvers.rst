@@ -492,10 +492,76 @@ adaptive_solver
       ``repeated``, which is set if the old preconditioner has failed, and
       ``guess``, the number of the vectors in the initial approximation.
 
+   .. cpp:function:: void tolerance(double tol)
+
+      Changes the relative tolerance for the next solutions, see
+      :cpp:class:`amgcl::forcing_term`.
+
    .. cpp:function:: void reset()
 
       Requests a complete setup before the next solution, and forgets the
       previous solutions.
+
+forcing_term
+------------
+
+.. cpp:class:: amgcl::forcing_term
+
+   .. rubric:: Include ``<amgcl/forcing_term.hpp>``
+
+   The tolerance of the linear solver in the Newton iterations. The first ones
+   are far from the solution, so there is no use in solving the linear systems
+   accurately there. This is choice 2 with safeguards from [EiWa96]_:
+
+   .. math::
+
+      \eta_k = \gamma \left( \frac{||F_k||}{||F_{k-1}||} \right)^\alpha.
+
+   .. code-block:: cpp
+
+      amgcl::adaptive_solver<Solver> solve(prm);
+
+      for(int step = 0; step < nsteps; ++step) {
+          amgcl::forcing_term eta;
+
+          for(int k = 0; k < 50; ++k) {
+              // ... find the residual F and the Jacobian J ...
+              if (norm(F) <= target) break;
+
+              solve.tolerance(eta(norm(F), target));
+
+              std::fill(dx.begin(), dx.end(), 0.0);
+              solve(J, F, dx);
+              // ... update the solution ...
+          }
+      }
+
+   With :cpp:class:`amgcl::make_solver`, change ``solve.solver().prm.tol``
+   instead. The formula is meant for the Newton method with the exact Jacobian.
+
+   .. cpp:function:: double operator()(double norm, double target = 0)
+
+      Returns the relative tolerance for the next system. ``norm`` is the norm of
+      the nonlinear residual, and the iterations are going to stop when it is
+      below ``target``.
+
+   .. cpp:function:: void reset()
+
+      Starts a new nonlinear problem.
+
+   .. cpp:class:: params
+
+      .. cpp:member:: double max = 0.1
+
+         The largest tolerance, also used for the first system
+
+      .. cpp:member:: double min = 1e-10
+
+         The smallest tolerance
+
+      .. cpp:member:: double gamma = 0.9
+
+      .. cpp:member:: double alpha = 2
 
 setup_schedule
 --------------

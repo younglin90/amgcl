@@ -145,6 +145,7 @@ void test_diagonals(const Matrix &M) {
     check_equal(*backend::diagonal(A),            values(*diagonal(D)));
     check_equal(*backend::diagonal(A, true),      values(*diagonal(D, true)));
     check_equal(*relaxation::spai0_diagonal(A),   values(*spai0_diagonal(D)));
+    check_equal(*relaxation::spai0_diagonal(A, 1.2), values(*spai0_diagonal(D, 1.2)));
 
     BOOST_CHECK_CLOSE(backend::spectral_radius<true >(A), backend::spectral_radius<true >(D), 1e-3);
     BOOST_CHECK_CLOSE(backend::spectral_radius<false>(A), backend::spectral_radius<false>(D), 1e-3);

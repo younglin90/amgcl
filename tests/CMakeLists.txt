@@ -66,6 +66,7 @@ add_amgcl_test(test_pressure_transform test_pressure_transform.cpp)
 add_amgcl_test(test_compact           test_compact.cpp)
 add_amgcl_test(test_chebyshev         test_chebyshev.cpp)
 add_amgcl_test(test_fsai              test_fsai.cpp)
+add_amgcl_test(test_spai0             test_spai0.cpp)
 add_amgcl_test(test_temporal_blocking test_temporal_blocking.cpp)
 foreach(name block_gcr oseen verified_runtime)
     if(name STREQUAL "verified_runtime" AND NOT Boost_FOUND)
@@ -162,6 +163,7 @@ add_amgcl_test(test_initial_guess     test_initial_guess.cpp)
 add_amgcl_test(test_verified_solver   test_verified_solver.cpp)
 add_amgcl_test(test_multi_rhs         test_multi_rhs.cpp)
 add_amgcl_test(test_cptr              test_cptr.cpp)
+add_amgcl_test(test_split_unknowns    test_split_unknowns.cpp)
 add_amgcl_test(test_coupled_rebuild   test_coupled_rebuild.cpp)
 add_amgcl_test(test_adaptive_solver   test_adaptive_solver.cpp)
 
@@ -268,6 +270,7 @@ if (TARGET cuda_target)
     add_cuda_test(test_device_dense_cuda test_device_dense)
     add_cuda_test(test_cuda_rebuild      test_cuda_rebuild)
     add_cuda_test(test_lair_cuda         test_gpu_lair)
+    add_cuda_test(test_coupled_cuda      test_gpu_coupled)
 
     # Count the calls to the CUDA runtime, see gpu_counters.hpp.
     function(add_gpu_counters TEST_NAME)
@@ -287,6 +290,7 @@ if (TARGET cuda_target)
     add_gpu_counters(test_device_dense_cuda)
     add_gpu_counters(test_cuda_rebuild)
     add_gpu_counters(test_lair_cuda)
+    add_gpu_counters(test_coupled_cuda)
     target_compile_definitions(test_cuda_rebuild PRIVATE AMGCL_TEST_CUSPARSE_COUNTERS)
     foreach(f cusparseSpSV_analysis cusparseDcsrilu02_analysis cusparseScsrilu02_analysis)
         target_link_libraries(test_cuda_rebuild "-Wl,--wrap=${f}")
@@ -361,6 +365,7 @@ if (TARGET hip_target)
     add_hip_test(test_device_dense_hip test_device_dense)
     add_hip_test(test_gpu_async_hip    test_gpu_async)
     add_hip_test(test_lair_hip         test_gpu_lair)
+    add_hip_test(test_coupled_hip      test_gpu_coupled)
     target_compile_definitions(test_gpu_async_hip PRIVATE
         AMGCL_GPU_CACHE_DESCRIPTORS AMGCL_GPU_FUSED_OPS AMGCL_GPU_ASYNC_OPS)
 endif()
@@ -401,6 +406,18 @@ if (TARGET mpi_target)
                 ENVIRONMENT "${mpi_test_env}"
                 )
         endforeach()
+    endforeach()
+    # Several threads in each of the processes. Open MPI may bind a process to a
+    # single core by default.
+    foreach(name rebuild krylov cycle coarsening relaxation)
+        add_test(NAME test_mpi_${name}_np2_omp2
+            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 2
+                ${MPIEXEC_PREFLAGS} $<TARGET_FILE:test_mpi_${name}> ${MPIEXEC_POSTFLAGS}
+            )
+        set_tests_properties(test_mpi_${name}_np2_omp2 PROPERTIES
+            PROCESSORS 4
+            ENVIRONMENT "OMP_NUM_THREADS=2;OMPI_MCA_rmaps_base_oversubscribe=1;OMPI_MCA_hwloc_base_binding_policy=none;PRTE_MCA_rmaps_default_mapping_policy=:oversubscribe;PRTE_MCA_hwloc_default_binding_policy=none"
+            )
     endforeach()
     if (TARGET eigen_target)
         foreach(name components direct)

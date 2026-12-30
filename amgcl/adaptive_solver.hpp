@@ -50,6 +50,7 @@ THE SOFTWARE.
 #include <amgcl/detail/rebuild.hpp>
 #include <amgcl/initial_guess.hpp>
 #include <amgcl/setup_schedule.hpp>
+#include <amgcl/solver/detail/tolerance.hpp>
 #include <amgcl/util.hpp>
 
 namespace amgcl {
@@ -84,6 +85,21 @@ struct solver_limits {
 
         template <class Params>
         void init(const Params&, long) {}
+};
+
+// Changes the tolerance in the parameters of a solver.
+struct tolerance_parameter {
+    template <class Params>
+    static auto set(Params &p, double tol, int) -> decltype(static_cast<void>(p.tol = tol)) {
+        p.tol = static_cast<decltype(p.tol)>(tol);
+    }
+
+#ifndef AMGCL_NO_BOOST
+    static void set(boost::property_tree::ptree &p, double tol, int) { p.put("tol", tol); }
+#endif
+
+    template <class Params>
+    static void set(Params&, double, long) {}
 };
 
 /// Counts the applications of the preconditioner, and stops the solver when there are too many.
@@ -305,6 +321,7 @@ class adaptive_solver_base : public non_copyable {
                     fresh.solve = c;
                     fresh.work  = P.count;
                     fresh.iters = std::get<0>(result);
+                    fresh.digits = digits;
                 }
                 solved(result, c);
             }
@@ -312,6 +329,17 @@ class adaptive_solver_base : public non_copyable {
             if (guess) guess->update(x);
 
             return result;
+        }
+
+        /// Changes the relative tolerance for the next solutions.
+        /**
+         * For example, for the inexact Newton method, see amgcl::forcing_term.
+         */
+        void tolerance(double tol) {
+            precondition(tol > 0 && tol < 1, "adaptive_solver: the tolerance should be between zero and one");
+            tolerance_parameter::set(prm.solver.solver, tol, 0);
+            if (S) set_tolerance(S->solver(), tol);
+            digits = -std::log10(tol);
         }
 
         /// Make a complete setup before the next solution.
@@ -359,7 +387,7 @@ class adaptive_solver_base : public non_copyable {
 
     protected:
         adaptive_solver_base(const System &sys, const params &prm, const backend_params &bprm)
-            : prm(prm), bprm(bprm), sys(sys), n(0), plan(prm.schedule), last_setup_cost(0) {}
+            : prm(prm), bprm(bprm), sys(sys), n(0), plan(prm.schedule), last_setup_cost(0), digits(0) {}
 
     private:
         struct timer {
@@ -387,10 +415,14 @@ class adaptive_solver_base : public non_copyable {
         struct reference {
             double setup, solve;
             size_t work, iters; // work is the number of applications of the preconditioner
-            reference() : setup(0), solve(0), work(0), iters(0) {}
+            double digits;
+            reference() : setup(0), solve(0), work(0), iters(0), digits(0) {}
         } fresh;
 
         double last_setup_cost;
+
+        // Accuracy of the solution. Zero means that the tolerance does not change.
+        double digits;
 
         // Replaces x with the combination of the previous solutions.
         template <class Matrix, class Vec1, class Vec2>
@@ -419,7 +451,9 @@ class adaptive_solver_base : public non_copyable {
         // How many times the old preconditioner may be applied.
         double work_limit() const {
             return prm.patience > 0 && fresh.work && fresh.solve > 0
-                ? prm.patience * fresh.work * (1 + fresh.setup / fresh.solve)
+                ? prm.patience * fresh.work * (
+                        (fresh.digits > 0 && digits > 0 ? std::max(1.0, digits / fresh.digits) : 1)
+                        + fresh.setup / fresh.solve)
                 : 0;
         }
 
