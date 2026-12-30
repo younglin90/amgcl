@@ -15,4 +15,5 @@ AMGCL defines the following algorithmic components:
     components/coarsening
     components/coupled_solvers
     components/initial_guess
-   components/mpi
+    components/multi_rhs
+    components/mpi

@@ -155,6 +155,7 @@ add_amgcl_test(test_preconditioners   test_preconditioners.cpp)
 add_amgcl_test(test_sparse_products   test_sparse_products.cpp)
 add_amgcl_test(test_smoothed_aggr_emin test_smoothed_aggr_emin.cpp)
 add_amgcl_test(test_initial_guess     test_initial_guess.cpp)
+add_amgcl_test(test_multi_rhs         test_multi_rhs.cpp)
 add_amgcl_test(test_coupled_rebuild   test_coupled_rebuild.cpp)
 add_amgcl_test(test_adaptive_solver   test_adaptive_solver.cpp)
 
@@ -374,7 +375,7 @@ if (TARGET mpi_target)
         "OMPI_MCA_rmaps_base_oversubscribe=1"
         "PRTE_MCA_rmaps_default_mapping_policy=:oversubscribe"
         )
-    foreach(name spmv rebuild krylov merge partitioned pipeline cycle coarsening components direct preconditioners initial_guess online_solver relaxation)
+    foreach(name spmv rebuild krylov merge partitioned pipeline cycle coarsening components direct preconditioners initial_guess multi_rhs online_solver relaxation)
         add_executable(test_mpi_${name} test_mpi_${name}.cpp)
         target_link_libraries(test_mpi_${name} amgcl mpi_target)
         foreach(np 1 3)

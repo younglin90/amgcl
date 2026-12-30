@@ -47,6 +47,7 @@ dense n/p by n matrix. This may be requested for a few processes as well.
 #include <amgcl/backend/builtin.hpp>
 #include <amgcl/solver/skyline_lu.hpp>
 #include <amgcl/util.hpp>
+#include <amgcl/backend/builtin_multi.hpp>
 #include <amgcl/mpi/util.hpp>
 #include <amgcl/mpi/distributed_matrix.hpp>
 
@@ -54,12 +55,24 @@ namespace amgcl {
 namespace mpi {
 namespace direct {
 
+/// Solver for the global problem.
+template <class value_type, class rhs_type>
+struct skyline_lu_impl {
+    typedef amgcl::solver::skyline_lu<value_type> type;
+};
+
+template <class T, int K>
+struct skyline_lu_impl< T, static_matrix<T, 1, K> > {
+    typedef amgcl::solver::multi_skyline_lu<T, K> type;
+};
+
 /// Provides distributed direct solver interface for Skyline LU solver.
-template <typename value_type>
+/** Rhs is the type of the elements of a vector. */
+template <typename value_type, class Rhs = typename math::rhs_of<value_type>::type>
 class skyline_lu {
     public:
-        typedef amgcl::solver::skyline_lu<value_type> Solver;
-        typedef typename math::rhs_of<value_type>::type rhs_type;
+        typedef typename skyline_lu_impl<value_type, Rhs>::type Solver;
+        typedef Rhs rhs_type;
         typedef backend::crs<value_type> build_matrix;
 
         struct params {
