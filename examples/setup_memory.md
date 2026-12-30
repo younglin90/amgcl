@@ -46,3 +46,22 @@ The product alone on the finest level, median of 5:
 | Poisson 96^3, random order | 4 | 266 | 266, two products |
 
 More than 4 cores, matrices from real cases and NUMA machines were not tested.
+
+## Order of the operations on a level
+
+The relaxation and the backend copies of the matrices used to be created before
+the coarse operator. They are now created after it, when its buffers are already
+released, and each of the matrices in the CRS format is released as soon as its
+backend copy is ready. This matters for the backends with their own storage,
+and for ILU. The hierarchy does not change.
+
+Poisson with SPAI0 and recirculating flow (Pe 10) with ILU0, 128^3, 4 threads.
+The columns are the version without any of the changes, with the triple product,
+and with both.
+
+| Problem | Backend | Peak MB |
+|---|---|---:|
+| Poisson | builtin, double | 1244 / 912 / 904 |
+| Poisson | builtin_sell_bf16, float | 1007 / 821 / 675 |
+| Flow | builtin, double | 1296 / 1201 / 1174 |
+| Flow | builtin_sell, float | 1212 / 997 / 783 |
