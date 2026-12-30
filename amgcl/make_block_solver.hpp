@@ -42,8 +42,8 @@ class make_block_solver {
         std::tuple<size_t, scalar_type> operator()(
                 const Matrix &A, const Vec1 &rhs, Vec2 &&x) const
         {
-            auto F = backend::reinterpret_as_rhs<value_type>(rhs);
-            auto X = backend::reinterpret_as_rhs<value_type>(x);
+            auto &&F = backend::reinterpret_as_rhs<value_type>(rhs);
+            auto &&X = backend::reinterpret_as_rhs<value_type>(x);
 
             return (*S)(A, F, X);
         }
@@ -51,8 +51,8 @@ class make_block_solver {
         template <class Vec1, class Vec2>
         std::tuple<size_t, scalar_type>
         operator()(const Vec1 &rhs, Vec2 &&x) const {
-            auto F = backend::reinterpret_as_rhs<value_type>(rhs);
-            auto X = backend::reinterpret_as_rhs<value_type>(x);
+            auto &&F = backend::reinterpret_as_rhs<value_type>(rhs);
+            auto &&X = backend::reinterpret_as_rhs<value_type>(x);
 
             return (*S)(F, X);
         }

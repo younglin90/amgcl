@@ -45,6 +45,7 @@ THE SOFTWARE.
 #include <vector>
 
 #include <amgcl/backend/builtin.hpp>
+#include <amgcl/backend/detail/mixing.hpp>
 #include <amgcl/backend/detail/thrust_exec.hpp>
 #include <amgcl/backend/detail/thrust_ops.hpp>
 #ifdef AMGCL_GPU_FUSED_OPS
@@ -567,6 +568,20 @@ template <typename T1, class D1, typename T2, class D2, typename C, typename P>
 struct backends_compatible< hip<T1, D1, C, P>, hip<T2, D2, C, P> >
     : std::integral_constant<bool, math::static_rows<T1>::value == math::static_rows<T2>::value>
 {};
+
+namespace detail {
+
+template <typename V, class DirectSolver, typename C, typename P>
+struct scalar_vectors< hip<V, DirectSolver, C, P> > : std::true_type {
+    typedef typename math::scalar_of<V>::type scalar;
+    typedef hip<scalar,
+            typename std::conditional<math::static_rows<V>::value == 1,
+                DirectSolver, solver::hip_skyline_lu<scalar>>::type,
+            C, P> type;
+    static const int precision = 16 * sizeof(scalar) + sizeof(scalar);
+};
+
+} // namespace detail
 
 //---------------------------------------------------------------------------
 // Backend interface implementation

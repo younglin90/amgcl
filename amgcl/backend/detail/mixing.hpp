@@ -71,6 +71,38 @@ struct common_scalar_backend< backend::builtin<V1>, backend::builtin<V2>,
         type;
 };
 
+/// The backend with scalar values in place of the blocks.
+/**
+ * Specialized as std::true_type by the backends where the vectors do not depend
+ * on the block size of the matrices. precision is only used for comparison.
+ */
+template <class Backend, class Enable = void>
+struct scalar_vectors : std::false_type {
+    typedef Backend type;
+    static const int precision = 0;
+};
+
+template <class B1, class B2>
+struct common_scalar_backend<B1, B2,
+    typename std::enable_if<
+        scalar_vectors<B1>::value && scalar_vectors<B2>::value &&
+        !(std::is_same<B1, B2>::value && math::static_rows<typename B1::value_type>::value == 1)
+        >::type>
+{
+    typedef typename std::conditional<
+        (scalar_vectors<B1>::precision >= scalar_vectors<B2>::precision),
+        typename scalar_vectors<B1>::type,
+        typename scalar_vectors<B2>::type
+        >::type type;
+};
+
+/// Metafunction that checks if the backends may be used by the parts of a composite preconditioner.
+/** The parts may have different block sizes. */
+template <class B1, class B2>
+struct composable_backends : backends_compatible<
+    typename scalar_vectors<B1>::type, typename scalar_vectors<B2>::type
+    > {};
+
 } // namespace detail
 } // namespace backend
 } // namespace amgcl

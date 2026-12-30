@@ -280,8 +280,8 @@ struct remote_product<Matrix,
         // Mixed scalar and block types.
         template <class Alpha, class VecX, class VecY>
         void apply(Alpha alpha, const Matrix &A, const VecX &x, VecY &y, std::false_type) const {
-            auto X = backend::reinterpret_as_rhs<value_type>(x);
-            auto Y = backend::reinterpret_as_rhs<value_type>(y);
+            auto &&X = backend::reinterpret_as_rhs<value_type>(x);
+            auto &&Y = backend::reinterpret_as_rhs<value_type>(y);
             apply(alpha, A, X, Y, std::true_type());
         }
 };

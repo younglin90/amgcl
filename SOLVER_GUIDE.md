@@ -710,6 +710,9 @@ parameters with `examples/mpi/mpi_solver.cpp`.
 | Transfers for the coarsest level | backend `cuda<double, solver::device_dense<double>>`. May add iterations |
 | Repeated analysis in `rebuild()` with ILU0 | `precond.relax.reuse_analysis=true`, CUDA 12.1 or later |
 
+The preconditioners of the coupled systems ([case 7](#7-coupled-systems)) also
+work with these backends. The splitting of the matrix stays on the host.
+
 ## Cautions
 
 | When | What happens | What to do |

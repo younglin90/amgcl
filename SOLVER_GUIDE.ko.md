@@ -670,6 +670,8 @@ void setup(Solver::params &prm) {
 | 가장 거친 레벨의 전송 | 백엔드 `cuda<double, solver::device_dense<double>>`. 반복이 늘 수 있음 |
 | ILU0의 `rebuild()`에서 반복되는 분석 | `precond.relax.reuse_analysis=true`, CUDA 12.1 이상 |
 
+결합계의 전처리기([7번](#7-결합계))도 이 백엔드에서 쓸 수 있습니다. 행렬을 나누는 일은 CPU가 합니다.
+
 ## 주의사항
 
 | 상황 | 증상 | 대처 |

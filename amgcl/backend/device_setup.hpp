@@ -37,6 +37,7 @@ THE SOFTWARE.
 #include <type_traits>
 
 #include <amgcl/backend/builtin.hpp>
+#include <amgcl/backend/detail/mixing.hpp>
 #include <amgcl/backend/detail/setup.hpp>
 #include <amgcl/backend/detail/thrust_ops.hpp>
 #include <amgcl/backend/detail/thrust_setup.hpp>
@@ -58,6 +59,8 @@ namespace relaxation { template <class Backend> struct wrapper; }
 
 namespace backend {
 
+template <class Backend> struct device_setup;
+
 namespace detail {
 
 // Matrix used for the setup by the CUDA or HIP backends.
@@ -75,6 +78,10 @@ struct device_matrix< Backend<real, DirectSolver, Col, Ptr> > {
 // Do the matrices of the backend refer to the ones used for the setup?
 template <class Backend>
 struct solve_shares_csr : std::true_type {};
+
+// Only the hierarchies are built on the device.
+template <class Backend>
+struct scalar_vectors< device_setup<Backend> > : scalar_vectors<Backend> {};
 
 } // namespace detail
 

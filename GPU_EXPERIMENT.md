@@ -150,6 +150,33 @@ relaxation is created from scratch if these differ. Needs CUDA 12.1 or later,
 and keeps the work buffer of the factorization between the rebuilds. The
 transfer operators and the patterns of the coarse matrices are reused as before.
 
+## Coupled systems
+
+CPR, CPR-DRS, CPTR, the Schur pressure correction and pressure_transform work with
+the CUDA and HIP backends, including block values, single precision, the sliced
+ELLPACK format, and a hierarchy that is built on the device. The backends of the
+two parts may differ in the block size and in the precision, for example
+
+```cpp
+typedef amgcl::backend::device_bfloat16 half;
+typedef amgcl::static_matrix<float, 4, 4> block;
+
+typedef amgcl::preconditioner::cpr_drs<
+    amgcl::amg<
+        amgcl::backend::device_setup<amgcl::backend::device_sell<amgcl::backend::cuda<float>, half>>,
+        amgcl::coarsening::smoothed_aggregation, amgcl::relaxation::spai0>,
+    amgcl::relaxation::as_preconditioner<
+        amgcl::backend::cuda<block>, amgcl::relaxation::ilu0>
+    > Precond;
+```
+
+The splitting of the system matrix is still done on the host. With 16-bit values
+pass the matrix to the outer solver explicitly. A nested make_solver may use the
+rounded matrices when its solver is preonly, which does not need the matrix.
+
+tests/test_gpu_coupled.cpp compares a single application of each of these with
+the builtin backend, before and after rebuild().
+
 ## CUDA MPI halo regression
 
 With CUDA and MPI enabled, configure with `-DAMGCL_TEST_MPI_CUDA=ON`
