@@ -1,7 +1,11 @@
 // The K-cycle and the aggregation with quality control in the distributed AMG.
 #include <cmath>
+#include <functional>
 #include <iostream>
+#include <map>
 #include <string>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 #include <boost/property_tree/ptree.hpp>
@@ -13,6 +17,9 @@
 #include <amgcl/mpi/distributed_matrix.hpp>
 #include <amgcl/mpi/make_solver.hpp>
 #include <amgcl/mpi/preconditioner.hpp>
+#include <amgcl/mpi/amg.hpp>
+#include <amgcl/mpi/coarsening/smoothed_aggregation.hpp>
+#include <amgcl/mpi/relaxation/spai0.hpp>
 #include <amgcl/mpi/solver/runtime.hpp>
 
 #include "convection_diffusion.hpp"
@@ -142,9 +149,72 @@ struct test {
     }
 };
 
+// Counts the sweeps of the relaxation on each of the levels.
+static std::map<ptrdiff_t, std::pair<int, int>, std::greater<ptrdiff_t>> sweeps;
+
+template <class B>
+struct counting : public amgcl::mpi::relaxation::spai0<B> {
+    typedef amgcl::mpi::relaxation::spai0<B> Base;
+    using Base::Base;
+
+    template <class A, class F, class X, class T>
+    void apply_pre(const A &a, const F &f, X &x, T &t) const {
+        ++sweeps[a.glob_rows()].first;
+        Base::apply_pre(a, f, x, t);
+    }
+    template <class A, class F, class X, class T>
+    void apply_pre_zero(const A &a, const F &f, X &x, T &t) const {
+        ++sweeps[a.glob_rows()].first;
+        Base::apply_pre_zero(a, f, x, t);
+    }
+    template <class A, class F, class X, class T>
+    void apply_post(const A &a, const F &f, X &x, T &t) const {
+        ++sweeps[a.glob_rows()].second;
+        Base::apply_post(a, f, x, t);
+    }
+};
+
+void sweeps_per_level(amgcl::mpi::communicator comm) {
+    typedef amgcl::backend::builtin<double> Backend;
+    typedef amgcl::mpi::amg<
+        Backend, amgcl::mpi::coarsening::smoothed_aggregation<Backend>, counting<Backend>
+        > AMG;
+
+    std::vector<ptrdiff_t> gptr, gcol, ptr(1, 0), col;
+    std::vector<double> gval, val;
+    const ptrdiff_t N = convection_diffusion(20, 0, true, gptr, gcol, gval);
+    const ptrdiff_t beg = N * comm.rank / comm.size, end = N * (comm.rank + 1) / comm.size;
+    const ptrdiff_t n = end - beg;
+    for(ptrdiff_t i = beg; i < end; ++i) {
+        col.insert(col.end(), gcol.begin() + gptr[i], gcol.begin() + gptr[i+1]);
+        val.insert(val.end(), gval.begin() + gptr[i], gval.begin() + gptr[i+1]);
+        ptr.push_back(col.size());
+    }
+
+    AMG::params prm;
+    prm.npre  = {1, 2, 0};
+    prm.npost = {2, 1, 3};
+    prm.coarse_enough = 10;
+    prm.direct_coarse = false;
+
+    AMG P(comm, std::tie(n, ptr, col, val), prm);
+    Backend::vector f(std::vector<double>(n, 1.0)), x(n);
+    P.apply(f, x);
+
+    size_t level = 0;
+    for(auto &s : sweeps) {
+        CHECK(s.second.first  == static_cast<int>(prm.npre[level]));
+        CHECK(s.second.second == static_cast<int>(prm.npost[level]));
+        ++level;
+    }
+    CHECK(level >= 3);
+}
+
 int main(int argc, char *argv[]) {
     amgcl::mpi::init mpi(&argc, &argv);
     amgcl::mpi::communicator world(MPI_COMM_WORLD);
+
+    sweeps_per_level(world);
 
     test<double> scalar(world);
     test< amgcl::static_matrix<double, 2, 2> > block(world);

@@ -132,10 +132,14 @@ class amg {
             unsigned max_levels;
 
             /// Number of pre-relaxations.
-            unsigned npre;
+            /**
+             * Either the same for all levels, or a list like {1, 2}, where the
+             * last value is used on the rest of the levels, see level_sweeps.
+             */
+            level_sweeps npre;
 
             /// Number of post-relaxations.
-            unsigned npost;
+            level_sweeps npost;
 
             /// Number of cycles (1 for V-cycle, 2 for W-cycle, etc.).
             /**
@@ -386,6 +390,7 @@ class amg {
         }
     private:
         struct level {
+            size_t depth = 0; // Number of the level, zero is the finest one.
             size_t m_rows, m_nonzeros;
 
             std::shared_ptr<vector> f;
@@ -629,6 +634,9 @@ class amg {
                 AMGCL_TOC("coarsest level");
             }
 
+            size_t depth = 0;
+            for(auto &lvl : levels) lvl.depth = depth++;
+
             amgcl::detail::init_cycle<Backend>(prm.cycle, levels, bprm,
                     [](const level &l) { return l.rows(); });
         }
@@ -637,16 +645,17 @@ class amg {
         template <class Vec1, class Vec2>
         void pre_relax(const level &lvl, const Vec1 &rhs, Vec2 &x, bool zero_guess) const
         {
-            size_t i = 0;
+            const unsigned npre = prm.npre[lvl.depth];
+            unsigned i = 0;
             if (zero_guess) {
-                if (prm.npre) {
+                if (npre) {
                     amgcl::relaxation::detail::apply_pre_zero(*lvl.relax, *lvl.A, rhs, x, *lvl.t);
                     ++i;
                 } else {
                     backend::clear(x);
                 }
             }
-            for(; i < prm.npre; ++i) lvl.relax->apply_pre(*lvl.A, rhs, x, *lvl.t);
+            for(; i < npre; ++i) lvl.relax->apply_pre(*lvl.A, rhs, x, *lvl.t);
         }
 
         // f = R rhs. The vectors of the coarser levels have the same type.
@@ -705,6 +714,8 @@ class amg {
             level_iterator nxt = lvl, end = levels.end();
             ++nxt;
 
+            const unsigned npost = prm.npost[lvl->depth];
+
             if (nxt == end) {
                 if (lvl->solve) {
                     if (zero_guess) backend::clear(x);
@@ -715,13 +726,13 @@ class amg {
                 } else {
                     AMGCL_TIC("relax");
                     pre_relax(*lvl, rhs, x, zero_guess);
-                    for(size_t i = 0; i < prm.npost; ++i) lvl->relax->apply_post(*lvl->A, rhs, x, *lvl->t);
+                    for(size_t i = 0; i < npost; ++i) lvl->relax->apply_post(*lvl->A, rhs, x, *lvl->t);
                     AMGCL_TOC("relax");
                 }
             } else {
                 for (size_t j = 0; j < prm.ncycle; ++j) {
                     // x is still zero, so the residual is equal to rhs.
-                    const bool x_is_zero = zero_guess && j == 0 && prm.npre == 0;
+                    const bool x_is_zero = zero_guess && j == 0 && prm.npre[lvl->depth] == 0;
 
                     if (x_is_zero) {
                         restrict_rhs(*lvl, rhs, *nxt->f);
@@ -741,7 +752,7 @@ class amg {
                             x_is_zero ? math::zero<scalar_type>() : math::identity<scalar_type>(), x);
 
                     AMGCL_TIC("relax");
-                    for(size_t i = 0; i < prm.npost; ++i)
+                    for(size_t i = 0; i < npost; ++i)
                         lvl->relax->apply_post(*lvl->A, rhs, x, *lvl->t);
                     AMGCL_TOC("relax");
                 }

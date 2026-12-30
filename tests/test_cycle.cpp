@@ -1,12 +1,17 @@
 #define BOOST_TEST_MODULE TestCycle
 #include <boost/test/unit_test.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <complex>
+#include <functional>
+#include <initializer_list>
+#include <map>
 #include <random>
 #include <sstream>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include <amgcl/backend/builtin.hpp>
@@ -16,6 +21,9 @@
 #include <amgcl/amg.hpp>
 #include <amgcl/make_solver.hpp>
 #include <amgcl/coarsening/runtime.hpp>
+#include <amgcl/coarsening/smoothed_aggregation.hpp>
+#include <amgcl/relaxation/spai0.hpp>
+#include <amgcl/solver/cg.hpp>
 #include <amgcl/relaxation/runtime.hpp>
 #include <amgcl/solver/runtime.hpp>
 #include <amgcl/profiler.hpp>
@@ -404,6 +412,84 @@ BOOST_AUTO_TEST_CASE(rebuild)
     }
 }
 
+// SPAI-0 that remembers the number of its applications for each matrix size.
+static std::map<size_t, std::pair<int, int>, std::greater<size_t>> sweeps;
+
+template <class B>
+struct counting : public amgcl::relaxation::spai0<B> {
+    typedef amgcl::relaxation::spai0<B> Base;
+    using Base::Base;
+
+    template <class A, class F, class X, class T>
+    void apply_pre(const A &a, const F &f, X &x, T &t) const {
+        ++sweeps[amgcl::backend::rows(a)].first;
+        Base::apply_pre(a, f, x, t);
+    }
+    template <class A, class F, class X, class T>
+    void apply_pre_zero(const A &a, const F &f, X &x, T &t) const {
+        ++sweeps[amgcl::backend::rows(a)].first;
+        Base::apply_pre_zero(a, f, x, t);
+    }
+    template <class A, class F, class X, class T>
+    void apply_post(const A &a, const F &f, X &x, T &t) const {
+        ++sweeps[amgcl::backend::rows(a)].second;
+        Base::apply_post(a, f, x, t);
+    }
+};
+
+BOOST_AUTO_TEST_CASE(sweeps_per_level)
+{
+    typedef amgcl::backend::builtin<double> Backend;
+    typedef amgcl::make_solver<
+        amgcl::amg<Backend, amgcl::coarsening::smoothed_aggregation, counting>,
+        amgcl::solver::cg<Backend>
+        > Solver;
+
+    problem<double> p(24, 0);
+
+    auto run = [&](amgcl::level_sweeps npre, amgcl::level_sweeps npost, bool direct) {
+        Solver::params prm;
+        prm.precond.npre  = npre;
+        prm.precond.npost = npost;
+        prm.precond.coarse_enough = 10;
+        prm.precond.direct_coarse = direct;
+        prm.precond.allow_rebuild = true;
+
+        Solver S(p.matrix(), prm);
+        std::vector<double> x(p.n);
+
+        size_t iters[2];
+        for(size_t &it : iters) {
+            sweeps.clear();
+            S.precond().apply(p.rhs, x);
+
+            BOOST_REQUIRE_GE(sweeps.size(), 2);
+            size_t level = 0;
+            for(auto &s : sweeps) {
+                BOOST_CHECK_EQUAL(s.second.first,  npre[level]);
+                BOOST_CHECK_EQUAL(s.second.second, npost[level]);
+                ++level;
+            }
+
+            std::fill(x.begin(), x.end(), 0.0);
+            double error;
+            std::tie(it, error) = S(p.rhs, x);
+            BOOST_CHECK_SMALL(error, 1e-8);
+
+            S.precond().rebuild(p.matrix());
+        }
+        BOOST_CHECK_EQUAL(iters[0], iters[1]);
+        return iters[0];
+    };
+
+    const size_t v11 = run(1, 1, true);
+    const size_t v12 = run({1, 2}, {1, 2}, true);
+    BOOST_TEST_MESSAGE("iterations: " << v11 << " / " << v12);
+    BOOST_CHECK_LT(v12, v11);
+
+    run({2, 1, 3}, {2, 1, 3}, false);
+}
+
 BOOST_AUTO_TEST_CASE(parameters)
 {
     using namespace amgcl::cycle_kind;
@@ -430,6 +516,33 @@ BOOST_AUTO_TEST_CASE(parameters)
     a.get(p, "cycle.");
     amgcl::cycle_params b(p.get_child("cycle"));
     BOOST_CHECK(b.type == krylov && b.kappa == 3 && b.tol == 0.5 && !b.galerkin);
+
+    // Number of sweeps per level.
+    auto parse = [](const std::string &str) {
+        boost::property_tree::ptree q;
+        q.put("npre", str);
+        return q.get<amgcl::level_sweeps>("npre");
+    };
+    const std::initializer_list<unsigned> list = {1, 0, 3};
+    const amgcl::level_sweeps one, two = 2, many(list);
+    BOOST_CHECK(one[0] == 1 && one[7] == 1);
+    BOOST_CHECK(two[0] == 2 && two[7] == 2);
+    BOOST_CHECK(many[0] == 1 && many[1] == 0 && many[2] == 3 && many[7] == 3);
+    BOOST_CHECK(parse("2") == two);
+    BOOST_CHECK(parse("1,0,3") == many);
+    BOOST_CHECK(parse("1, 0, 3") == many);
+    BOOST_CHECK(many != two);
+    for(const char *str : {"", ",", "1,", "-1", "1,-2", "1 2", "a", "1,b"})
+        BOOST_CHECK_THROW(parse(str), boost::property_tree::ptree_bad_data);
+    const std::initializer_list<unsigned> none = {};
+    BOOST_CHECK_THROW(amgcl::level_sweeps empty(none), std::runtime_error);
+
+    AMG::params sprm;
+    sprm.npre = {1, 2};
+    boost::property_tree::ptree sp;
+    sprm.get(sp);
+    BOOST_CHECK_EQUAL(sp.get<std::string>("npre"), "1,2");
+    BOOST_CHECK_EQUAL(sp.get<std::string>("npost"), "1");
 
     // It is not clear what the combination would mean.
     problem<double> q(10, 0);
