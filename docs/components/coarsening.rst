@@ -220,8 +220,9 @@ parameters:
          elasticity) problems. The aggregates do not depend on the number of
          OpenMP threads, and are the same as the ones found during the setup on
          a GPU. The algorithm is always parallel, so the ``parallel`` parameter
-         has no effect when this one is set. The distributed (MPI) coarsening
-         does not support the parameter.
+         has no effect when this one is set. The distributed (MPI) version of
+         the algorithm finds the same aggregates no matter how the matrix is
+         split between the processes, see :doc:`mpi`.
 
       .. cpp:member:: int block_size = 1
 

@@ -31,6 +31,7 @@ THE SOFTWARE.
  * \brief  Distributed PMIS aggregation.
  */
 
+#include <algorithm>
 #include <tuple>
 #include <memory>
 #include <numeric>
@@ -42,6 +43,7 @@ THE SOFTWARE.
 #include <amgcl/mpi/distributed_matrix.hpp>
 #include <amgcl/coarsening/tentative_prolongation.hpp>
 #include <amgcl/coarsening/detail/strength.hpp>
+#include <amgcl/coarsening/detail/mis2_priority.hpp>
 
 namespace amgcl {
 namespace mpi {
@@ -73,10 +75,21 @@ struct pmis {
         // amgcl::coarsening::plain_aggregates::params.
         float       eps_signed;
 
+        // Build the aggregates around a maximal independent set of distance two
+        // (disabled by default), see amgcl::coarsening::plain_aggregates::params.
+        /*
+         * Does not need the square of the connectivity graph, which makes the
+         * setup cheaper: only the values for the adjacent variables of the other
+         * processes are exchanged. The processes do not wait for each other, and
+         * the aggregates do not depend on how the matrix is split between the
+         * processes (as long as the order of the variables is the same).
+         */
+        bool        mis2;
+
         // Block size for non-scalar problems.
         unsigned    block_size;
 
-        params() : eps_strong(0.08), symmetrize(true), eps_signed(0), block_size(1) { }
+        params() : eps_strong(0.08), symmetrize(true), eps_signed(0), mis2(false), block_size(1) { }
 
 #ifndef AMGCL_NO_BOOST
         params(const boost::property_tree::ptree &p)
@@ -84,9 +97,10 @@ struct pmis {
               AMGCL_PARAMS_IMPORT_VALUE(p, eps_strong),
               AMGCL_PARAMS_IMPORT_VALUE(p, symmetrize),
               AMGCL_PARAMS_IMPORT_VALUE(p, eps_signed),
+              AMGCL_PARAMS_IMPORT_VALUE(p, mis2),
               AMGCL_PARAMS_IMPORT_VALUE(p, block_size)
         {
-            check_params(p, {"nullspace", "eps_strong", "symmetrize", "eps_signed", "block_size"});
+            check_params(p, {"nullspace", "eps_strong", "symmetrize", "eps_signed", "mis2", "block_size"});
         }
 
         void get(boost::property_tree::ptree &p, const std::string &path) const {
@@ -94,6 +108,7 @@ struct pmis {
             AMGCL_PARAMS_EXPORT_VALUE(p, path, eps_strong);
             AMGCL_PARAMS_EXPORT_VALUE(p, path, symmetrize);
             AMGCL_PARAMS_EXPORT_VALUE(p, path, eps_signed);
+            AMGCL_PARAMS_EXPORT_VALUE(p, path, mis2);
             AMGCL_PARAMS_EXPORT_VALUE(p, path, block_size);
         }
 #endif
@@ -110,7 +125,9 @@ struct pmis {
         if (prm.block_size == 1) {
             conn = conn_strength(A);
 
-            ptrdiff_t naggr = aggregates(*conn, state, owner);
+            ptrdiff_t naggr = prm.mis2
+                ? aggregates_mis2(*conn, state, owner)
+                : aggregates(*conn, state, owner);
             p_tent = tentative_prolongation(A, naggr, state, owner);
         } else {
             typedef typename math::scalar_of<value_type>::type scalar;
@@ -136,7 +153,9 @@ struct pmis {
             std::vector<ptrdiff_t> state_pw(np);
             std::vector<int>       owner_pw(np);
 
-            ptrdiff_t naggr = aggregates(*conn_pw, state_pw, owner_pw);
+            ptrdiff_t naggr = prm.mis2
+                ? aggregates_mis2(*conn_pw, state_pw, owner_pw)
+                : aggregates(*conn_pw, state_pw, owner_pw);
 
             conn = std::make_shared< distributed_matrix<bool_backend> >(
                     A.comm(), A.row_partition(), A.col_partition(),
@@ -879,6 +898,237 @@ struct pmis {
         return naggr;
     }
 
+    // Gets the values for the ghosts, those follow the n local values.
+    template <typename T>
+    static void fill_ghosts(const comm_pattern<bool_backend> &C, ptrdiff_t n, std::vector<T> &v) {
+        std::vector<T> buf(C.send.count());
+        for(size_t i = 0; i < buf.size(); ++i) buf[i] = v[C.send.col[i]];
+        C.exchange(buf.data(), v.data() + n);
+    }
+
+    // Updates the priorities of the ghosts, those follow the n local ones.
+    /*
+     * The priority may only change while it is undecided. So there are no more
+     * messages between a pair of processes after the one without undecided
+     * values, and both of the processes know that.
+     */
+    class ghost_priorities {
+        public:
+            ghost_priorities(const comm_pattern<bool_backend> &C, ptrdiff_t n, int tag)
+                : C(C), n(n), tag(tag), comm(C.mpi_comm()), buf(C.send.count()),
+                  sending(C.send.nbr.size()), receiving(C.recv.nbr.size())
+            {
+                for(size_t i = 0; i < sending.size();   ++i) sending[i]   = i;
+                for(size_t i = 0; i < receiving.size(); ++i) receiving[i] = i;
+            }
+
+            // There is nothing left to exchange.
+            bool done() const { return sending.empty() && receiving.empty(); }
+
+            void operator()(std::vector<uint64_t> &v) {
+                req.resize(sending.size() + receiving.size());
+                MPI_Request *r = req.data();
+
+                for(size_t i : receiving) {
+                    const ptrdiff_t beg = C.recv.ptr[i], end = C.recv.ptr[i+1];
+                    MPI_Irecv(&v[n + beg], static_cast<int>(end - beg), datatype<uint64_t>(),
+                            static_cast<int>(C.recv.nbr[i]), tag, comm, r++);
+                }
+
+                for(size_t i : sending) {
+                    const ptrdiff_t beg = C.send.ptr[i], end = C.send.ptr[i+1];
+                    for(ptrdiff_t j = beg; j < end; ++j) buf[j] = v[C.send.col[j]];
+                    MPI_Isend(&buf[beg], static_cast<int>(end - beg), datatype<uint64_t>(),
+                            static_cast<int>(C.send.nbr[i]), tag, comm, r++);
+                }
+
+                AMGCL_TIC("MPI Wait");
+                MPI_Waitall(static_cast<int>(req.size()), req.data(), MPI_STATUSES_IGNORE);
+                AMGCL_TOC("MPI Wait");
+
+                remove_decided(sending,   C.send.ptr, buf.data());
+                remove_decided(receiving, C.recv.ptr, v.data() + n);
+            }
+
+        private:
+            const comm_pattern<bool_backend> &C;
+            ptrdiff_t n;
+            int tag;
+            communicator comm;
+            std::vector<uint64_t> buf;
+            std::vector<size_t> sending, receiving;
+            std::vector<MPI_Request> req;
+
+            static void remove_decided(std::vector<size_t> &nbr,
+                    const std::vector<ptrdiff_t> &ptr, const uint64_t *v)
+            {
+                nbr.erase(std::remove_if(nbr.begin(), nbr.end(), [&](size_t i) {
+                    return std::none_of(v + ptr[i], v + ptr[i+1], [](uint64_t p) {
+                        return (p & amgcl::coarsening::detail::mis2_priority::undecided) != 0;
+                    });
+                }), nbr.end());
+            }
+    };
+
+    // Builds the aggregates around a maximal independent set of distance two.
+    /*
+     * The distributed version of plain_aggregates::aggregate_mis2(). Only needs
+     * the values for the ghosts of the connectivity graph: the variables within
+     * the distance of two are reached with two exchanges. A process stops as soon
+     * as there is nothing left to do for it and for its neighbors, so there are
+     * no global reductions.
+     *
+     * N. Bell, S. Dalton, L. N. Olson, Exposing Fine-Grained Parallelism in
+     * Algebraic Multigrid Methods, SIAM J. Sci. Comput. 34 (2012) C123-C152.
+     * B. Kelley, S. Rajamanickam, Parallel, Portable Algorithms for Distance-2
+     * Maximal Independent Set and Graph Coarsening, IPDPS 2022.
+     */
+    ptrdiff_t aggregates_mis2(
+            const distributed_matrix<bool_backend> &A,
+            std::vector<ptrdiff_t> &loc_state,
+            std::vector<int>       &loc_owner
+            )
+    {
+        typedef amgcl::coarsening::detail::mis2_priority priority;
+
+        AMGCL_TIC("MIS2");
+        const bool_matrix &A_loc = *A.local();
+        const bool_matrix &A_rem = *A.remote();
+        const comm_pattern<bool_backend> &C = A.cpat();
+
+        communicator comm = A.comm();
+
+        const ptrdiff_t n     = A_loc.nrows;
+        const ptrdiff_t shift = A.loc_col_shift();
+        const ptrdiff_t nrecv = C.recv.count();
+
+        comm.check(static_cast<uint64_t>(A.glob_rows()) < (UINT64_C(1) << priority::index_bits),
+                "The matrix is too big");
+
+        std::vector<ptrdiff_t> ghost(A_rem.nnz);
+#pragma omp parallel for
+        for(ptrdiff_t j = 0; j < static_cast<ptrdiff_t>(A_rem.nnz); ++j)
+            ghost[j] = C.local_index(A_rem.col[j]);
+
+        // The values for the ghosts follow the local ones.
+        std::vector<uint64_t> key(n + nrecv), top(n + nrecv);
+
+        // The highest of the init and the priorities of the neighbors.
+        auto highest = [&](ptrdiff_t i, uint64_t init, const std::vector<uint64_t> &p) {
+            for(ptrdiff_t j = A_loc.ptr[i], e = A_loc.ptr[i+1]; j < e; ++j)
+                init = std::max(init, p[A_loc.col[j]]);
+            for(ptrdiff_t j = A_rem.ptr[i], e = A_rem.ptr[i+1]; j < e; ++j)
+                init = std::max(init, p[n + ghost[j]]);
+            return init;
+        };
+
+#pragma omp parallel for
+        for(ptrdiff_t i = 0; i < n; ++i) {
+            // Lonely nodes are only connected to themselves.
+            const bool lonely =
+                A_loc.ptr[i+1] - A_loc.ptr[i] + A_rem.ptr[i+1] - A_rem.ptr[i] == 1;
+
+            loc_state[i] = lonely ? pmis::deleted : pmis::undone;
+            key[i] = top[i] = lonely ? 0 : priority::get(i + shift);
+        }
+
+        ghost_priorities exchange_key(C, n, tag_mis2_key);
+        ghost_priorities exchange_top(C, n, tag_mis2_top);
+
+        // At least the undecided variable with the highest priority is decided on
+        // each iteration, so the loop always ends.
+        for(ptrdiff_t left = n; left > 0 || !exchange_key.done() || !exchange_top.done(); ) {
+            exchange_key(key);
+
+#pragma omp parallel for schedule(dynamic,4096)
+            for(ptrdiff_t i = 0; i < n; ++i)
+                if (top[i] & priority::undecided) top[i] = highest(i, key[i], key);
+
+            exchange_top(top);
+
+            left = 0;
+#pragma omp parallel for schedule(dynamic,4096) reduction(+:left)
+            for(ptrdiff_t i = 0; i < n; ++i) {
+                if (!(key[i] & priority::undecided)) continue;
+
+                const uint64_t max = highest(i, top[i], top);
+
+                if (max == key[i])
+                    key[i] = priority::selected;
+                else if (max & priority::selected)
+                    key[i] = 0;
+                else
+                    ++left;
+            }
+        }
+
+        // Global numbers of the aggregates.
+        ptrdiff_t naggr = 0;
+        for(ptrdiff_t i = 0; i < n; ++i)
+            if (key[i] & priority::selected) ++naggr;
+
+        const std::vector<ptrdiff_t> dom = comm.exclusive_sum(naggr);
+
+        std::vector<ptrdiff_t> id(n + nrecv), prev;
+        for(ptrdiff_t i = 0, k = dom[comm.rank]; i < n; ++i)
+            id[i] = (key[i] & priority::selected) ? k++ : loc_state[i];
+
+        // The rest of the variables are at most two steps away from the selected
+        // ones. Those with several adjacent aggregates join the one they have the
+        // most connections with. The connections are visited in the order of
+        // their global numbers, so that the choice does not depend on the
+        // partitioning.
+        for(int step = 0; step < 2; ++step) {
+            fill_ghosts(C, n, id);
+            prev = id;
+
+#pragma omp parallel
+            {
+                std::vector<ptrdiff_t> nbr;
+
+#pragma omp for schedule(dynamic,4096)
+                for(ptrdiff_t i = 0; i < n; ++i) {
+                    if (prev[i] != pmis::undone) continue;
+
+                    nbr.clear();
+                    ptrdiff_t j = A_rem.ptr[i], e = A_rem.ptr[i+1];
+                    for(; j < e && A_rem.col[j] < shift; ++j)
+                        nbr.push_back(prev[n + ghost[j]]);
+                    for(ptrdiff_t k = A_loc.ptr[i]; k < A_loc.ptr[i+1]; ++k)
+                        nbr.push_back(prev[A_loc.col[k]]);
+                    for(; j < e; ++j)
+                        nbr.push_back(prev[n + ghost[j]]);
+
+                    ptrdiff_t most = 0;
+                    for(auto a = nbr.begin(); a != nbr.end(); ++a) {
+                        if (*a < 0 || *a == id[i]) continue;
+
+                        const ptrdiff_t m = std::count(a, nbr.end(), *a);
+                        if (m > most) {
+                            most  = m;
+                            id[i] = *a;
+                        }
+                    }
+                }
+            }
+        }
+
+#pragma omp parallel for
+        for(ptrdiff_t i = 0; i < n; ++i) {
+            if (id[i] < 0) {
+                loc_owner[i] = -1;
+            } else {
+                const int d = static_cast<int>(
+                        std::upper_bound(dom.begin(), dom.end(), id[i]) - dom.begin()) - 1;
+                loc_owner[i] = d;
+                loc_state[i] = id[i] - dom[d];
+            }
+        }
+        AMGCL_TOC("MIS2");
+
+        return naggr;
+    }
+
     std::shared_ptr<matrix>
     tentative_prolongation(const matrix &A, ptrdiff_t naggr,
             std::vector<ptrdiff_t> &state, std::vector<int> &owner)
@@ -1287,6 +1537,9 @@ struct pmis {
     private:
         static const int undone = -2;
         static const int deleted = -1;
+
+        static const int tag_mis2_key = 4021;
+        static const int tag_mis2_top = 4022;
 
         static const int tag_exc_agg = 4011;
         static const int tag_exc_dof = 4012;
