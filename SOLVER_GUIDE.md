@@ -483,20 +483,33 @@ Do not rebuild when the matrix has not changed. After a large change, such as in
 the first steps, a new setup gives fewer iterations.
 
 **An automatic choice** between keeping, rebuilding, and setting up again, from the
-measured times:
+measured times. The initial approximation is included. Try this first for time
+stepping:
 
 ```cpp
 #include <amgcl/adaptive_solver.hpp>
 
 amgcl::adaptive_solver<Solver>::params prm;
 prm.solver.precond.allow_rebuild = true;
+prm.solver.precond.coarse_enough = 1000;
+prm.guess.M = 4;                                // number of the previous solutions to use
+prm.guess.symmetric = true;                     // only for symmetric positive definite matrices
 amgcl::adaptive_solver<Solver> solve(prm);
 
 for(int step = 0; step < nsteps; ++step) {
     // Update the values of A and f here.
-    std::tie(iters, error) = solve(A, f, x);
+    std::tie(iters, error) = solve(A, f, x);    // the initial x is only used in the first step
 }
 ```
+
+Use `coarse_enough=1000` instead of the default 3000 when the hierarchy is rebuilt
+often: the direct factorization of the coarsest matrix gets shorter. The time per step
+was up to two times shorter with less than 400 thousand rows, and the same in larger
+problems.
+
+After many rebuilds the old transfer operators may be too bad for the solver to
+converge. This happened with `lair` and strong convection. `adaptive_solver` then
+makes a new setup and continues the solution.
 
 `amgcl::online_solver` goes further and chooses between several complete
 configurations. It pays off when the best one changes during the run, and costs
