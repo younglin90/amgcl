@@ -150,6 +150,17 @@ relaxation is created from scratch if these differ. Needs CUDA 12.1 or later,
 and keeps the work buffer of the factorization between the rebuilds. The
 transfer operators and the patterns of the coarse matrices are reused as before.
 
+## Reduction-based multigrid
+
+coarsening::lair with spai0, the drops of the small entries (drop_r, drop_a) and
+one_point works with the CUDA and HIP backends, also in single precision and with
+device_sell. The setup runs on the host. The rebuild may run on the device with
+device_setup: the Galerkin products and the removal of the small entries need no
+transfers there, and only the matrix of the coarsest level is copied to the host.
+
+test_lair_cuda checks this on the simulated GPU, and compares the iterations with
+the ones of the builtin backend.
+
 ## CUDA MPI halo regression
 
 With CUDA and MPI enabled, configure with `-DAMGCL_TEST_MPI_CUDA=ON`
