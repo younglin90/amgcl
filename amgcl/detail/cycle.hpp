@@ -38,6 +38,7 @@ THE SOFTWARE.
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include <amgcl/backend/interface.hpp>
@@ -288,7 +289,9 @@ void init_cycle(const cycle_params &prm, Levels &levels,
  * Linear Algebra Appl. 15 (2008), 473-487.
  */
 template <class Matrix, class Vector, class InnerProduct, class Solve>
-void krylov_correction(
+typename std::enable_if<
+    math::static_cols<typename backend::value_type<Vector>::type>::value == 1>::type
+krylov_correction(
         const cycle_params &prm, const Matrix &A, Vector &r, Vector &x,
         const cycle_workspace<Vector> &work,
         const InnerProduct &inner_product, const Solve &solve
@@ -391,6 +394,18 @@ void krylov_correction(
     }
 
     backend::axpby(b, c, a, x);
+}
+
+/// The coefficients differ between the right-hand sides, see builtin_multi.
+template <class Matrix, class Vector, class InnerProduct, class Solve>
+typename std::enable_if<
+    (math::static_cols<typename backend::value_type<Vector>::type>::value > 1)>::type
+krylov_correction(
+        const cycle_params&, const Matrix&, Vector&, Vector&,
+        const cycle_workspace<Vector>&, const InnerProduct&, const Solve&
+        )
+{
+    throw std::logic_error("cycle.type=krylov does not support several right-hand sides");
 }
 
 } // namespace detail

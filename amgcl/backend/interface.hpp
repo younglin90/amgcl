@@ -79,6 +79,17 @@ struct value_type {
     typedef typename T::value_type type;
 };
 
+/// Metafunction that returns the type of an element of a vector.
+/**
+ * This is what the matrices of the backend are multiplied by. Depends on the
+ * type of the matrix elements, unless the backend is specialized for several
+ * right-hand sides.
+ */
+template <class Backend, class Enable = void>
+struct rhs_of {
+    typedef typename math::rhs_of<typename Backend::value_type>::type type;
+};
+
 /// Metafunction that returns column type of a matrix.
 template <class T, class Enable = void>
 struct col_type {

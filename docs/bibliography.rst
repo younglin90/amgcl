@@ -45,6 +45,7 @@ Bibliography
 .. [Nota12] Notay, Yvan. `Aggregation-based algebraic multigrid for convection-diffusion equations <https://doi.org/10.1137/110835347>`_. SIAM Journal on Scientific Computing 34.4 (2012): A2288-A2316.
 .. [NoVa08] Notay, Yvan, and Panayot S. Vassilevski. `Recursive Krylov-based multigrid cycles <https://doi.org/10.1002/nla.542>`_. Numerical Linear Algebra with Applications 15.5 (2008): 473-487.
 .. [PaSa75] Paige, Christopher C., and Michael A. Saunders. `Solution of sparse indefinite systems of linear equations <https://doi.org/10.1137/0712047>`_. SIAM Journal on Numerical Analysis 12.4 (1975): 617-629.
+.. [PlTA26] Plana-Riu, Josep, et al. `Exploiting repeated matrix block structures for more efficient CFD on modern supercomputers <https://arxiv.org/abs/2508.06710>`_. arXiv preprint arXiv:2508.06710 (2026).
 .. [Saad03] Saad, Yousef. Iterative methods for sparse linear systems. Siam, 2003.
 .. [SaTu08] Sala, Marzio, and Raymond S. Tuminaro. `A new Petrov-Galerkin smoothed aggregation preconditioner for nonsymmetric linear systems <https://doi.org/10.1137/060659545>`_. SIAM Journal on Scientific Computing 31.1 (2008): 143-166.
 .. [SiTS26] Siefert, C. M., Tuminaro, R. S., & Sunderland, D. J. (2026). `Improving smoothed aggregation AMG robustness on stretched mesh applications <https://arxiv.org/abs/2601.20119>`_. arXiv:2601.20119.

@@ -155,7 +155,7 @@ struct gauss_seidel {
                 const Matrix &A, const VectorRHS &rhs, VectorX &x, bool forward)
         {
             typedef typename backend::value_type<Matrix>::type val_type;
-            typedef typename math::rhs_of<val_type>::type rhs_type;
+            typedef typename backend::rhs_of<Backend>::type rhs_type;
 
             const ptrdiff_t n = backend::rows(A);
 
@@ -185,7 +185,7 @@ struct gauss_seidel {
         template <bool forward>
         struct parallel_sweep {
             typedef typename Backend::value_type value_type;
-            typedef typename math::rhs_of<value_type>::type rhs_type;
+            typedef typename backend::rhs_of<Backend>::type rhs_type;
 
             struct task {
                 ptrdiff_t beg, end;
