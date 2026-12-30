@@ -31,13 +31,13 @@ THE SOFTWARE.
  */
 
 #include <algorithm>
-#include <cstdint>
 #include <memory>
 #include <numeric>
 #include <tuple>
 #include <vector>
 
 #include <amgcl/backend/builtin.hpp>
+#include <amgcl/coarsening/detail/cf_split.hpp>
 #include <amgcl/coarsening/detail/drop.hpp>
 #include <amgcl/coarsening/detail/galerkin.hpp>
 #include <amgcl/util.hpp>
@@ -108,9 +108,18 @@ struct lair {
          */
         float drop_a;
 
+        /// Share of the fine points moved to the coarse set after the splitting.
+        /**
+         * Selects the points with the least diagonally dominant rows of
+         * \f$A_{FF}\f$, where the restriction is the least accurate. Reduces the
+         * number of iterations for unstructured grids, and makes the hierarchy
+         * larger. Nothing is moved when this is zero.
+         */
+        float dominance;
+
         params() :
             eps_strong(0.25f), eps_restrict(0.05f), degree(1), one_point(false),
-            drop_r(0), drop_a(0)
+            drop_r(0), drop_a(0), dominance(0)
         {}
 
 #ifndef AMGCL_NO_BOOST
@@ -120,10 +129,11 @@ struct lair {
               AMGCL_PARAMS_IMPORT_VALUE(p, degree),
               AMGCL_PARAMS_IMPORT_VALUE(p, one_point),
               AMGCL_PARAMS_IMPORT_VALUE(p, drop_r),
-              AMGCL_PARAMS_IMPORT_VALUE(p, drop_a)
+              AMGCL_PARAMS_IMPORT_VALUE(p, drop_a),
+              AMGCL_PARAMS_IMPORT_VALUE(p, dominance)
         {
             check_params(p, {"eps_strong", "eps_restrict", "degree",
-                    "one_point", "drop_r", "drop_a"});
+                    "one_point", "drop_r", "drop_a", "dominance"});
         }
 
         void get(boost::property_tree::ptree &p, const std::string &path) const {
@@ -133,6 +143,7 @@ struct lair {
             AMGCL_PARAMS_EXPORT_VALUE(p, path, one_point);
             AMGCL_PARAMS_EXPORT_VALUE(p, path, drop_r);
             AMGCL_PARAMS_EXPORT_VALUE(p, path, drop_a);
+            AMGCL_PARAMS_EXPORT_VALUE(p, path, dominance);
         }
 #endif
     } prm;
@@ -142,6 +153,8 @@ struct lair {
                 "lAIR: degree should be either 1 or 2");
         precondition(prm.drop_r >= 0 && prm.drop_r < 1 && prm.drop_a >= 0 && prm.drop_a < 1,
                 "lAIR: drop tolerances should be in the range [0, 1)");
+        precondition(prm.dominance >= 0 && prm.dominance < 1,
+                "lAIR: dominance should be in the range [0, 1)");
     }
 
     /// \copydoc amgcl::coarsening::aggregation::transfer_operators
@@ -167,7 +180,20 @@ struct lair {
             amax[i] = m;
         }
 
-        cf = split(A, nrm, amax);
+        {
+            std::vector<char> strong(nrm.size());
+#pragma omp parallel for
+            for(ptrdiff_t i = 0; i < n; ++i)
+                for(ptrdiff_t j = A.ptr[i], e = A.ptr[i+1]; j < e; ++j)
+                    strong[j] = A.col[j] != i && nrm[j] > 0 && nrm[j] >= prm.eps_strong * amax[i];
+
+            // The points without strong connections become fine.
+            cf = detail::pmis(detail::strong_graph(A, strong));
+        }
+
+        if (prm.dominance > 0)
+            detail::improve_dominance(A, nrm, n, cf, prm.dominance,
+                    [](Scalar&) {}, [](std::vector<ptrdiff_t>&) {});
         AMGCL_TOC("C/F split");
 
         std::vector<ptrdiff_t> cidx(n, -1), cpt;
@@ -230,107 +256,6 @@ struct lair {
         // The distributed version reuses the interpolation and the restriction.
         template <class B>
         friend struct amgcl::mpi::coarsening::lair;
-
-        // Pseudorandom weight that does not depend on the number of threads.
-        static uint32_t hash(uint64_t i) {
-            i = (i ^ (i >> 30)) * UINT64_C(0xbf58476d1ce4e5b9);
-            i = (i ^ (i >> 27)) * UINT64_C(0x94d049bb133111eb);
-            return static_cast<uint32_t>(i ^ (i >> 31));
-        }
-
-        // Parallel modified independent set (PMIS).
-        // The points without strong connections become fine.
-        template <class Matrix, class Scalar>
-        std::vector<char> split(
-                const Matrix &A, const std::vector<Scalar> &nrm, const std::vector<Scalar> &amax
-                ) const
-        {
-            const ptrdiff_t n = backend::rows(A);
-
-            std::vector<char> strong(nrm.size());
-            std::vector<ptrdiff_t> tptr(n + 1, 0);
-
-#pragma omp parallel for
-            for(ptrdiff_t i = 0; i < n; ++i)
-                for(ptrdiff_t j = A.ptr[i], e = A.ptr[i+1]; j < e; ++j)
-                    strong[j] = A.col[j] != i && nrm[j] > 0 && nrm[j] >= prm.eps_strong * amax[i];
-
-            // Transposed strength graph.
-            for(size_t j = 0; j < strong.size(); ++j)
-                if (strong[j]) ++tptr[A.col[j] + 1];
-            std::partial_sum(tptr.begin(), tptr.end(), tptr.begin());
-
-            std::vector<ptrdiff_t> tcol(tptr[n]);
-            {
-                std::vector<ptrdiff_t> head(tptr.begin(), tptr.end() - 1);
-                for(ptrdiff_t i = 0; i < n; ++i)
-                    for(ptrdiff_t j = A.ptr[i], e = A.ptr[i+1]; j < e; ++j)
-                        if (strong[j]) tcol[head[A.col[j]]++] = i;
-            }
-
-            // Is the point i preferred to the point j? The points that
-            // influence more of the others come first.
-            auto wins = [&](ptrdiff_t i, ptrdiff_t j) {
-                const ptrdiff_t wi = tptr[i+1] - tptr[i], wj = tptr[j+1] - tptr[j];
-                if (wi != wj) return wi > wj;
-                const uint32_t hi = hash(i), hj = hash(j);
-                return hi != hj ? hi > hj : i > j;
-            };
-
-            std::vector<char> cf(n), next;
-            std::vector<ptrdiff_t> active;
-
-            for(ptrdiff_t i = 0; i < n; ++i) {
-                // Nobody depends on the point, so it is useless as a coarse one.
-                cf[i] = tptr[i+1] == tptr[i] ? 'F' : 'U';
-                if (cf[i] == 'U') active.push_back(i);
-            }
-
-            while(!active.empty()) {
-                const ptrdiff_t m = active.size();
-                next.assign(m, 'U');
-
-#pragma omp parallel for
-                for(ptrdiff_t k = 0; k < m; ++k) {
-                    const ptrdiff_t i = active[k];
-                    bool best = true;
-
-                    for(ptrdiff_t j = A.ptr[i], e = A.ptr[i+1]; best && j < e; ++j)
-                        if (strong[j] && cf[A.col[j]] == 'U' && wins(A.col[j], i)) best = false;
-
-                    for(ptrdiff_t j = tptr[i], e = tptr[i+1]; best && j < e; ++j)
-                        if (cf[tcol[j]] == 'U' && wins(tcol[j], i)) best = false;
-
-                    if (best) next[k] = 'C';
-                }
-
-#pragma omp parallel for
-                for(ptrdiff_t k = 0; k < m; ++k)
-                    if (next[k] == 'C') cf[active[k]] = 'C';
-
-                // The points that depend on the new coarse points become fine.
-#pragma omp parallel for
-                for(ptrdiff_t k = 0; k < m; ++k) {
-                    if (next[k] == 'C') continue;
-                    const ptrdiff_t i = active[k];
-                    for(ptrdiff_t j = A.ptr[i], e = A.ptr[i+1]; j < e; ++j) {
-                        if (strong[j] && cf[A.col[j]] == 'C') {
-                            next[k] = 'F';
-                            break;
-                        }
-                    }
-                }
-
-                ptrdiff_t left = 0;
-                for(ptrdiff_t k = 0; k < m; ++k) {
-                    if (next[k] == 'F') cf[active[k]] = 'F';
-                    if (next[k] == 'U') active[left++] = active[k];
-                }
-                active.resize(left);
-            }
-
-            return cf;
-        }
 
         template <class Matrix, class Scalar>
         std::shared_ptr<Matrix> interpolation(

@@ -238,6 +238,73 @@ inline std::vector<char> pmis(const graph &S, bool complete = false) {
     return cf;
 }
 
+/// Improves the diagonal dominance of the fine-fine block.
+/**
+ * Moves the fine points with the largest ratio of the off-diagonal norms in
+ * A_FF to the diagonal one to the coarse set.
+ *
+ * \param A        The matrix.
+ * \param norm     Norms of its nonzeros.
+ * \param n        The number of rows to process.
+ * \param cf       The splitting for all columns of the matrix.
+ * \param fraction The share of the fine points that may be moved.
+ * \param max      Finds the maximum over the processes in place.
+ * \param sum      Same for the sum of a vector.
+ *
+ * The ratios are compared with a finite resolution. The points with the same
+ * ratio are either moved together or left alone, so that the result does not
+ * depend on the number of threads or processes.
+ *
+ * \sa S. Dargaville, R. P. Smedley-Stevenson, P. N. Smith, C. C. Pain. Coarsening
+ * and parallelism with reduction multigrids for hyperbolic Boltzmann transport.
+ * arXiv:2408.08262 (2024).
+ */
+template <class Matrix, class Scalar, class Max, class Sum>
+void improve_dominance(const Matrix &A, const std::vector<Scalar> &norm, ptrdiff_t n,
+        std::vector<char> &cf, float fraction, const Max &max, const Sum &sum)
+{
+    const int bins = 1000;
+
+    std::vector<Scalar> ratio(n, 0);
+    std::vector<ptrdiff_t> hist(bins + 1, 0);
+
+#pragma omp parallel for
+    for(ptrdiff_t i = 0; i < n; ++i) {
+        if (cf[i] != 'F') continue;
+        Scalar dia = 0, off = 0;
+        for(ptrdiff_t j = A.ptr[i], e = A.ptr[i+1]; j < e; ++j) {
+            if (A.col[j] == i) dia = norm[j];
+            else if (cf[A.col[j]] == 'F') off += norm[j];
+        }
+        if (dia > 0) ratio[i] = off / dia;
+    }
+
+    Scalar largest = 0;
+    for(ptrdiff_t i = 0; i < n; ++i) {
+        if (cf[i] == 'F') ++hist[bins];
+        largest = std::max(largest, ratio[i]);
+    }
+
+    max(largest);
+    if (!(largest > 0)) return;
+
+    auto bin = [&](Scalar r) { return std::min(bins - 1, static_cast<int>(r / largest * bins)); };
+
+    for(ptrdiff_t i = 0; i < n; ++i)
+        if (ratio[i] > 0) ++hist[bin(ratio[i])];
+
+    // The last element holds the number of the fine points.
+    sum(hist);
+
+    double left = static_cast<double>(fraction) * hist[bins];
+    int first = bins;
+    while(first > 0 && hist[first - 1] <= left) left -= hist[--first];
+
+#pragma omp parallel for
+    for(ptrdiff_t i = 0; i < n; ++i)
+        if (ratio[i] > 0 && bin(ratio[i]) >= first) cf[i] = 'C';
+}
+
 } // namespace detail
 } // namespace coarsening
 } // namespace amgcl
