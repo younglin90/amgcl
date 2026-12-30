@@ -164,6 +164,10 @@ lump_small(const distributed_matrix<Backend> &A, float tol) {
             pattern, nonzeros);
 }
 
+// Is defined in amgcl/mpi/coarsening/detail/selection_galerkin.hpp
+template <class Backend>
+class selection_product;
+
 /// Results of the previous distributed Galerkin product.
 /**
  * Allows to skip the symbolic part of the products, and to exchange only the
@@ -185,8 +189,16 @@ class galerkin_workspace {
 
         galerkin_workspace& operator=(const galerkin_workspace&) {
             ready = false;
+            selection.reset();
+            selection_checked = false;
             return *this;
         }
+
+        /// Used instead of this class by the coarsenings that are able to.
+        std::shared_ptr< selection_product<Backend> > selection;
+
+        /// Set when it is known whether the transfer operators allow that.
+        bool selection_checked = false;
 
         /// Computes R A P.
         /**

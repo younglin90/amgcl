@@ -193,9 +193,13 @@ class product_window {
  *
  * The result is the same as with two calls to spgemm_saad(). Returns false when
  * the rows are too far from each other. C is not changed in this case.
+ *
+ * finish(i, row) is called for each complete row of C, and may change the row.
+ * Its entries are sorted after that when sort is set.
  */
-template <class Matrix>
-bool triple_product(const Matrix &R, const Matrix &A, const Matrix &P, Matrix &C)
+template <class Matrix, class Finish>
+bool triple_product(const Matrix &R, const Matrix &A, const Matrix &P, Matrix &C,
+        const Finish &finish, bool sort)
 {
     typedef typename backend::value_type<Matrix>::type Val;
     typedef typename backend::col_type<Matrix>::type   Col;
@@ -297,9 +301,20 @@ bool triple_product(const Matrix &R, const Matrix &A, const Matrix &P, Matrix &C
                     for(ptrdiff_t k = 0; k < r.size; ++k)
                         c.add(r.col[k], v * r.val[k]);
                 }
-            });
+
+                finish(i, c);
+            }, sort);
 
     return true;
+}
+
+template <class Matrix>
+bool triple_product(const Matrix &R, const Matrix &A, const Matrix &P, Matrix &C)
+{
+    typedef typename backend::value_type<Matrix>::type Val;
+    typedef typename backend::col_type<Matrix>::type   Col;
+
+    return triple_product(R, A, P, C, [](ptrdiff_t, row_accumulator<Col, Val>&) {}, false);
 }
 
 } // namespace backend

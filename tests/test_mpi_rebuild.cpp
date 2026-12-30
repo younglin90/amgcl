@@ -89,7 +89,9 @@ double difference(const amgcl::mpi::communicator &comm, const AMG &a, const AMG 
 // The coarse matrices should not depend on the way those were computed: by the
 // usual setup, by the setup that saves the sparsity patterns, by a rebuild with
 // the saved patterns, or by a rebuild after the patterns have changed.
-int test_patterns(const amgcl::mpi::communicator &comm, const std::string &coarsening, bool merge) {
+int test_patterns(const amgcl::mpi::communicator &comm, const std::string &coarsening, bool merge,
+        bool one_point = false)
+{
     boost::property_tree::ptree prm;
     prm.put("coarse_enough", 50);
     prm.put("coarsening.type", coarsening);
@@ -98,6 +100,14 @@ int test_patterns(const amgcl::mpi::communicator &comm, const std::string &coars
     prm.put("repart.enable", merge);
     prm.put("repart.min_per_proc", 100000);
     prm.put("repart.shrink_ratio", 2);
+
+    if (one_point) {
+        prm.put("coarsening.one_point", true);
+        prm.put("coarsening.drop_r", 0.05);
+        // The removed entries are selected by the setup, but by the first rebuild
+        // on the merged levels, so there the result depends on its matrix.
+        prm.put("coarsening.drop_a", merge ? 0 : 0.01);
+    }
 
     boost::property_tree::ptree keep = prm;
     keep.put("allow_rebuild", true);
@@ -212,6 +222,9 @@ int main(int argc, char *argv[]) {
     for(auto coarsening : {"aggregation", "smoothed_aggregation", "smoothed_aggr_emin", "ruge_stuben", "lair", "quality_aggregation"})
         for(bool merge : {false, true})
             failed += test_patterns(comm, coarsening, merge);
+
+    for(bool merge : {false, true})
+        failed += test_patterns(comm, "lair", merge, /*one_point*/true);
 
     return failed;
 }

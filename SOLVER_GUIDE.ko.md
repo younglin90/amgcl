@@ -280,17 +280,16 @@ SPAI0도 `precond.relax.l1_limit=1.9`를 주면 수렴하지만, ILU0보다 반�
 
 | Pe와 격자 | 설정 |
 |---|---|
-| 약 3 이하 | 1번에서 `cg` 대신 `bicgstab` |
-| 약 10 이상 | 아래의 `lair` |
-| 약 10, 강하게 늘어난 격자 | `one_point=false`인 `lair` 또는 ILU0. 둘 다 시험 |
+| 약 1 이하 | 1번에서 `cg` 대신 `bicgstab` |
+| 약 2 이상 | 아래의 `lair` |
+| 약 10 이하, 강하게 늘어난 격자 | ILU0 또는 `lair`. 둘 다 시험 |
 | SUPG 유한요소 | `precond.coarsening.aggr.eps_strong=0`인 ILU0. 여기서 `lair`를 쓰려면 `one_point=true` 필요 |
-| 약 10이고 `builtin_sell` 계열 백엔드를 쓸 수 없음 | ILU0 |
-| 약 10, MPI | `precond.coarsening.aggr.mis2=true`인 ILU0 |
 | 셀마다 강하게 결합된 미지수가 여러 개 | 블록 값을 쓰는 ILU0 |
 
-Pe가 3과 10 사이면 첫 두 설정을 비교하십시오.
+**`lair`와 SPAI0:** 균일 격자와 사면체 격자, Pe 10 이상의 시험에서 ILU0를 쓰는 smoothed aggregation보다 26~52% 짧았습니다.
 
-**`lair`와 SPAI0:** 시험에서 배정밀도 ILU0를 쓰는 smoothed aggregation보다 33~64% 짧았습니다.
+`rebuild()`는 속도에 의존하는 제한 연산자를 그대로 둡니다. 속도가 조금 변하는 동안은 이것으로 충분합니다.
+반복 횟수가 늘면 새로 셋업하거나, [6번](#6-이어지는-계산)의 `adaptive_solver`에 맡기십시오.
 
 ```cpp
 #include <amgcl/coarsening/lair.hpp>
@@ -310,6 +309,7 @@ void setup(Solver::params &prm) {
     prm.precond.coarsening.drop_r    = 0.05f;
     prm.precond.coarsening.drop_a    = 0.01f;
     prm.precond.coarsening.one_point = true;
+    prm.precond.coarse_enough        = 500;
 }
 ```
 
@@ -319,6 +319,7 @@ precond.coarsening.type=lair
 precond.coarsening.drop_r=0.05
 precond.coarsening.drop_a=0.01
 precond.coarsening.one_point=true
+precond.coarse_enough=500
 precond.relax.type=spai0
 ```
 
@@ -737,6 +738,7 @@ OMP_NUM_THREADS=4 OMP_PLACES=cores OMP_PROC_BIND=close mpirun --map-by slot:PE=4
 | 비정렬 격자의 셀 번호가 무작위에 가까움 | 행렬 곱과 ILU0가 필요 이상으로 느림 | 격자마다 한 번 `amgcl::adapter::reorder`나 격자 생성기로 번호를 다시 매김. 사면체 시험에서 시간이 약 20% 줄었음 |
 | 확산 문제에 `lair` | 느리거나 수렴하지 않음 | smoothed aggregation 사용 |
 | SUPG 유한요소에 `one_point=false`인 `lair` | 느리거나 수렴하지 않음 | `one_point=true`로 바꾸거나 [4번](#4-대류와-확산)의 ILU0 사용 |
+| 속도가 크게 바뀐 뒤 `lair`에 `rebuild()` | 제한 연산자가 이전 것이므로 반복이 빠르게 늘어남 | 새로 셋업하거나 `adaptive_solver` 사용 |
 | 전처리기를 `rebuild()` 없이 여러 시간 단계에 계속 씀 | 계수가 크게 바뀌면 수렴하지 않음 | `rebuild()`를 호출하거나 `adaptive_solver` 사용 |
 | 대류 문제에서 SPAI0와 거친 레벨의 추가 완화(`npre=1,2`) | BiCGStab이 발산할 수 있음 | 완화를 한 번으로 유지 |
 | 확산 문제에 `aggr.mis2=true` | 반복이 늘어남 | 끈 상태로 유지 |
@@ -789,8 +791,8 @@ OMP_NUM_THREADS=4 OMP_PLACES=cores OMP_PROC_BIND=close mpirun --map-by slot:PE=4
 | `distributed_lumping` | false | smoothed aggregation에서 대각의 부호 유지 | 안전장치. 결과가 바뀌는 일은 드묾 | |
 | `type=classical` | | 거리 2 보간을 쓰는 고전 AMG. 스칼라 값 전용, MPI 없음 | 늘어난 격자와 계수 급변이 함께 있을 때 | 단순 확산 |
 | `aggressive_levels` | 0 | `classical`의 계층 크기 축소 | 메모리 절약, 일부 늘어난 격자 | |
-| `type=lair` | | 대류용 축소 기반 AMG | Pe 약 10 이상, [4번](#4-대류와-확산) 참고 | 확산 |
-| `one_point` | false | `lair`에서 더 저렴한 보간 | 대류, SUPG 포함 | Pe 약 10의 강하게 늘어난 격자 |
+| `type=lair` | | 대류용 축소 기반 AMG | Pe 약 2 이상, [4번](#4-대류와-확산) 참고 | 확산 |
+| `one_point` | false | `lair`에서 더 저렴한 보간 | 대류, SUPG 포함 | 확산 |
 | `drop_r`, `drop_a` | 0, 0.05와 0.01 권장 | `lair`에서 작은 원소 제거 | 대류 | 더 큰 값 |
 | `dominance` | 0, 0.1 권장 | `lair`의 제한 연산자 개선 | 사면체 격자의 강한 대류 | 정렬 격자 |
 | `type=quality_aggregation` | | K-cycle용 집합화 | 대류가 강한 큰 격자 | 확산 |
@@ -801,6 +803,7 @@ OMP_NUM_THREADS=4 OMP_PLACES=cores OMP_PROC_BIND=close mpirun --map-by slot:PE=4
 |---|---|---|---|---|
 | `cycle.type` | standard | `krylov`(K-cycle) 또는 `kappa` | 격자가 커져도 반복이 덜 늘어남 | 작은 문제. 솔버는 주의사항 참고 |
 | `npre`, `npost` | 1 | `npre=0`은 완화를 한 번 줄임. 목록도 가능: `1,2,4`는 첫째, 둘째, 나머지 레벨의 횟수 | `npre=0`: ILU0와 BiCGStab. 목록: 배정밀도 SPAI0와 늘어난 격자 | 목록: 대류, `builtin_sell_bf16` |
+| `coarse_enough` | 미지수 3000개, 500 권장 | 직접 푸는 레벨의 크기 | `lair`의 셋업, 3~30% 단축 | |
 
 ### 완화, `precond.relax`
 
