@@ -74,6 +74,15 @@ with the number of processes:
   ``row_partition()`` and ``col_partition()``). Use ``product(A, B, C)`` instead
   of ``product(A, *product(B, C))`` when the intermediate matrix is not needed.
 
+* The aggregation-based coarsenings look for the independent set in the square of
+  the connectivity graph by default, and each process waits for its neighbors of
+  higher rank. Set ``precond.coarsening.aggr.mis2`` to ``true`` in order to
+  exchange only the values for the adjacent variables instead. The hierarchy, and
+  so the number of iterations, does not depend on the number of processes in this
+  case, as long as the smoother does not, and the global order of the unknowns
+  stays the same. The hierarchy is usually cheaper, but may take more iterations
+  for diffusion problems, as it is the case in the shared memory.
+
 * The coarse levels are merged to a smaller number of processes, so that the
   number of messages does not grow when the local domains get tiny. This is
   controlled by the parameters of the ``merge`` repartitioner:
