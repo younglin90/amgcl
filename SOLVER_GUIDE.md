@@ -510,6 +510,27 @@ After many rebuilds the old transfer operators may be too bad for the solver to
 converge. This happened with `lair` and strong convection. `adaptive_solver` then
 makes a new setup and continues the solution.
 
+**Newton iterations.** The tolerance of the linear systems follows the convergence
+of the nonlinear residual. This takes fewer linear iterations, and the number of the
+Newton iterations stays about the same:
+
+```cpp
+#include <amgcl/forcing_term.hpp>
+
+amgcl::forcing_term eta;                        // a new one in each time step
+for(int k = 0; k < 50; ++k) {
+    // Find the residual F and the Jacobian J here.
+    if (norm(F) <= target) break;
+
+    solve.tolerance(eta(norm(F), target));      // solve is an amgcl::adaptive_solver
+    std::fill(dx.begin(), dx.end(), 0.0);
+    solve(J, F, dx);
+    // Update the solution here.
+}
+```
+
+Leave `guess.M` at zero here: the corrections are not similar to each other.
+
 `amgcl::online_solver` goes further and chooses between several complete
 configurations. It pays off when the best one changes during the run, and costs
 10 to 20% when one configuration is always the best. See
